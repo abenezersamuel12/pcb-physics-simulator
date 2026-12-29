@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from schemas.build_facts import BuildFacts
-from schemas.coupled_state import PhysicsMetric
+from schemas.coupled_state import PhysicsMetric, PhysicsMetrics
 from schemas.field_model import FieldModel
 from schemas.tokens import (
     SealedFactsBundle,
@@ -118,6 +118,7 @@ class FactsBundle(StrictSchemaModel):
     sealed_token: SealedFactsBundle | None = None
     build_facts: BuildFacts | None = None
     field_model: FieldModel | None = None
+    physics_metrics: PhysicsMetrics | None = None
     metrics: list[PhysicsMetric] = Field(default_factory=list)
     candidate_violations: list[dict[str, object]] = Field(default_factory=list)
     assumption_violations: list[dict[str, object]] = Field(default_factory=list)

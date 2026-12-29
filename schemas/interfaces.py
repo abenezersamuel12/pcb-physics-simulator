@@ -19,10 +19,11 @@ from schemas.board_ir import (
 )
 from schemas.build_facts import BuildFacts
 from schemas.canonical_board import CanonicalBoard
+from schemas.coupled_state import CoupledIterationState, PhysicsMetrics
 from schemas.errors import FidelityMode
 from schemas.facts_bundle import FactsBundle, RuntimeTelemetry
 from schemas.field_model import FieldModel
-from schemas.part_bundle import PartCatalogEntry, PartCatalogManifest
+from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest
 from schemas.tokens import (
     PreFlightBoardToken,
     StrictBoardIRToken,
@@ -35,10 +36,17 @@ class SimulationRequestConfig(StrictSchemaModel):
     """Frozen configuration passed to B6 supervisor and worker pipes."""
 
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    domain_fidelity: dict[Literal["dc", "thermal", "pi", "si", "rf"], StrictFidelityMode] = Field(
+        default_factory=dict
+    )
     via_polygon_sides: int = Field(default=12, ge=8, le=16)
     barrel_only: bool = True
     adaptive_max_passes: int = Field(default=4, ge=1, le=8)
     convergence_tol: float = Field(default=1e-3, gt=0.0)
+    max_electrothermal_iters: int = Field(default=12, ge=1, le=40)
+    electrothermal_tol_k: float = Field(default=1e-3, gt=0.0)
+    damping_alpha: float = Field(default=0.6, gt=0.0, le=1.0)
+    parts_catalog_dir: str | None = None
     require_canonical_bytes: bool = False
     render_out_dir: str | None = None
     timeout_s: float = Field(default=120.0, gt=0.0)
@@ -78,11 +86,28 @@ class FieldExtractorProtocol(Protocol):
         build_facts: BuildFacts,
         *,
         fidelity_mode: FidelityMode = FidelityMode.TWO_D_ONLY,
+        domain_fidelity: dict[str, FidelityMode] | None = None,
+        coupled_state: CoupledIterationState | None = None,
         adaptive_max_passes: int = 4,
         convergence_tol: float = 1e-3,
         barrel_only: bool = True,
         via_polygon_sides: int = 12,
     ) -> FieldModel: ...
+
+
+class OperatingSimProtocol(Protocol):
+    def simulate_operating_point(
+        self,
+        board: BoardIR,
+        canonical: CanonicalBoard,
+        field_model: FieldModel,
+        *,
+        parts: dict[str, PartBundle] | None = None,
+        prior_state: CoupledIterationState | None = None,
+        max_iterations: int = 12,
+        damping_alpha: float = 0.6,
+        tol_k: float = 1e-3,
+    ) -> PhysicsMetrics: ...
 
 
 class ImporterProtocol(Protocol):

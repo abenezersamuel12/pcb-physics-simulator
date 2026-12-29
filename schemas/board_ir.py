@@ -222,6 +222,14 @@ class ComponentInstance(StrictSchemaModel):
     is_ceramic_patch_antenna: bool = False
     pads: list[PadSpec] = Field(default_factory=list)
     dissipation_uw: int = Field(default=0, ge=0)
+    r_theta_jc_bot_mk_per_w: int | None = Field(default=None, gt=0)
+    r_theta_jb_mk_per_w: int | None = Field(default=None, gt=0)
+    r_theta_jc_top_mk_per_w: int | None = Field(default=None, gt=0)
+    tj_max_mk: int | None = Field(default=None, gt=273_150, lt=600_000)
+    power_temp_coeff_ppm_per_k: int = 0
+    thermal_capacitance_uj_per_k: int | None = Field(default=None, gt=0)
+    thermal_pad_group_id: int | None = Field(default=None, ge=1)
+    has_soldermask_opening: bool = False
     source_id: str = ""
 
 
@@ -299,6 +307,105 @@ class NcPinSpec(StrictSchemaModel):
     logical_pin_group_id: int = Field(ge=1)
 
 
+class FabProcessCalibration(StrictSchemaModel):
+    """Optional integer fab process overetch, plating, and emissivity calibration (ADR-009)."""
+
+    trace_overetch_per_edge_nm: int = Field(default=0, ge=0)
+    copper_thickness_scale_ppm: int = Field(default=1_000_000, gt=0, le=5_000_000)
+    via_plating_thickness_nm: int | None = Field(default=None, gt=0)
+    soldermask_emissivity_ppm: int = Field(default=880_000, ge=0, le=1_000_000)
+    bare_copper_emissivity_ppm: int = Field(default=150_000, ge=0, le=1_000_000)
+    fr4_emissivity_ppm: int = Field(default=900_000, ge=0, le=1_000_000)
+
+
+class ThermalBoundarySpec(StrictSchemaModel):
+    """Optional explicit thermal environment & convective boundary conditions (ADR-009, H-11)."""
+
+    ambient_temp_mk: int = Field(default=298_150, gt=100_000, lt=500_000)
+    top_convection_mode: Literal[
+        "natural_churchill_chu", "forced_flat_plate", "fixed_h", "cold_plate"
+    ] = "natural_churchill_chu"
+    bottom_convection_mode: Literal[
+        "natural_churchill_chu", "forced_flat_plate", "fixed_h", "cold_plate"
+    ] = "natural_churchill_chu"
+    top_h_mw_per_m2k: int | None = Field(default=None, ge=0)
+    bottom_h_mw_per_m2k: int | None = Field(default=None, ge=0)
+    air_velocity_mm_per_s: int = Field(default=0, ge=0)
+    cold_plate_temp_mk: int | None = Field(default=None, gt=100_000, lt=500_000)
+    board_orientation: Literal["horizontal", "vertical"] = "horizontal"
+    radiation_enabled: bool = True
+    bare_copper_top: bool = False
+    bare_copper_bottom: bool = False
+    transient_duration_ms: int | None = Field(default=None, gt=0)
+    ambient_max_temp_mk: int | None = Field(default=None, gt=100_000, lt=500_000)
+
+
+class ThermalContract(StrictSchemaModel):
+    """Explicit thermal evaluation contract over board heat sources (H-11)."""
+
+    study_id: str = Field(default="board_thermal", min_length=1)
+    monitored_component_ids: list[int] = Field(default_factory=list)
+    couple_dc_joule_heat: bool = True
+    max_board_temp_mk: int = Field(default=423_150, gt=273_150)
+
+
+class SiRouteContract(StrictSchemaModel):
+    """Explicit signal-integrity trace / differential-pair contract (B4 SI)."""
+
+    route_id: str = Field(min_length=1)
+    net_id: int = Field(ge=1)
+    companion_net_id: int | None = Field(default=None, ge=1)
+    reference_net_ids: list[int] = Field(default_factory=list)
+    driver_terminal: int | None = Field(default=None, ge=1)
+    receiver_terminal: int | None = Field(default=None, ge=1)
+    layer_id: int = Field(ge=1)
+    trace_width_nm: int = Field(gt=0)
+    trace_spacing_nm: int | None = Field(default=None, gt=0)
+    coplanar_gap_nm: int | None = Field(default=None, gt=0)
+    length_nm: int = Field(gt=0)
+    target_z0_mohm: int = Field(default=50_000, gt=0)
+    target_zdiff_mohm: int | None = Field(default=None, gt=0)
+    freq_start_hz: int = Field(default=100_000_000, gt=0)
+    freq_stop_hz: int = Field(default=10_000_000_000, gt=0)
+    freq_points: int = Field(default=51, ge=2, le=1001)
+    data_rate_mbps: int | None = Field(default=None, gt=0)
+    rise_time_ps: int | None = Field(default=None, gt=0)
+
+
+class PdnPortContract(StrictSchemaModel):
+    """Explicit PDN / power-integrity port contract (B4 Palace 3D + B5 skrf)."""
+
+    port_id: str = Field(min_length=1)
+    supply_net_id: int = Field(ge=1)
+    return_net_id: int = Field(ge=1)
+    pos_terminal: int = Field(ge=1)
+    neg_terminal: int = Field(ge=1)
+    decap_component_ids: list[int] = Field(default_factory=list)
+    freq_start_hz: int = Field(default=1_000_000, gt=0)
+    freq_stop_hz: int = Field(default=1_000_000_000, gt=0)
+    freq_points: int = Field(default=41, ge=2, le=501)
+    target_z_mohm: int | None = Field(default=None, gt=0)
+
+
+class RfPortContract(StrictSchemaModel):
+    """Explicit RF / antenna / filter 3D FDTD port contract (B4 openEMS)."""
+
+    port_id: str = Field(min_length=1)
+    kind: Literal["antenna", "through", "resonator", "shunt_fed_antenna"] = "antenna"
+    feed_net_id: int = Field(ge=1)
+    return_net_id: int = Field(ge=1)
+    feed_terminal: int = Field(ge=1)
+    return_terminal: int = Field(ge=1)
+    port2_feed_terminal: int | None = Field(default=None, ge=1)
+    port2_return_terminal: int | None = Field(default=None, ge=1)
+    allow_dc_short_shunt: bool = False
+    z0_mohm: int = Field(default=50_000, gt=0)
+    freq_start_hz: int = Field(default=1_000_000_000, gt=0)
+    freq_stop_hz: int = Field(default=6_000_000_000, gt=0)
+    freq_points: int = Field(default=101, ge=5, le=1001)
+    max_timesteps: int = Field(default=120_000, ge=1000, le=2_000_000)
+
+
 class SchematicAndTerminalContract(StrictSchemaModel):
     """Authoritative netlist, symmetry classes, and fixed simulation terminals."""
 
@@ -308,6 +415,10 @@ class SchematicAndTerminalContract(StrictSchemaModel):
     instance_equivalence_groups: list[InstanceEquivalenceGroup] = Field(default_factory=list)
     terminals: list[TerminalGroupSpec] = Field(default_factory=list)
     dc_rails: list[DcRailContract] = Field(default_factory=list)
+    thermal: ThermalContract | None = None
+    si_routes: list[SiRouteContract] = Field(default_factory=list)
+    pdn_ports: list[PdnPortContract] = Field(default_factory=list)
+    rf_ports: list[RfPortContract] = Field(default_factory=list)
 
 
 class KeepoutRegion(StrictSchemaModel):
@@ -363,6 +474,8 @@ class BoardIR(StrictSchemaModel):
     keepouts: list[KeepoutRegion] = Field(default_factory=list)
     contract: SchematicAndTerminalContract = Field(default_factory=SchematicAndTerminalContract)
     fab_rules: FabRuleDeck = Field(default_factory=FabRuleDeck)
+    fab_process_calibration: FabProcessCalibration | None = None
+    thermal_boundary: ThermalBoundarySpec | None = None
     preflight_audit: list[PreFlightAuditEntry] = Field(default_factory=list)
 
 
@@ -555,6 +668,90 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                     f"DC rail {rail.rail_id} sense pair {sp.label} references unknown terminal_group_id",
                     context={"rail_id": rail.rail_id, "sense_label": sp.label},
                 )
+
+    if board.contract.thermal is not None:
+        for cid in board.contract.thermal.monitored_component_ids:
+            if cid not in comp_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"ThermalContract references unknown component_id {cid}",
+                    context={"component_id": cid},
+                )
+
+    for route in board.contract.si_routes:
+        if route.net_id not in net_ids or route.layer_id not in copper_layer_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"SI route {route.route_id} references unknown net_id or non-copper layer_id",
+                context={"route_id": route.route_id},
+            )
+        if route.companion_net_id is not None and route.companion_net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"SI route {route.route_id} references unknown companion_net_id {route.companion_net_id}",
+                context={"route_id": route.route_id},
+            )
+        if route.freq_start_hz >= route.freq_stop_hz:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"SI route {route.route_id} freq_start_hz must be < freq_stop_hz",
+                context={"route_id": route.route_id},
+            )
+        for tg_id in (route.driver_terminal, route.receiver_terminal):
+            if tg_id is not None and tg_id not in terminal_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"SI route {route.route_id} references unknown terminal_group_id {tg_id}",
+                    context={"route_id": route.route_id},
+                )
+
+    for pdn in board.contract.pdn_ports:
+        if pdn.supply_net_id not in net_ids or pdn.return_net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"PDN port {pdn.port_id} references unknown net_id",
+                context={"port_id": pdn.port_id},
+            )
+        if pdn.pos_terminal not in terminal_ids or pdn.neg_terminal not in terminal_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"PDN port {pdn.port_id} references unknown terminal_group_id",
+                context={"port_id": pdn.port_id},
+            )
+        if pdn.freq_start_hz >= pdn.freq_stop_hz:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"PDN port {pdn.port_id} freq_start_hz must be < freq_stop_hz",
+                context={"port_id": pdn.port_id},
+            )
+        for cid in pdn.decap_component_ids:
+            if cid not in comp_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"PDN port {pdn.port_id} references unknown decap component_id {cid}",
+                    context={"port_id": pdn.port_id, "component_id": cid},
+                )
+
+    for rf in board.contract.rf_ports:
+        if rf.feed_net_id not in net_ids or rf.return_net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"RF port {rf.port_id} references unknown net_id",
+                context={"port_id": rf.port_id},
+            )
+        for tg_id in (rf.feed_terminal, rf.return_terminal, rf.port2_feed_terminal, rf.port2_return_terminal):
+            if tg_id is not None and tg_id not in terminal_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"RF port {rf.port_id} references unknown terminal_group_id {tg_id}",
+                    context={"port_id": rf.port_id},
+                )
+        if rf.freq_start_hz >= rf.freq_stop_hz:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"RF port {rf.port_id} freq_start_hz must be < freq_stop_hz",
+                context={"port_id": rf.port_id},
+            )
 
 
 def dumps_canonical_board_ir(board: BoardIR) -> bytes:

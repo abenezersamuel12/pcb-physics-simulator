@@ -9,12 +9,63 @@ from pydantic import Field
 from schemas.errors import FidelityMode, ProvenanceTier, SkipReason
 from schemas.field_model import ErrorDecomposition, SpatialHeatCell
 from schemas.tokens import (
+    CoupledThermalResult,
     StrictFidelityMode,
     StrictProvenanceTier,
     StrictSchemaModel,
     StrictSkipReason,
     StrictVerdict,
 )
+
+
+class DeviceThermalResult(StrictSchemaModel):
+    """JEDEC 2-Resistor / DELPHI junction temperature result for one component (H-11)."""
+
+    component_id: int = Field(ge=1)
+    refdes: str = Field(min_length=1)
+    part_id: str = Field(min_length=1)
+    power_w: float = Field(ge=0.0)
+    t_board_pad_k: float = Field(gt=0.0)
+    t_junction_k: float = Field(gt=0.0)
+    t_case_top_k: float | None = Field(default=None, gt=0.0)
+    tj_max_k: float | None = Field(default=None, gt=0.0)
+    margin_k: float | None = None
+    r_theta_jc_bot_k_per_w: float = Field(gt=0.0)
+    r_theta_jb_k_per_w: float = Field(gt=0.0)
+    verdict: StrictVerdict
+    error_bounds: ErrorDecomposition
+    notes: list[str] = Field(default_factory=list)
+
+
+class PdnImpedanceResult(StrictSchemaModel):
+    """Direct scikit-rf frequency-domain PDN impedance with Schur/cut-decap accounting (H-02)."""
+
+    port_id: str = Field(min_length=1)
+    observable_key: str = Field(min_length=1)
+    verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    freqs_hz: list[float] = Field(default_factory=list)
+    z_mag_ohm: list[float] = Field(default_factory=list)
+    z_peak_ohm: float | None = Field(default=None, ge=0.0)
+    f_peak_hz: float | None = Field(default=None, gt=0.0)
+    attached_decap_ids: list[int] = Field(default_factory=list)
+    detached_decap_ids: list[int] = Field(default_factory=list)
+    bilinear_s_to_y_max_err: float | None = Field(default=None, ge=0.0)
+    error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class OperatingPointResult(StrictSchemaModel):
+    """ngspice 44.2 / IBISCHK circuit operating-point or SI endpoint result."""
+
+    case_id: str = Field(min_length=1)
+    verdict: StrictVerdict
+    bipolar_supported: bool = True
+    node_voltages_v: dict[str, float] = Field(default_factory=dict)
+    device_currents_a: dict[str, float] = Field(default_factory=dict)
+    device_powers_w: dict[str, float] = Field(default_factory=dict)
+    error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
 
 
 class CoupledIterationState(StrictSchemaModel):
@@ -56,6 +107,12 @@ class PhysicsMetrics(StrictSchemaModel):
     schema_version: Literal["physics_metrics.v1"] = "physics_metrics.v1"
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
+    thermal_token: CoupledThermalResult | None = None
     metrics: list[PhysicsMetric] = Field(default_factory=list)
+    device_thermals: list[DeviceThermalResult] = Field(default_factory=list)
+    pdn_impedances: list[PdnImpedanceResult] = Field(default_factory=list)
+    operating_points: list[OperatingPointResult] = Field(default_factory=list)
     final_coupled_state: CoupledIterationState | None = None
+    thermal_runaway_detected: bool = False
+    candidate_violations: list[dict[str, object]] = Field(default_factory=list)
     overall_verdict: StrictVerdict

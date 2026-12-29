@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 from schemas.errors import FidelityMode, SkipReason
 from schemas.tokens import (
     DcConductanceModel,
+    Deterministic3DFieldModel,
     QualifiedFieldModel,
     StrictFidelityMode,
     StrictSchemaModel,
@@ -130,6 +131,124 @@ class ExtractionDiagnostics(StrictSchemaModel):
     failed_rails: int = Field(ge=0)
 
 
+class CropBoxNm(StrictSchemaModel):
+    """Deterministic integer-nm cropped 3D ROI box with physical decay halo (H-06)."""
+
+    min_x_nm: int
+    min_y_nm: int
+    max_x_nm: int
+    max_y_nm: int
+    halo_nm: int = Field(ge=0)
+    included_component_ids: list[int] = Field(default_factory=list)
+    included_net_ids: list[int] = Field(default_factory=list)
+    clipped_to_outline: bool = True
+    trigger_reason: str = Field(min_length=1)
+
+
+class ThermalFieldExtraction(StrictSchemaModel):
+    """Icepak/Flotherm anisotropic 2D Thermal Territories + 3D Elmer conformal extraction (H-11)."""
+
+    study_id: str = Field(default="board_thermal", min_length=1)
+    observable_key: str = Field(default="thermal:board_thermal", min_length=1)
+    verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    solver_backend: str = Field(min_length=1)
+    ambient_temp_k: float = Field(gt=0.0)
+    max_board_temp_k: float | None = Field(default=None, gt=0.0)
+    mean_board_temp_k: float | None = Field(default=None, gt=0.0)
+    total_input_power_w: float = Field(default=0.0, ge=0.0)
+    total_dissipated_power_w: float = Field(default=0.0, ge=0.0)
+    energy_balance_residual: float = Field(default=0.0, ge=0.0)
+    pad_temperatures_k: dict[str, float] = Field(default_factory=dict)
+    r_theta_board_k_per_w: dict[str, float] = Field(default_factory=dict)
+    transient_peak_temp_k: float | None = Field(default=None, gt=0.0)
+    territory_fine_cells: int = Field(default=0, ge=0)
+    coarse_cells: int = Field(default=0, ge=0)
+    crop_box: CropBoxNm | None = None
+    temp_error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class SiLineExtraction(StrictSchemaModel):
+    """2D quasi-TEM scikit-fem RLGC cross-section + exact 2*h CBCPW audit (B4 SI)."""
+
+    route_id: str = Field(min_length=1)
+    observable_key: str = Field(min_length=1)
+    net_id: int = Field(ge=1)
+    companion_net_id: int | None = Field(default=None, ge=1)
+    verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    solver_backend: str = Field(min_length=1)
+    z0_ohm: float | None = Field(default=None, gt=0.0)
+    z_diff_ohm: float | None = Field(default=None, gt=0.0)
+    z_odd_ohm: float | None = Field(default=None, gt=0.0)
+    z_even_ohm: float | None = Field(default=None, gt=0.0)
+    cbcpw_2h_z0_ohm: float | None = Field(default=None, gt=0.0)
+    eps_eff: float | None = Field(default=None, gt=0.0)
+    delay_ps: float | None = Field(default=None, ge=0.0)
+    r_ohm_per_m: float | None = Field(default=None, ge=0.0)
+    l_h_per_m: float | None = Field(default=None, ge=0.0)
+    c_f_per_m: float | None = Field(default=None, ge=0.0)
+    g_s_per_m: float | None = Field(default=None, ge=0.0)
+    freqs_hz: list[float] = Field(default_factory=list)
+    s21_db: list[float] = Field(default_factory=list)
+    s11_db: list[float] = Field(default_factory=list)
+    ref_plane_discontinuity_detected: bool = False
+    z0_error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class PdnExtraction(StrictSchemaModel):
+    """3D Palace / cropped-ROI PDN static M & C extraction with differential reduction (H-10)."""
+
+    port_id: str = Field(min_length=1)
+    observable_key: str = Field(min_length=1)
+    supply_net_id: int = Field(ge=1)
+    return_net_id: int = Field(ge=1)
+    verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    solver_backend: str = Field(min_length=1)
+    l_loop_h: float | None = Field(default=None, gt=0.0)
+    c_diff_f: float | None = Field(default=None, gt=0.0)
+    r_dc_ohm: float | None = Field(default=None, ge=0.0)
+    ports_clipped_div_js_zero: bool = True
+    mpi_threads_per_rank: int = Field(default=1, ge=1)
+    convergence_delta_pct: float = Field(default=0.0, ge=0.0)
+    crop_box: CropBoxNm | None = None
+    impedance_error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class RfExtraction(StrictSchemaModel):
+    """openEMS 0.0.35 + nf2ff 3D FDTD RF extraction with shunt-feed support (H-10)."""
+
+    port_id: str = Field(min_length=1)
+    observable_key: str = Field(min_length=1)
+    verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_PLUS_3D_ROI
+    solver_backend: str = Field(min_length=1)
+    shunt_dc_short_allowed: bool = False
+    freqs_hz: list[float] = Field(default_factory=list)
+    s11_db: list[float] = Field(default_factory=list)
+    s21_db: list[float] = Field(default_factory=list)
+    f_res_ghz: float | None = Field(default=None, gt=0.0)
+    s11_min_db: float | None = None
+    directivity_dbi: float | None = None
+    realized_gain_dbi: float | None = None
+    kurokawa_max_sv: float | None = Field(default=None, ge=0.0)
+    reciprocity_max_err: float | None = Field(default=None, ge=0.0)
+    max_cell_lambda_frac: float | None = Field(default=None, gt=0.0)
+    pml_cells: int = Field(default=8, ge=6, le=12)
+    fixed_timestep_cap: int = Field(default=120_000, ge=1000)
+    crop_box: CropBoxNm | None = None
+    rf_error_bounds: ErrorDecomposition | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class FieldModel(StrictSchemaModel):
     """Complete B4 output (`field_model.v1`) passed to B5/B6."""
 
@@ -139,6 +258,11 @@ class FieldModel(StrictSchemaModel):
     fidelity_mode: StrictFidelityMode
     field_token: QualifiedFieldModel
     dc_token: DcConductanceModel | None = None
+    field_3d_token: Deterministic3DFieldModel | None = None
     dc_rails: list[DcRailExtraction] = Field(default_factory=list)
+    thermal_field: ThermalFieldExtraction | None = None
+    si_lines: list[SiLineExtraction] = Field(default_factory=list)
+    pdn_ports: list[PdnExtraction] = Field(default_factory=list)
+    rf_ports: list[RfExtraction] = Field(default_factory=list)
     diagnostics: ExtractionDiagnostics
     overall_verdict: StrictVerdict
