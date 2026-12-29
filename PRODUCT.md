@@ -1,29 +1,22 @@
-# PRODUCT.md — Day-1 Product Contract
+# PRODUCT.md — Locked Day-1 Product Contract
 
-**Product:** Curated, QA'd/QC'd PCB reinforcement-learning environments powered by a deterministic, bounded-subsystem physics simulator and anti-gaming verifier.
+**Product:** A task-agnostic, deterministic PCB physics simulator and pre-flight board/parts library built to produce trustworthy R&D training signal inside self-contained Docker environments (Linux x86-64 `ovh-pcb` + Mac ARM64 Colima).
 
-## Core Architectural Lever: We Control Both Sides
-- We do **not** ship a standalone EDA simulator to arbitrary third-party users running wild CAD files at runtime.
-- **Offline (Plane 1):** We pick seed boards, clean and normalize CAD, qualify our private component library (datasheets, SPICE, IBIS, Touchstone), declare stackups/operating contracts, and run commercial release gates to emit an immutable `QualifiedTaskPackage`.
-- **Online (Plane 2):** Agents edit designs inside our pre-packaged workbench and submit a single typed canonical design (`DesignSolution` / `DesignDelta`, integer nanometres, integer net IDs). Our hermetic physics core compiles and measures one board, emitting an authenticated `FactsBundle`.
-- **Scoring (Plane 3):** A pure, solver-free verifier grades `(FactsBundle, FrozenRubric)` deterministically in `<50 ms`.
+## Core Architectural Lever & Clean Scope Split
+- **We control both sides:** We curate our boards and verified parts library offline, and agents run inside our self-contained Docker environments.
+- **INSIDE `blank-slate-pcb-simulator`:**
+  1. **Pre-Flight Board Prep & Upfront Verified Parts Library (`B1`):** Dual offline CAD importers (`EasyEDA Pro` + `KiCad/Gerber`) preserving realistic human texture while fixing obvious out-of-magnitude corruption, plus one upfront behavioral-verified parts library (official + unofficial R&D sources) stored in `pcb-data/`.
+  2. **Pure Stateless Physics & Buildability Engine (`B2`–`B6`):** Takes **one** Strict Canonical JSON `BoardIR` (whole-number nanometres, integer IDs, no patch/delta layer yet) + verified parts + operating conditions → outputs exact `BuildFacts` + `PhysicsMetrics` + error bars + visual renders under external OS kill switches.
+- **OUTSIDE `blank-slate-pcb-simulator` (External RL Environment / Verifier Layer):**
+  - Specific RL task types, agent tool restrictions, 60-second episode checkpoints, episode retries/ledgers, reward/shaping formulas (`H-14`), external buyer QC, licensing clearance, and classical-optimizer vetoes.
 
-## Non-Negotiable Laws
-1. **No silent fallbacks or substitutions.** Missing data, unsupported physics, or broken connectivity fails loud with typed codes.
-2. **No dual-authority submissions.** Never accept two independently editable files (like `.epcb2` + `layout.json`).
-3. **Never reward a board for becoming harder to measure.** Disconnected probes, erased copper, or timeouts never yield gain.
-4. **Qualification is per observable and board regime.** "It ran and returned `rc=0`" is never proof of physical accuracy.
-5. **The commercial unit of trust is the qualified task release** (end-to-end workbench + compiler + physics + verifier + controls).
+## Locked Engineering Commitments
+1. **Zero-license open-source solver stack** (`ngspice`, `scikit-fem`, `scikit-rf`, `Clipper2`, `Gmsh`, `ElmerSolver`, `Palace`, `openEMS`, `IBISCHK`).
+2. **Full 152-board complexity (Tier A + Tier B):** Support 2L–6L+ boards including dense **1,000–2,000+ via** designs (no artificial tier cap).
+3. **Industry best practices baked in:** Hollow-barrel 8–16-sided vias & adaptive local DC meshing (SIwave); locked 3D convergence/ports/PML (Palace/Elmer/openEMS); JEDEC 2R/DELPHI + anisotropic copper + Thermal Territories + convective BCs (Icepak/Flotherm, no CFD airflow in V1).
+4. **Two isolated, flippable policy switches:** `fidelity_mode` (`2d_only | 2d_plus_3d_roi | full_3d`, deterministic cropped 3D) and `error_bar_gating` metadata hook (default smooth continuous reward; external scorer can flip on later).
+5. **Single-folder data layout:** Large datasets & private models live right inside `pcb-data/` (`.gitignore`d binaries + committed SHA-256 `pcb-data/manifest.json`). All 6 older repo clones are frozen as read-only archives.
+6. **Zero silent fallbacks or substitutions:** Missing data, disconnected probes, or solver errors always fail loud.
 
-## Initial Grading Scope (V1 Launch Targets)
-- **Qualified for commercial grading (once witnesses pass):** Pin-level connectivity, fabrication DFM, IEC insulation/slot creepage, 2D DC IR drop (qualified families), uniform 2D transmission-line SI, manufacturer antenna keepout rules.
-- **Conditional / regime-gated only:** Thermal junction temperature (requires validated package + cooling regime), 3D PDN/PI (requires qualified Palace M/C extraction + component networks), 3D RF resonance/efficiency (controlled fixture studies).
-- **Explicitly out of V1 scope:** Full-system radiated EMI (>30 MHz), CFD enclosure airflow, mechanical warpage/fatigue, encrypted vendor IBIS-AMI/PSpice.
-
-## Founder Decisions Currently `OPEN` (Agents Must Not Silently Settle)
-1. **Certified vs. RL shaping score (`OPEN`):** Hard-zero certified score on any fatal gate + separate RL shaping reward, or unified `log_grad_0p30_cap`?
-2. **Submission wire shape (`OPEN`):** Full-state canonical `DesignSolution` vs. typed `DesignDelta`, and CBOR vs. canonical JSON.
-3. **OEM model delivery (`OPEN`):** Server-side hosted grading (keeping 0/35 non-redistributable OEM models private) vs. clean-room/licensed container models.
-4. **Latency classes (`OPEN`):** Split `online_rl_fast` (`<=120 s`) vs. `reference_3d_cert` (`<=1,800 s`)?
-5. **V1 thermal/PDN/RF release gate (`OPEN`):** Ship V1 strictly on Tier-1 qualified domains first, gating Thermal/PDN/RF behind regime proof?
-6. **Classical-baseline veto (`OPEN`):** Require every commercial task family to fail a 10-second classical optimizer before release?
+## Status
+All Day-1 founder decisions are **LOCKED** (`decisions/ADR-001..008.md`). Ready for Milestone 1 (`L2-50` vertical slice + Upfront Verified Parts Library + selective `pcb-data/` salvage).

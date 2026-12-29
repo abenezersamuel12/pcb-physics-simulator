@@ -1,19 +1,14 @@
 # HANDOFF.md — Current Authoritative State
 
 **Repo:** `/Users/abenezersamuel/.gemini/antigravity/scratch/blank-slate-pcb-simulator`
-**Phase:** Design Requirements & Architecture Scaffold Complete (Zero Implementation Code)
-**Status:** `AWAITING_FOUNDER_DECISIONS`
+**Phase:** Alignment Interview Complete — All Founder Decisions Locked (`ADR-001..008`)
+**Status:** `READY_FOR_MILESTONE_1`
 
 ## Verified State
-- Completed 5-track forensic harvest of Dec 25–29 PCB simulator history (`audit/evidence/01..05`).
-- Completed 5 blind cross-model panel reviews (`4 × GPT-6.3 Astra` + `1 × Gemini`, `audit/panel/01..05`).
-- Authored `PRODUCT.md`, `AGENTS.md`, `requirements/BOUNDED_SUBSYSTEM_REQUIREMENTS.md` (`B1`–`B7`), `audit/KEEP_REPLACE_RETIRE_AUDIT.md`, and `audit/WORKFLOW_AND_WORKSPACE_RETROSPECTIVE.md`.
-- Scaffolded `architecture/macro_map.md`, `architecture/assumptions.yaml` (`14/20` active, `7/7` macro), and `tests/intent_witnesses/`.
-- Validated ledger (`validate_ledger.py` exit `0`) and ran Isolated Obstacle-Abduction Audit (`audit/OBSTACLE_ABDUCTION_AUDIT.md`), closing all 5 pre-code spec/sensor findings before handoff.
+- Completed 5-track forensic harvest (Dec 25–29), 5 blind cross-model panel reviews (`4 × GPT-6.3 Astra` + `1 × Gemini`), and isolated Obstacle-Abduction Audit (5/5 pre-code gaps closed).
+- Completed full Founder Alignment Interview: locked pure simulator scope (`B1`–`B6`), Strict Canonical JSON Full `BoardIR` (Option 2), dual offline importers (`EasyEDA Pro` + `KiCad/Gerber`), single-folder `pcb-data/` (Option A), full 152-board complexity (up to 2,000+ vias), industry best practices (SIwave / Palace-Elmer-openEMS / JEDEC 2R-DELPHI-Thermal Territories), isolated policy switches (`fidelity_mode`, `error_bar_gating`), Linux x86-64 + Mac ARM64 targets, and Gemini-Orchestrator / `GPT-6.3 Astra`-Builder / Gemini-Adversary workflow.
+- Validated `architecture/assumptions.yaml` (`12` active hypotheses, `6` decisions, `validate_ledger.py` exit `0`).
 
-## Blockers Before Writing Code
-1. Founder ruling needed on **6 OPEN decisions** in `PRODUCT.md` / `audit/KEEP_REPLACE_RETIRE_AUDIT.md` (Part 2).
-2. Configure one private hosted Git remote (`origin`) and migrate immutable datasets to `~/PCB-Data/`.
-
-## Next Authorized Action (After Approval)
-Lock `decisions/ADR-001..006.md` from founder rulings, build `schemas/` + CI circular-import/doc-cap checks, and execute the `L2-50` severed-via vertical slice (`B1 -> B2 -> B3 -> B4[dc-2d] -> B6 -> B7`).
+## Next Authorized Milestone (Milestone 1)
+1. **Track A — `schemas/` + `L2-50` Vertical Slice (`B1 -> B2 -> B3 -> B4[dc-2d] -> B6`):** Pass all 6 `L2-50` severed-via controls inside `--network none` Docker on both Mac ARM64 and Linux x86-64.
+2. **Track B — Smart Salvage into `pcb-data/` + Upfront Verified Parts Library:** Selectively migrate aligned raw datasets/models from frozen legacy folders into `pcb-data/` with SHA-256 manifest, and begin unified behavioral verification (`B1`).

@@ -13,3 +13,7 @@ __pycache__/
 *.pdf
 *.zip
 *.tar.gz
+# Single-folder pcb-data/ (ADR-004 Option A: heavy binaries ignored, manifest.json & README tracked)
+pcb-data/*
+!pcb-data/README.md
+!pcb-data/manifest.json
