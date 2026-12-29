@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from schemas.errors import InfraViolation, InfraViolationCode, Verdict
 from schemas.part_bundle import DatasheetSpec, SourceProvenance
@@ -45,6 +45,14 @@ def _normalize(s):
 
 _THERMAL = r"\bR[ _]*theta[ _]*J(?:B|C\s*[_ (]*(?:bottom|bot)\)?)"
 _TJ = r"(?:maximum\s+junction temperature|junction temperature(?: range)?,?\s*T[Jj]\b|T[Jj][ _]*(?:max|operating junction temperature))"
+# A package family must be paired with a lead count. The number in
+# a SOT outline (e.g. SOT-23) denotes geometry, not terminal count.
+_FAMILY = r"(?:[A-Z]{0,3}(?:QFN|QFPN|QFP|DFN|BGA|LGA|SOP|CSP)|SOIC|SO(?=-)|[UW]?SON|[A-Z]{0,2}DIP)"
+_COUNTED = re.compile(rf"\b({_FAMILY})[ -]?([1-9]\d{{0,3}})\b(?!\.\d|-\d)", re.I)
+_OUTLINE = re.compile(r"\b(SOT-?\d+|(?:[A-Z]\d?-)?DFN\d{4})-([1-9]\d{0,3})\b", re.I)
+_LEADS = re.compile(rf"\b([1-9]\d{{0,3}})[ -](?:pin|lead)s?[ \t]+({_FAMILY}|SOT-?\d+)\b", re.I)
+
+
 _SIGNALS = [
     (10, r"\bR[ _]*theta[ _]*J[BC]"),
     (6, _TJ),
@@ -63,7 +71,9 @@ _SIGNALS = [
 
 def score_page(page: str) -> int:
     page = _normalize(page)
-    return sum(weight for weight, pattern in _SIGNALS if re.search(pattern, page, re.I))
+    score = sum(weight for weight, pattern in _SIGNALS if re.search(pattern, page, re.I))
+    # A package designation alone can route a page but shouldn't displace a ratings table.
+    return score or (3 if _COUNTED.search(page) or _OUTLINE.search(page) else 0)
 
 
 def _header(lines, i):
@@ -111,35 +121,33 @@ def _columns(page):
 
 def _packages(pages):
     packages = {}
-    for page in pages:
+    generic = {}
+    for i, page in enumerate(pages):
+        page = _normalize(page)
         packages.update({code: n for code, n in _columns(page).items() if n})
-        for code, count in re.findall(r"\b([A-Z]{3}) Package,\s*(\d+)-Pin", page):
+        for code, count in re.findall(r"\b([A-Z]{3}) Package,\s*([1-9]\d{0,3})-Pin", page):
             packages[code] = int(count)
-        for code, count in re.findall(
-            r"\b(U?DFN|MSOP|WQFN|UQFN|VFQFPN|UFQFPN|WLCSP|SOIC)[ -]?(\d{1,2})\b", page
-        ):
-            if int(count) > 0:
-                packages[code + count] = int(count)
-    cover = pages[0]
-    for n, sot in re.findall(r"(?i)\b(\d+)-pin (SOT-\d+)\b", cover):
-        packages[sot] = int(n)
-    for code, n in re.findall(r"\b(SO|U-DFN\d+)-(\d+)\b", cover):
-        packages[f"{code}-{n}"] = int(n)
-    for code, n in re.findall(r"\b(X\d-DFN\d{4}-(\d+))\b", cover):
-        packages[code] = int(n)
-    if "Pin Assignments" in cover and re.search(r"1\s+6\s+Vcc", cover, re.I):
-        for code in re.findall(r"\bSOT(?:26|363|563)\b", cover):
-            packages[code] = 6
-    if m := re.search(r"(?i)SIM card connector,.*?([0-9]+) pin", cover):
-        packages["SIM"] = int(m[1])
-    if "MSOP" in cover and "DFN10" in packages and "10-Lead" in cover:
-        packages["MSOP10"] = 10
-    for page in pages:
-        if m := re.search(r"The module has (\d+) pins\.", page, re.I):
-            packages["Module"] = int(m[1])
-        if m := re.search(r"module provides (\d+) pins, including .*LGA pins", page, re.I):
-            packages["LGA"] = int(m[1])
-    return packages
+        for family, count in _COUNTED.findall(page):
+            # Four digits on a flat package can encode its body dimensions.
+            if len(count) == 4 and not family.upper().endswith(("BGA", "LGA")):
+                continue
+            family = family.upper()
+            generic[family + ("-" if family == "SO" else "") + count] = int(count)
+        for outline, count in _OUTLINE.findall(page):
+            generic[outline.upper() + "-" + count] = int(count)
+        # Lead-first descriptions in body comparison tables may refer to other devices.
+        if i:
+            continue
+        for count, family in _LEADS.findall(page):
+            family = family.upper()
+            generic[family + ("-" if family.startswith("SOT") or family == "SO" else "") + count] = int(count)
+    # A vendor's table can distinguish several variants of one JEDEC outline.
+    # Do not mix less-specific aliases into the thermal column mapping.
+    return packages or generic
+
+
+def _compact(text):
+    return re.sub(r"[- \t]", "", text).casefold()
 
 
 def _candidates(page, package):
@@ -223,15 +231,39 @@ _ALLOWED = {
 }
 
 
+def _validate_package(package_name, pin_count):
+    if package_name is not None and (not isinstance(package_name, str) or not package_name.strip()):
+        raise ValueError("package_name must be a nonblank string")
+    if pin_count is not None and (type(pin_count) is not int or pin_count <= 0):
+        raise ValueError("pin_count must be a positive integer")
+
+
+def _vision_fields(extractor, path, num, package):
+    values = extractor(path, num, package)
+    if not isinstance(values, Mapping):
+        raise ValueError("vision_extractor must return a mapping")
+    _validate_package(values.get("package_name"), values.get("pin_count"))
+    return values
+
+
 def extract_datasheet(
     path: str | Path,
     provenance: SourceProvenance | None = None,
     *,
     package_name: str | None = None,
     pin_count: int | None = None,
-    vision_extractor: Callable[[Path, int, str], dict] | None = None,
+    vision_extractor: Callable[[Path, int, str], Mapping] | None = None,
 ) -> RoutedSheet:
-    """Callback receives (PDF path, page number, target package), returning SI fields."""
+    """Ask vision for SI fields on routed pages only.
+
+    Without a known package the callback receives an empty target string.
+    Return package_name and pin_count alongside measurements to identify it.
+    """
+    if vision_extractor is not None and not callable(vision_extractor):
+        raise ValueError("vision_extractor must be callable")
+    _validate_package(package_name, pin_count)
+    if pin_count is not None and package_name is None:
+        raise ValueError("pin_count requires package_name")
     path = Path(path)
     raw, source = read_source(path, provenance)
     binary = shutil.which("pdftotext")
@@ -261,6 +293,33 @@ def extract_datasheet(
     routed = sorted(ranked[: max(1, len(pages) * 3 // 10)])
     packages = _packages(pages)
     hazards = []
+    if package_name and pin_count:
+        if package_name in packages and packages[package_name] != pin_count:
+            raise ValueError("Pin count conflicts with datasheet")
+        packages[package_name] = pin_count
+
+    discovered = {}
+    if vision_extractor is not None and not packages:
+        # Cache each response so discovery neither repeats vision calls nor
+        # transfers one package's measurements to another.
+        conflicts = set()
+        for num in routed:
+            values = _vision_fields(vision_extractor, path, num, package_name or "")
+            name = values.get("package_name") or package_name
+            pins = values.get("pin_count", pin_count)
+            if name is None or pins is None:
+                continue
+            name = name.strip()
+            if package_name and package_name != name:
+                continue
+            if (name in packages and packages[name] != pins) or (pin_count is not None and pins != pin_count):
+                conflicts.add(name)
+                continue
+            packages[name] = pins
+            discovered[num] = (name, values)
+        for name in sorted(conflicts):
+            packages.pop(name, None)
+            hazards.append(f"{name}: conflicting pin count")
     if len(packages) > 1:
         hazards.append("Multiple packages: " + ", ".join(sorted(packages)))
         for page in pages:
@@ -269,15 +328,10 @@ def extract_datasheet(
                 cover = sorted(columns, key=pages[0].index)
                 if cover != columns:
                     hazards.append(f"Cover order {cover} differs from thermal table {columns}")
-        missing = [
-            p for p in packages if p.replace("-", "") not in pages[0].replace("-", "").replace(" ", "")
-        ]
+        cover_text = _compact(pages[0])
+        missing = [p for p in packages if _compact(p) not in cover_text]
         if missing:
             hazards.append("Body packages absent from cover: " + ", ".join(sorted(missing)))
-    if package_name and pin_count:
-        if package_name in packages and packages[package_name] != pin_count:
-            raise ValueError("Pin count conflicts with datasheet")
-        packages[package_name] = pin_count
     if not packages:
         hazards.append("Unresolved package or pin count")
     specs = []
@@ -289,8 +343,10 @@ def extract_datasheet(
         for num in routed:
             page = pages[num - 1]
             columns = _columns(page)
-            compact = page.replace("-", "").replace(" ", "")
-            present = [p for p in packages if p.replace("-", "") in compact]
+            compact = _compact(page)
+            present = [p for p in packages if _compact(p) in compact]
+            if num in discovered and discovered[num][0] != package:
+                continue
             specific = len(packages) == 1 or present == [package]
             for key, value in _fields(page, package):
                 shared = key in {"max_voltage_v", "tj_max_k", "max_current_a"} and not present
@@ -299,8 +355,12 @@ def extract_datasheet(
                 if key in fields and fields[key] != value:
                     conflicts.add(key)
                 fields[key] = value
-            if vision_extractor:
-                values = vision_extractor(path, num, package)
+            if vision_extractor is not None:
+                if discovered and num not in discovered:
+                    continue
+                values = (
+                    discovered[num][1] if discovered else _vision_fields(vision_extractor, path, num, package)
+                )
                 for key in values.keys() & _ALLOWED:
                     if not _valid(key, values[key]):
                         continue
@@ -317,7 +377,9 @@ def extract_datasheet(
                 pin_count=pins,
                 pages_routed=routed,
                 total_pages=len(pages),
-                extraction_method="method_b2_hybrid_vision" if vision_extractor else "structured_text_routed",
+                extraction_method="method_b2_hybrid_vision"
+                if vision_extractor is not None
+                else "structured_text_routed",
                 verdict=Verdict.VERIFIED if fields and not conflicts else Verdict.INCONCLUSIVE,
                 **fields,
             )

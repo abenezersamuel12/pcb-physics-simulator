@@ -15,25 +15,11 @@ from .spice_qualifier import qualify_spice
 from .touchstone_qualifier import qualify_touchstone
 
 _GROUPS = (
-    ("spice_behavioral_74", "spice", "spice_models", {".lib", ".cir"}),
-    ("ibis_oem_11", "ibis", "ibis_endpoints", {".ibs"}),
-    ("touchstone_murata_24", "touchstone", "touchstones", {".s1p", ".s2p", ".s3p", ".s4p"}),
-    ("datasheets_mb4", "datasheet", "datasheets", {".pdf"}),
+    ("spice", "spice_models", {".lib", ".cir"}),
+    ("ibis", "ibis_endpoints", {".ibs"}),
+    ("touchstone", "touchstones", {".s1p", ".s2p", ".s3p", ".s4p"}),
+    ("datasheet", "datasheets", {".pdf"}),
 )
-_MAKERS = {
-    "TI": "Texas Instruments",
-    "Diodes": "Diodes",
-    "onsemi": "onsemi",
-    "SIMCom": "SIMCom",
-    "Pulse": "Pulse",
-    "Espressif": "Espressif",
-    "GCT": "GCT",
-    "Quectel": "Quectel",
-    "Microchip": "Microchip",
-    "ST": "STMicroelectronics",
-    "SameSky": "Same Sky",
-    "Vishay": "Vishay",
-}
 
 
 def _manifest_sources(path):
@@ -51,89 +37,93 @@ def _manifest_sources(path):
 
 def _inputs(root):
     sources = _manifest_sources(root.parent / "manifest.json")
-    for folder, kind, field, suffixes in _GROUPS:
-        directory = root / folder
-        if not directory.exists():
-            continue
-        index = directory / f"{kind}_source_index.json"
-        rows = {}
-        if index.exists():
-            for item in json.loads(index.read_bytes()):
-                name = item["filename"]
-                if name in rows:
-                    raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate source {name}")
-                rows[name] = {
-                    **(item.get("ulgp_row") or item.get("sandbox_row", {})),
-                    **{k: v for k, v in item.items() if k not in {"ulgp_row", "sandbox_row"}},
-                }
-        files = {p.name: p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in suffixes}
-        if set(rows) - files.keys():
-            raise InfraViolation(
-                InfraViolationCode.IV_ACCOUNTING, f"Missing sources {sorted(rows.keys() - files.keys())}"
-            )
-        for name, path in sorted(files.items()):
-            row = rows.get(name, {})
-            relpath = path.relative_to(root.parent).as_posix()
-            if item := sources.get(relpath):
-                for key in ("closure_sha256", "sha256"):
-                    if row.get(key) and row[key] != item["sha256"]:
-                        raise InfraViolation(
-                            InfraViolationCode.IV_REPLAY_DRIFT,
-                            f"Source index disagrees with manifest: {relpath}",
-                        )
-                # Preserve the manifest's origin and rights, never inherit a historical pass.
-                row = {
-                    **row,
-                    **{
-                        key: item[key]
-                        for key in ("source_kind", "rights_tag", "sha256", "source_origin", "notes")
-                        if item.get(key)
-                    },
-                }
-            yield kind, field, path, row
+    # Source format and adjacent indexes determine the reader, independent
+    # of vendor, archive name, sample size or directory nesting.
+    directories = [root, *sorted(p for p in root.rglob("*") if p.is_dir() and not p.is_symlink())]
+    for directory in directories:
+        for kind, field, suffixes in _GROUPS:
+            yield from _directory_inputs(root, directory, kind, field, suffixes, sources)
+
+
+def _directory_inputs(root, directory, kind, field, suffixes, sources):
+    index = directory / f"{kind}_source_index.json"
+    rows = {}
+    if index.exists():
+        for item in json.loads(index.read_bytes()):
+            name = item["filename"]
+            if name in rows:
+                raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate source {name}")
+            rows[name] = {
+                **(item.get("ulgp_row") or item.get("sandbox_row", {})),
+                **{k: v for k, v in item.items() if k not in {"ulgp_row", "sandbox_row"}},
+            }
+    files = {p.name: p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in suffixes}
+    if set(rows) - files.keys():
+        raise InfraViolation(
+            InfraViolationCode.IV_ACCOUNTING, f"Missing sources {sorted(rows.keys() - files.keys())}"
+        )
+    for name, path in sorted(files.items()):
+        row = rows.get(name, {})
+        relpath = path.relative_to(root.parent).as_posix()
+        if item := sources.get(relpath):
+            for key in ("closure_sha256", "sha256"):
+                if row.get(key) and row[key] != item["sha256"]:
+                    raise InfraViolation(
+                        InfraViolationCode.IV_REPLAY_DRIFT,
+                        f"Source index disagrees with manifest: {relpath}",
+                    )
+            # Preserve the manifest's origin and rights, never inherit a historical pass.
+            row = {
+                **row,
+                **{
+                    key: item[key]
+                    for key in ("source_kind", "rights_tag", "sha256", "source_origin", "notes")
+                    if item.get(key)
+                },
+            }
+        yield kind, field, path, {**row, "relpath": relpath}
 
 
 def _spice_category(row):
-    if row.get("category"):
+    if row.get("category") is not None and row["category"] != "":
         return row["category"]
-    family = row.get("bench_kind", "").split("_")[0]
-    if row.get("entry_symbol", "").lower() == "smf30a":
-        return "zener_tvs"
+    family = (row.get("bench_kind") or "").lower().split("_")[0]
+    # A pin count alone does not identify a component's behavior.
     return {
         "shunt": "shunt_ref",
         "nmos": "mosfet",
+        "pmos": "mosfet",
+        "mosfet": "mosfet",
         "npn": "bjt",
         "pnp": "bjt",
+        "bjt": "bjt",
         "ldo": "ldo_reg",
-        "sub2": "diode",
+        "opamp": "opamp",
+        "diode": "diode",
         "tvs": "zener_tvs",
         "zener": "zener_tvs",
-    }.get(family, family)
+    }.get(family, "")
 
 
-def _source(kind, path, row):
-    archive = row.get("source_archive", "")
-    official = (
-        kind == "datasheet"
-        or archive.startswith("ti_oem:")
-        or row.get("source_tier") in {"oem_direct", "oem_archive", "seed_copied"}
-    )
+def _source(path, row):
+    archive = row.get("source_archive")
+    source_kind = row.get("source_kind")
+    if not source_kind:
+        source_kind = (
+            "official_oem"
+            if row.get("source_tier") in {"oem_direct", "oem_archive"}
+            else "unofficial_community"
+        )
     return SourceProvenance(
         source_name=row.get("source_origin") or row.get("source_url") or archive or path.name,
-        source_path=f"raw_models/{path.parent.name}/{path.name}",
+        source_path=row["relpath"],
         sha256=row.get("closure_sha256")
         or row.get("sha256")
         or hashlib.sha256(path.read_bytes()).hexdigest(),
-        source_kind=row.get("source_kind") or ("official_oem" if official else "unofficial_community"),
+        source_kind=source_kind,
         rights_tag=row.get("rights_tag")
         or row.get("license_class")
-        or (
-            "oem_terms_restricted"
-            if archive.startswith("ti_oem:")
-            else "oem_public_unspecified"
-            if official
-            else "community_unverified_license"
-        ),
+        or ("oem_public_unspecified" if source_kind == "official_oem" else "community_unverified_license"),
         license_notes=" ".join(
             filter(
                 None,
@@ -149,26 +139,36 @@ def _source(kind, path, row):
 
 
 def _bundle(kind, field, path, row):
-    source = _source(kind, path, row)
+    source = _source(path, row)
     part_id = row.get("part_id") or f"{kind}_{path.stem}"
     mpn = row.get("mpn") or row.get("entry_symbol") or path.stem
-    package = row.get("package") or "unknown"
+    package = row.get("package_name") or row.get("package") or "unknown"
     category = row.get("category") or kind
     maker = row.get("manufacturer") or "unknown"
     notes = []
     groups = {}
     if kind == "spice":
+        rails = row.get("supply_rails_v")
+        bench = (row.get("bench_kind") or "").lower().split("_")
         spec = qualify_spice(
             path,
             source,
             category=_spice_category(row),
             entry_symbol=row.get("entry_symbol"),
             expected_voltage_v=row.get("expected_voltage_v"),
+            supply_rails_v=rails,
+            require_explicit_rails=True,
+            bidirectional="bidir" in bench if row.get("bidirectional") is None else row["bidirectional"],
         )
         category = spec.behavioral_fixture
-        if row.get("source_archive", "").startswith("ti_oem:"):
-            maker = "Texas Instruments"
-        notes.append("SPICE symbol used as search key when ordering MPN is unavailable")
+        if not row.get("mpn"):
+            notes.append("Search key from model symbol or filename. Ordering MPN unavailable.")
+        if category == "opamp" and rails is None:
+            notes.append("Missing supply_rails_v")
+        if category in {"ldo_reg", "shunt_ref"} and row.get("expected_voltage_v") is None:
+            notes.append("Missing expected_voltage_v")
+        if category == "unknown":
+            notes.append("No identified device category")
         specs = [spec]
     elif kind == "ibis":
         specs = qualify_ibis(path, source)
@@ -180,13 +180,14 @@ def _bundle(kind, field, path, row):
     elif kind == "touchstone":
         specs = [qualify_touchstone(path, source)]
     else:
-        tokens = path.stem.split("_")
-        for i, token in enumerate(tokens):
-            if token in _MAKERS:
-                maker = _MAKERS[token]
-                mpn = "_".join(tokens[:i]) or next(iter(tokens[i + 1 :]), path.stem)
-                break
-        sheet = extract_datasheet(path, source)
+        if not row.get("mpn"):
+            notes.append("Filename stem used as search key. Ordering MPN unavailable.")
+        sheet = extract_datasheet(
+            path,
+            source,
+            package_name=row["package_name"] if row.get("package_name") is not None else row.get("package"),
+            pin_count=row.get("pin_count"),
+        )
         specs = sheet.specs
         package = ", ".join(sorted(sheet.packages)) or "unknown"
         notes.extend(sheet.hazards)

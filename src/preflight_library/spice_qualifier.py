@@ -78,22 +78,49 @@ def _entry(text, symbol):
     return symbol or "unresolved", "", 0
 
 
-def _ldo_target(name):
-    """Recognize voltage suffixes, leaving ambiguous adjustable models on hold."""
-    if m := re.search(r"(?i)(?<!\d)(\d)[V_.](\d{1,2})V?$", name):
-        return float(f"{m[1]}.{m[2]}")
-    if m := re.search(r"(?i)78L?(05|06|08|09|12|15|18|24)$", name):
-        return float(m[1])
-    if m := re.search(r"(?i)(\d{1,2})V$", name):
-        return float(m[1])
-    if m := re.search(r"(12|15|18|20|25|28|30|33|36|50)$", name):
-        return int(m[1]) / 10
-    if re.search(r"(?:^|[^\d]|0)5$", name):
-        return 5.0
-    return None
+_VALID_CATEGORIES = {"diode", "zener_tvs", "mosfet", "bjt", "shunt_ref", "ldo_reg", "opamp"}
 
 
-def _fixture(name, kind, n, category, text, expected_voltage_v=None):
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _mos_models(text, name, kind):
+    """Resolve only the selected device, allowing local models to shadow global ones."""
+    global_models = {}
+    local_models = {}
+    instances = []
+    scope = None
+    name = name.casefold()
+    for line in re.sub(r"\r?\n\+\s*", " ", text).casefold().splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        if tokens[0] == ".subckt" and len(tokens) > 1:
+            scope = tokens[1]
+        elif tokens[0] == ".ends":
+            scope = None
+        elif scope is None or (kind == "X" and scope == name):
+            if model := re.match(r"\s*\.model\s+(\S+)\s+([np]mos|vdmos)\b(.*)", line):
+                models = global_models if scope is None else local_models
+                models[model[1]] = (model[2], model[3])
+            elif scope is not None and tokens[0].startswith("m"):
+                instances.append(tokens)
+    if kind != "X":
+        return [global_models[name]] if name in global_models else []
+    models = global_models | local_models
+    # VDMOS uses three terminals, conventional MOS devices include bulk.
+    return [
+        models[token]
+        for device in instances
+        for index, token in enumerate(device[4:6], 4)
+        if token in models and (models[token][0] == "vdmos") == (index == 4)
+    ]
+
+
+def _fixture(
+    name, kind, n, category, text, expected_voltage_v=None, supply_rails_v=None, *, bidirectional=False
+):
     """Return deck, named observables and acceptance predicate, or hold."""
 
     def instance(tag, pins, device):
@@ -107,7 +134,6 @@ def _fixture(name, kind, n, category, text, expected_voltage_v=None):
                 {"vf_v": "v(f)", "reverse_a": "i(vr)"},
                 lambda m: 0.025 < m["vf_v"] < 3.5 and abs(m["reverse_a"]) < 1e-3,
             )
-        bidir = name.upper().endswith("CA")
         deck += "If 0 f 5m\nIr r 0 5m\nIl l 0 1m\n" + instance("l", "l 0", "D")
 
         def breakdown(m):
@@ -115,13 +141,17 @@ def _fixture(name, kind, n, category, text, expected_voltage_v=None):
             return (
                 1.2 < v < 400
                 and 0.55 * v <= -m["knee_v"] <= v
-                and (0.8 * v < m["vf_v"] < 1.2 * v if bidir else 0.05 < m["vf_v"] < 1.8)
+                and (0.8 * v < m["vf_v"] < 1.2 * v if bidirectional else 0.05 < m["vf_v"] < 1.8)
             )
 
         return deck, {"vf_v": "v(f)", "reverse_v": "v(r)", "knee_v": "v(l)"}, breakdown
     if category == "mosfet" and (kind in ("NMOS", "PMOS", "VDMOS") or (kind, n) == ("X", 3)):
         polarities = {s.upper() for s in re.findall(r"(?im)^\.model\s+\S+\s+([np]mos)\b", text)}
-        pmos = kind == "PMOS" or (kind == "X" and polarities == {"PMOS"}) or re.search(r"(?i)\bpchan\b", text)
+        pchan = any(
+            device == "vdmos" and re.search(r"\bpchan\b", params)
+            for device, params in _mos_models(text, name, kind)
+        )
+        pmos = kind == "PMOS" or (kind == "X" and polarities == {"PMOS"}) or pchan
         sign = -1 if pmos else 1
         bulk = " 0" if kind in ("NMOS", "PMOS") else ""
         deck = instance("on", "d g 0" + bulk, "M") + instance("off", "o 0 0" + bulk, "M")
@@ -143,10 +173,8 @@ def _fixture(name, kind, n, category, text, expected_voltage_v=None):
         return deck, {"supply_a": "i(vc)", "base_v": "v(b)"}, gain
     if (kind, n) == ("X", 3) and category in ("shunt_ref", "ldo_reg"):
         shunt = category == "shunt_ref"
-        target = (
-            2.495 if shunt else expected_voltage_v if expected_voltage_v is not None else _ldo_target(name)
-        )
-        if target is None or not math.isfinite(target) or target <= 0:
+        target = expected_voltage_v
+        if type(target) not in (int, float) or not math.isfinite(target) or target <= 0:
             return None
         deck = ""
         for i, vin in enumerate((max(8, target + 3), max(12, target + 7))):
@@ -160,9 +188,13 @@ def _fixture(name, kind, n, category, text, expected_voltage_v=None):
             lambda m: all(abs(v - target) < 0.05 * target for v in m.values()),
         )
     if category == "opamp" and (kind, n) == ("X", 5):
-        deck = "Vp p 0 5\nVn n 0 0\n"
-        if name.upper().startswith("TL"):
-            deck = "Vp p 0 15\nVn n 0 -15\n"
+        rails = (5.0, 0.0) if supply_rails_v is None else supply_rails_v
+        if not isinstance(rails, (tuple, list)) or len(rails) != 2:
+            return None
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in rails) or rails[0] <= rails[1]:
+            return None
+        vpos, vneg = rails
+        deck = f"Vp p 0 {vpos:g}\nVn n 0 {vneg:g}\n"
         for i in (1, 2):
             deck += instance(str(i), f"in{i} o{i} p n o{i}", "X") + f"Vin{i} in{i} 0 {i}\nR{i} o{i} 0 10k\n"
         return (
@@ -180,8 +212,31 @@ def qualify_spice(
     category: str = "",
     entry_symbol: str | None = None,
     expected_voltage_v: float | None = None,
+    supply_rails_v: tuple[float, float] | list[float] | None = None,
+    require_explicit_rails: bool = False,
+    bidirectional: bool = False,
     timeout_s: float = 15,
 ) -> SpiceModelSpec:
+    """Qualify a declared fixture or a structurally recognized device.
+
+    Direct buffer checks default to +5 V and ground. Indexed qualification
+    requires documented rails. Regulation checks always need an explicit target.
+    """
+    if not isinstance(category, str) or (category != "" and category not in _VALID_CATEGORIES):
+        raise ValueError("Invalid SPICE category")
+    if type(bidirectional) is not bool:
+        raise ValueError("bidirectional must be a bool")
+    if type(require_explicit_rails) is not bool:
+        raise ValueError("require_explicit_rails must be a bool")
+    if expected_voltage_v is not None and (not _finite(expected_voltage_v) or expected_voltage_v <= 0):
+        raise ValueError("expected_voltage_v must be finite and positive")
+    if supply_rails_v is not None and not (
+        isinstance(supply_rails_v, (tuple, list))
+        and len(supply_rails_v) == 2
+        and all(_finite(v) for v in supply_rails_v)
+        and supply_rails_v[0] > supply_rails_v[1]
+    ):
+        raise ValueError("supply_rails_v requires two finite voltages with positive rail above negative rail")
     path = Path(path)
     raw, source = read_source(path, provenance)
     text, files, flags = _closure(path, raw)
@@ -201,15 +256,8 @@ def qualify_spice(
             "NMOS": "mosfet",
             "PMOS": "mosfet",
         }.get(kind, "unknown")
-        if kind == "X":
-            if name.upper().startswith("TL431") and n == 3:
-                category = "shunt_ref"
-            elif n == 3 and (name.upper() in {"78L05", "LM7805"} or name.upper().startswith("LDO")):
-                category = "ldo_reg"
-            elif n == 3 and re.search(r"(?im)^\.model\s+\S+\s+(?:[np]mos|vdmos)\b", text):
-                category = "mosfet"
-            elif name.upper().startswith(("SMAJ", "SMBJ", "SMCJ", "SMF", "BZT", "MMSZ")) and n == 2:
-                category = "zener_tvs"
+        if kind == "X" and n == 3 and _mos_models(text, name, kind):
+            category = "mosfet"
     measurements = {}
     version = "unavailable"
 
@@ -231,7 +279,11 @@ def qualify_spice(
         version = "not executed"
         return result("quarantined", Verdict.FAILED)
     binary = shutil.which("ngspice")
-    fixture = _fixture(name, kind, n, category, text, expected_voltage_v)
+    fixture = None
+    if not (category == "opamp" and require_explicit_rails and supply_rails_v is None):
+        fixture = _fixture(
+            name, kind, n, category, text, expected_voltage_v, supply_rails_v, bidirectional=bidirectional
+        )
     if not binary:
         return result("syntax_only_held", Verdict.INCONCLUSIVE)
     try:

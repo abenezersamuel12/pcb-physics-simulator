@@ -118,19 +118,36 @@ def test_live_spice(bundles):
     verified = [s for s in specs if s.verdict == Verdict.VERIFIED]
     assert {s.behavioral_fixture for s in verified} == {
         "mosfet",
-        "opamp",
-        "shunt_ref",
         "zener_tvs",
         "diode",
         "bjt",
-        "ldo_reg",
     }
     assert all(
         s.security_scan_passed and s.qualification_status == "pass_behavioral" and s.behavioral_measurements
         for s in verified
     )
-    refs = [s.behavioral_measurements["vout_v"] for s in verified if s.subckt_name == "TL431"]
-    assert len(refs) == 2 and all(abs(v - 2.495) < 0.02 for v in refs)
+    held = [s for s in specs if s.qualification_status == "syntax_only_held"]
+    assert Counter(s.behavioral_fixture for s in held) == {
+        "opamp": 8,
+        "shunt_ref": 2,
+        "ldo_reg": 2,
+        "unknown": 2,
+    }
+    assert all(s.verdict == Verdict.INCONCLUSIVE and not s.behavioral_measurements for s in held)
+    for s in held:
+        if s.behavioral_fixture not in {"ldo_reg", "shunt_ref"}:
+            continue
+        target = 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
+        source = s.model_provenance
+        result = qualify_spice(
+            DATA / source.source_path,
+            source,
+            category=s.behavioral_fixture,
+            entry_symbol=s.subckt_name,
+            expected_voltage_v=target,
+        )
+        assert result.verdict == Verdict.VERIFIED
+        assert result.behavioral_measurements["vout_v"] == pytest.approx(target, rel=0.02)
 
 
 def test_clamp_axis_and_load_line():
@@ -231,7 +248,10 @@ def test_live_routing_and_package_columns(bundles):
     assert len(sheets) == 20
     reports = [json.loads(b.notes[-1]) for b in sheets]
     assert sum(len(r["pages_routed"]) for r in reports) < 0.3 * sum(len(r["scores"]) for r in reports)
-    tlv = next(b for b in sheets if b.mpn == "TLV757P")
+    for stem in ("SIM8070_GCT", "A7683E_SIMCom_HW_Design"):
+        unresolved = next(b for b in sheets if b.mpn == stem)
+        assert unresolved.overall_verdict == Verdict.INCONCLUSIVE and not unresolved.datasheets
+    tlv = next(b for b in sheets if b.mpn == "TLV757P_TI")
     by_pkg = {s.package_name: s for s in tlv.datasheets}
     assert by_pkg["DRV"].pin_count == 6 and by_pkg["DBV"].pin_count == 5
     assert by_pkg["DBV"].r_theta_jc_bot_k_per_w is None
@@ -239,6 +259,50 @@ def test_live_routing_and_package_columns(bundles):
     assert by_pkg["DYD"].r_theta_jb_k_per_w == 45.8
     assert by_pkg["DYD"].tj_max_k == 423.15
     assert any("Multiple packages" in s for s in tlv.notes)
+
+
+def test_package_families_require_a_pin_count():
+    assert b2._packages(["QFN-24 MSOP-10 DFN-10 SOT-23-5 SOIC-8 BGA-64 LGA-48 VFQFPN32"]) == {
+        "QFN24": 24,
+        "MSOP10": 10,
+        "DFN10": 10,
+        "SOT-23-5": 5,
+        "SOIC8": 8,
+        "BGA64": 64,
+        "LGA48": 48,
+        "VFQFPN32": 32,
+    }
+    assert b2._packages(["SOT-23 DFN1410 X2-DFN1410-6"]) == {"X2-DFN1410-6": 6}
+    assert b2._packages(["MSOP and DFN10 available, 10-Lead"]) == {"DFN10": 10}
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "SIM card connector, miniature 6 pin",
+        "The module has 41 pins.",
+        "The module provides 85 pins, including 50 LGA pins",
+        "Pin Assignments\n1 6 Vcc\nSOT26",
+    ],
+)
+def test_prose_requires_package_evidence(tmp_path, monkeypatch, prose):
+    p = tmp_path / "unnamed.pdf"
+    p.write_bytes(b"fixture")
+    text = f"cover\f{prose}\nCurrent rating: 0.5 A\findex".encode()
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
+    sheet = extract_datasheet(p)
+    assert sheet.verdict == Verdict.INCONCLUSIVE and not sheet.packages and not sheet.specs
+    seen = []
+
+    def vision(path, num, package):
+        seen.append((path, num, package))
+        return {"package_name": "Custom", "pin_count": 12, "height_nm": 800000}
+
+    sheet = extract_datasheet(p, vision_extractor=vision)
+    assert seen == [(p, 2, "")]
+    assert sheet.verdict == Verdict.VERIFIED and sheet.packages == {"Custom": 12}
+    assert sheet.specs[0].height_nm == 800000 and sheet.specs[0].max_current_a == 0.5
 
 
 def test_vision_only_sees_routed_pages_and_allowed_fields(tmp_path, monkeypatch):
@@ -462,8 +526,9 @@ def test_malformed_pdf_and_datasheet_filter(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize(
     "suffix,volts", [("3V3", 3.3), ("3_3", 3.3), ("33", 3.3), ("5", 5), ("05", 5), ("1V8", 1.8)]
 )
-def test_regulator_voltage_suffix(suffix, volts):
-    _, _, accept = spice._fixture("LDO" + suffix, "X", 3, "ldo_reg", "")
+def test_regulator_requires_declared_target(suffix, volts):
+    assert spice._fixture("LDO" + suffix, "X", 3, "ldo_reg", "") is None
+    _, _, accept = spice._fixture("LDO" + suffix, "X", 3, "ldo_reg", "", expected_voltage_v=volts)
     assert accept({"vout_v": volts, "vout_high_v": volts})
     assert not accept({"vout_v": volts, "vout_high_v": volts + 0.5})
     assert spice._fixture("ADJ", "X", 3, "ldo_reg", "") is None
@@ -471,14 +536,14 @@ def test_regulator_voltage_suffix(suffix, volts):
 
 @pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
 def test_live_regulator_target_and_pmos(tmp_path):
-    assert spice._ldo_target("LM1117_33") == 3.3
-    assert spice._ldo_target("LM1117_5") == 5.0
     p = tmp_path / "fixture.lib"
     p.write_text(".subckt LDO3V3 in gnd out\nVout out gnd 3.3\n.ends\n")
-    assert qualify_spice(p).verdict == Verdict.VERIFIED
-    assert qualify_spice(p, expected_voltage_v=5).verdict == Verdict.FAILED
+    held = qualify_spice(p, category="ldo_reg", expected_voltage_v=None)
+    assert held.qualification_status == "syntax_only_held" and held.verdict == Verdict.INCONCLUSIVE
+    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=3.3).verdict == Verdict.VERIFIED
+    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=5).verdict == Verdict.FAILED
     p.write_text(".subckt dut d g s\nM1 d g s s p W=1m L=1u\n.model p PMOS(VTO=-1 KP=1m)\n.ends\n")
-    result = qualify_spice(p, category="mosfet")
+    result = qualify_spice(p)
     assert result.verdict == Verdict.VERIFIED
     assert result.behavioral_measurements["on_v"] < 0
     mixed = p.read_text() + ".model n NMOS\n"
@@ -710,9 +775,9 @@ def test_thermal_data_is_not_a_header(symbol):
     "name,volts",
     [("LDO12V", 12), ("LDO5V", 5), ("LM7805", 5), ("TLV75733", 3.3), ("LDO12", 1.2), ("LDO3.3V", 3.3)],
 )
-def test_explicit_whole_volts_vs_encoded_tenths(name, volts):
-    assert spice._ldo_target(name) == volts
-    _, _, accept = spice._fixture(name, "X", 3, "ldo_reg", "")
+def test_ldo_ignores_lookalike_voltage_codes(name, volts):
+    assert spice._fixture(name, "X", 3, "ldo_reg", "") is None
+    _, _, accept = spice._fixture(name, "X", 3, "ldo_reg", "", expected_voltage_v=volts)
     assert accept({"vout_v": volts, "vout_high_v": volts})
     assert not accept({"vout_v": volts / 10, "vout_high_v": volts / 10})
 
@@ -733,3 +798,241 @@ def test_stale_cleanup_preserves_case_variant(tmp_path):
     stale.write_text("{}")
     pipeline._prune_stale(listed, manifest.entries)
     assert alias.read_bytes() == bundle.read_bytes() and not stale.exists()
+
+
+@pytest.mark.parametrize(
+    "name,pins",
+    [
+        ("TL431", "a b c"),
+        ("LM7805", "a b c"),
+        ("SMAJ5A", "a b"),
+        ("LDO12V", "a b c"),
+        ("arbitrary", "a b c"),
+    ],
+)
+def test_subcircuit_names_cannot_select_a_fixture(tmp_path, name, pins):
+    p = tmp_path / "test.lib"
+    p.write_text(
+        f".subckt {name} {pins}\nR1 a b 1k\n.ends\n.subckt other d g s\nM1 d g s s nch\n.model nch NMOS\n.ends\n"
+    )
+    result = qualify_spice(p, category="")
+    assert result.security_scan_passed and result.behavioral_fixture == "unknown"
+    assert result.qualification_status == "syntax_only_held" and result.verdict == Verdict.INCONCLUSIVE
+    assert not result.behavioral_measurements
+
+
+_BUFFER = ".subckt TL072 plus minus p n out\nEamp out 0 plus minus 1e5\n.ends\n"
+
+
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
+@pytest.mark.parametrize("kwargs,vpos,vneg", [({}, 5, 0), ({"supply_rails_v": (15.0, -15.0)}, 15, -15)])
+def test_buffer_rails_in_executed_deck(tmp_path, monkeypatch, kwargs, vpos, vneg):
+    monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path))
+    p = tmp_path / "buffer.lib"
+    p.write_text(_BUFFER)
+    result = qualify_spice(p, category="opamp", **kwargs)
+    deck = (tmp_path / result.model_provenance.sha256 / "bench.cir").read_text()
+    assert f"Vp p 0 {vpos}\nVn n 0 {vneg}\n" in deck
+    assert result.verdict == Verdict.VERIFIED
+
+
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
+def test_index_requires_and_forwards_fixture_metadata(tmp_path, monkeypatch):
+    root = tmp_path / "raw_models" / "new" / "arbitrary"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path / "audit"))
+    (root / "one.lib").write_text(_BUFFER)
+    (root / "two.cir").write_text(".subckt LM7805 in gnd out\nVout out gnd 3.3\n.ends\n")
+    (root / "three.lib").write_text(".subckt smf30a a b\nR1 a b 1k\n.ends\n")
+    rows = [
+        {"filename": "one.lib", "bench_kind": "opamp_sub5_buffer"},
+        {"filename": "two.cir", "category": "ldo_reg", "manufacturer": "Independent"},
+        {"filename": "three.lib", "entry_symbol": "smf30a", "bench_kind": "sub2_op"},
+    ]
+    index = root / "spice_source_index.json"
+    index.write_text(json.dumps(rows))
+    out = tmp_path / "out"
+    first = build_verified_parts_library(tmp_path, out_dir=out)
+    assert first.inconclusive_parts == 3
+    assert get_part_bundle(out, "spice_three").category == "unknown"
+    assert not list((tmp_path / "audit").rglob("bench.cir"))
+    rows[0]["supply_rails_v"] = [12.0, -9.0]
+    rows[1]["expected_voltage_v"] = 3.3
+    index.write_text(json.dumps(rows))
+    second = build_verified_parts_library(tmp_path, out_dir=out)
+    assert second.verified_parts == 2 and second.inconclusive_parts == 1
+    buffer = get_part_bundle(out, "spice_one")
+    assert (
+        buffer.manufacturer == "unknown" and get_part_bundle(out, "spice_two").manufacturer == "Independent"
+    )
+    src = buffer.spice_models[0].model_provenance
+    assert src.source_path == "raw_models/new/arbitrary/one.lib"
+    assert "Vp p 0 12\nVn n 0 -9\n" in (tmp_path / "audit" / src.sha256 / "bench.cir").read_text()
+
+
+def test_tvs_symmetry_is_explicit():
+    values = {"reverse_v": -12, "knee_v": -11, "vf_v": 12}
+    for name in ("deviceCA", "device"):
+        _, _, check = spice._fixture(name, "X", 2, "zener_tvs", "")
+        assert not check(values)
+        _, _, check = spice._fixture(name, "X", 2, "zener_tvs", "", bidirectional=True)
+        assert check(values)
+
+
+def test_conflicting_vision_pin_counts_are_held(tmp_path, monkeypatch):
+    path = tmp_path / "device.pdf"
+    path.write_bytes(b"fixture")
+    text = b"Package outline\fBody height: 1 mm\f\f\f\f\f\f"
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
+    sheet = extract_datasheet(
+        path, vision_extractor=lambda _, n, p: {"package_name": "Custom", "pin_count": n + 5}
+    )
+    assert sheet.pages_routed == [1, 2] and sheet.verdict == Verdict.INCONCLUSIVE
+    assert not sheet.packages and "Custom: conflicting pin count" in sheet.hazards
+
+
+def test_channel_polarity_comes_from_model_parameters():
+    deck, _, _ = spice._fixture("pchan", "VDMOS", 0, "mosfet", ".model pchan VDMOS")
+    assert "Vg g 0 10" in deck
+    deck, _, _ = spice._fixture("device", "VDMOS", 0, "mosfet", ".model device VDMOS(\n+ pchan)")
+    assert "Vg g 0 -10" in deck
+
+
+def test_no_corpus_literals_in_library():
+    forbidden = re.compile(
+        r"SIM card connector|1\s+6\s+Vcc|The module has|module provides|smf30a|TL431|LM7805|78L05|SMAJ|SMBJ|SMCJ|MMSZ",
+        re.I,
+    )
+    for path in Path(pipeline.__file__).parent.rglob("*.py"):
+        assert not forbidden.search(path.read_text()), path
+
+
+@pytest.mark.parametrize(
+    "field,invalid",
+    [
+        ("category", [None, False, 0, [], "unknown", " "]),
+        ("bidirectional", [None, 0, 1, "true"]),
+        ("require_explicit_rails", [None, 0, 1, "false"]),
+        ("expected_voltage_v", [True, "3.3", 0, -1, float("inf"), float("nan")]),
+        (
+            "supply_rails_v",
+            [
+                "50",
+                {},
+                (),
+                (1,),
+                [5, 0, -5],
+                (True, 0),
+                (5, False),
+                ("5", 0),
+                (0, 0),
+                (0, 5),
+                (float("inf"), 0),
+                (5, float("-inf")),
+                (5, float("nan")),
+            ],
+        ),
+    ],
+)
+def test_invalid_spice_inputs_before_io_and_in_index(tmp_path, field, invalid):
+    root = tmp_path / "raw_models"
+    root.mkdir()
+    for value in invalid:
+        args = {"category": "diode", field: value}
+        with pytest.raises(ValueError, match=field):
+            qualify_spice(tmp_path / "missing.lib", **args)
+        if field == "require_explicit_rails" or value is None:
+            continue
+        (root / "device.lib").write_text(".model device D\n")
+        (root / "spice_source_index.json").write_text(
+            json.dumps([dict(filename="device.lib", bench_kind="diode_model_op", **args)])
+        )
+        with pytest.raises(ValueError, match=field):
+            build_verified_parts_library(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"vision_extractor": False},
+        {"vision_extractor": "vision"},
+        {"package_name": 0},
+        {"package_name": ""},
+        {"package_name": " \t"},
+        *[{"package_name": "QFN", "pin_count": v} for v in (False, True, 0, -5, 5.0, "5")],
+        {"pin_count": 8},
+    ],
+)
+def test_invalid_datasheet_arguments_before_io(tmp_path, kwargs):
+    with pytest.raises(ValueError, match="vision_extractor|package_name|pin_count"):
+        extract_datasheet(tmp_path / "missing.pdf", **kwargs)
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        [],
+        {"package_name": False},
+        {"package_name": " "},
+        {"pin_count": True},
+        {"pin_count": -5},
+        {"pin_count": 0},
+        {"pin_count": 4.0},
+    ],
+)
+def test_invalid_vision_output(tmp_path, monkeypatch, known, response):
+    p = tmp_path / "input.pdf"
+    p.write_bytes(b"fixture")
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, b"Body height: 1 mm", b"")
+    )
+    args = dict(package_name="QFN", pin_count=8) if known else {}
+    with pytest.raises(ValueError, match="mapping|package_name|pin_count"):
+        extract_datasheet(p, vision_extractor=lambda *_: response, **args)
+
+
+def test_vdmos_pchan_scoped_to_selected_model_and_wrapper():
+    text = (
+        ".model nch VDMOS\n.model pch VDMOS(\n+ pchan)\n"
+        ".subckt one d g s\nM1 d g s\n+ nch\n.ends\n"
+        ".subckt two d g s\nM2 d g s pch\n.ends\n"
+        ".subckt other d g s\n.model nch VDMOS(pchan)\nM3 d g s nch\n.ends\n"
+    ).replace("\n", "\r\n")
+    for name, kind, sign in [
+        ("nch", "VDMOS", 1),
+        ("pch", "VDMOS", -1),
+        ("one", "X", 1),
+        ("two", "X", -1),
+        ("other", "X", -1),
+    ]:
+        deck, _, _ = spice._fixture(name, kind, 3, "mosfet", text)
+        assert f"Vg g 0 {10 * sign}\n" in deck
+
+
+def test_so_lead_count_has_one_spelling():
+    assert b2._packages(["8-pin SO-8"]) == {"SO-8": 8}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"filename": "a.pdf", "package_name": ""},
+        {"filename": "a.pdf", "package_name": False},
+        {"filename": "a.pdf", "package_name": 0},
+        {"filename": "a.pdf", "package": False},
+        {"filename": "a.pdf", "package_name": "QFN", "pin_count": False},
+        {"filename": "a.pdf", "pin_count": 8},
+    ],
+)
+def test_invalid_datasheet_index_metadata_fails_loud(tmp_path, row):
+    root = tmp_path / "raw_models"
+    root.mkdir()
+    (root / "a.pdf").write_bytes(b"fixture")
+    (root / "datasheet_source_index.json").write_text(json.dumps([row]))
+    with pytest.raises(ValueError, match="package_name|pin_count"):
+        build_verified_parts_library(tmp_path)
+
