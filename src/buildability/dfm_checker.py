@@ -1,0 +1,392 @@
+"""Exact fabrication geometry and spatially indexed DFM checks."""
+
+from collections import defaultdict
+from math import cos, hypot, inf, pi
+
+from shapely import Point, Polygon, STRtree, LineString, box, prepare, union_all, get_parts
+from shapely.affinity import rotate, translate
+
+from schemas.board_ir import BoardIR
+from schemas.build_facts import DfmFact, ViolationRecord
+from schemas.canonical_board import CanonicalBoard
+from schemas.errors import CandidateViolationCode as CV, Verdict
+
+
+def coords(points):
+    return [(p.x_nm, p.y_nm) for p in points]
+
+
+def rounded_buffer(shape, radius, *, launch):
+    """Circumscribe the one-nanometre launch envelope even between chord vertices."""
+    q = 64
+    if launch:
+        radius = (radius + 1.0) / cos(pi / (4 * q))
+    return shape.buffer(radius, quad_segs=q)
+
+
+def pad_geometry(pad, *, launch=False):
+    if pad.polygon:
+        return Polygon(coords(pad.polygon))
+    x, y = pad.width_nm / 2, pad.height_nm / 2
+    if pad.shape in ("circle", "oval"):
+        r = min(x, y)
+        shape = rounded_buffer(LineString([(r - x, r - y), (x - r, y - r)]), r, launch=launch)
+    elif pad.shape == "rect":
+        margin = int(launch)
+        shape = box(-x - margin, -y - margin, x + margin, y + margin)
+    elif pad.shape == "roundrect":
+        r = min(x, y) / 2
+        shape = rounded_buffer(box(r - x, r - y, x - r, y - r), r, launch=launch)
+    else:
+        return Polygon()
+    return translate(rotate(shape, pad.rotation_mdeg / 1000, origin=(0, 0)), pad.center.x_nm, pad.center.y_nm)
+
+
+def copper_polygons(view):
+    """Use finished metal, retaining holes. Allow a pre-drill-only view."""
+    yield from _polygons(view.post_drill_copper or view.pre_drill_copper)
+
+
+def _polygons(regions):
+    for region in regions:
+        for p in region.polygons:
+            yield region.layer_id, region.net_id, Polygon(coords(p.exterior), [coords(h) for h in p.holes])
+
+
+def substrate(outline, slots):
+    base = Polygon(coords(outline.outer_ring))
+    voids = [Polygon(coords(c)) for c in outline.cutouts] + list(slots)
+    return base.difference(union_all(voids)) if voids else base
+
+
+def _minimum_gap(shapes, nets):
+    """Every unlike pair differs in some bit. Query across each partition once."""
+    codes = {net: i for i, net in enumerate(sorted(set(nets)))}
+    best = inf
+    for bit in range((len(codes) - 1).bit_length()):
+        groups = ([], [])
+        for shape, net in zip(shapes, nets):
+            groups[(codes[net] >> bit) & 1].append(shape)
+        _, distances = STRtree(groups[0]).query_nearest(groups[1], return_distance=True, all_matches=False)
+        best = min(best, float(distances.min()))
+    return best
+
+
+def _bore(d):
+    if d.slot_outline:
+        return Polygon(coords(d.slot_outline)), 0
+    return Point(d.center.x_nm, d.center.y_nm), d.drill_diameter_nm / 2
+
+
+def floating_parts(board, topology, unassigned):
+    """Bind net-zero polygons to 3D islands via physical pad and barrel contacts."""
+    pads = {p.pad_id: p for c in board.components for p in c.pads if not p.net_id}
+    drills = {
+        d.drill_id: d for d in board.drills if not d.net_id and d.kind in ("via", "pth_pad", "slot_pth")
+    }
+    z = {layer.layer_id: layer.z_bottom_nm for layer in board.stackup.layers}
+    for lid, items in unassigned.items():
+        parts = list(get_parts(union_all(items)))
+        tree = STRtree(parts)
+        roots = {}
+        for island in topology.components:
+            if 0 not in island.net_ids_present:
+                continue
+            if island.layer_ids_present and lid not in island.layer_ids_present:
+                continue
+            for did in island.drill_ids:
+                if did not in drills:
+                    continue
+                d = drills[did]
+                low, high = sorted((z[d.start_layer_id], z[d.end_layer_id]))
+                if low <= z[lid] <= high:
+                    shape, radius = _bore(d)
+                    for i in tree.query(
+                        shape, predicate="dwithin", distance=radius + d.plating_thickness_nm + 1
+                    ):
+                        roots[i] = island.topology_component_id
+            for pid in island.pad_ids:
+                if pid in pads and lid in pads[pid].layer_ids:
+                    for i in tree.query(pad_geometry(pads[pid]), predicate="intersects"):
+                        roots[i] = island.topology_component_id
+        for i, part in enumerate(parts):
+            yield lid, part, roots.get(i, (lid, i))
+
+
+def _mask_dams(board, outer, report):
+    layers = defaultdict(list)
+    limit = board.fab_rules.min_mask_dam_nm
+    for component in board.components:
+        for pad in component.pads:
+            for lid in outer.intersection(pad.layer_ids):
+                layers[lid].append((pad, pad_geometry(pad)))
+    for layer, items in layers.items():
+        tree = STRtree([g for _, g in items])
+        for i, (pad, g) in enumerate(items):
+            for j in sorted(tree.query(g, predicate="dwithin", distance=limit)):
+                other, h = items[j]
+                if j <= i or (pad.net_id and pad.net_id == other.net_id):
+                    continue
+                gap = g.distance(h)
+                if gap < limit:
+                    report(
+                        "min_mask_dam",
+                        gap,
+                        limit,
+                        layer_id=layer,
+                        net_ids=[pad.net_id, other.net_id],
+                        component_ids=[pad.component_id, other.component_id],
+                    )
+
+
+def _ring_index(polygons):
+    groups = defaultdict(list)
+    for lid, net, g in polygons:
+        groups[lid, net].append(g)
+    return {key: STRtree(shapes) for key, shapes in groups.items()}
+
+
+def _ring_width(index, lid, d, shape, radius, post):
+    tree = index.get((lid, d.net_id))
+    if tree is None:
+        return 0
+    # Keep the original annulus boundary, excluding only its own drilled hole.
+    bounds = box(*shape.bounds) if not radius else _bounds(shape, radius)
+    candidates = tree.geometries.take(tree.query(bounds))
+    if not len(candidates):
+        return 0
+    pieces = candidates if len(candidates) == 1 else get_parts(union_all(candidates))
+    # A pad can sit inside an opening in another same-net region. A
+    # containing shell alone does not establish which annulus owns the bore.
+    best = 0
+    bore_margin = d.plating_thickness_nm + 100
+    for polygon in pieces:
+        boundary = polygon.exterior
+        if not Polygon(boundary).covers(shape):
+            continue
+        distance = shape.distance(boundary)
+        offset_opening = None
+        other_openings = []
+        for hole in polygon.interiors:
+            opening = Polygon(hole)
+            if post and opening.covers(shape.representative_point()):
+                if radius and opening.centroid.distance(shape) <= 100:
+                    radii = [hypot(x - d.center.x_nm, y - d.center.y_nm) for x, y in hole.coords]
+                    if max(radii) <= radius + bore_margin and max(radii) - min(radii) <= 200:
+                        continue
+                elif radius and polygon.distance(shape) <= radius + bore_margin:
+                    c = opening.centroid
+                    radii = [hypot(x - c.x, y - c.y) for x, y in hole.coords]
+                    if max(radii) <= radius + bore_margin and max(radii) - min(radii) <= 200:
+                        # An offset circular bore opening removes copper beyond the nominal bore.
+                        offset_opening = opening
+                        distance = min(distance, boundary.distance(opening) + radius)
+                        continue
+                if not radius and shape.buffer(bore_margin, join_style="mitre").covers(opening):
+                    continue
+            other_openings.append(opening)
+            distance = min(distance, shape.distance(opening))
+        if offset_opening is not None:
+            for other in other_openings:
+                distance = min(distance, offset_opening.distance(other) + radius)
+        best = max(best, distance - radius)
+    return best
+
+
+def _bounds(shape, r):
+    x, y, u, v = shape.bounds
+    return box(x - r, y - r, u + r, v + r)
+
+
+def _holes(board, view, copper, report):
+    drills = board.drills
+    rules = board.fab_rules
+    shapes, radii = [], []
+    bodies = defaultdict(list)
+    owners = {c.component_id: c for c in board.components}
+    by_pad = {p.pad_id: c for c in board.components for p in c.pads}
+    by_drill = {p.drill_id: c for c in board.components for p in c.pads if p.drill_id}
+    for c in board.components:
+        if c.body_outline:
+            bodies[c.side].append((c.component_id, Polygon(coords(c.body_outline))))
+    trees = {side: STRtree([shape for _, shape in items]) for side, items in bodies.items()}
+    layers = sorted(
+        (layer.z_bottom_nm, layer.layer_id) for layer in board.stackup.layers if layer.kind == "copper"
+    )
+    outer = {layers[0][1], layers[-1][1]} if layers else set()
+    _mask_dams(board, outer, report)
+    indices = []
+    if drills and view.pre_drill_copper:
+        before = _polygons(view.pre_drill_copper) if view.post_drill_copper else copper
+        indices.append((False, _ring_index(before)))
+    if drills and view.post_drill_copper:
+        indices.append((True, _ring_index(copper)))
+    rings = []
+    collisions = 0
+    for d in drills:
+        shape, radius = _bore(d)
+        shapes.append(shape)
+        radii.append(radius)
+        if d.kind in ("via", "pth_pad", "slot_pth"):
+            ring = min(
+                (
+                    _ring_width(index, lid, d, shape, radius, post)
+                    for lid in {d.start_layer_id, d.end_layer_id}
+                    for post, index in indices
+                ),
+                default=0,
+            )
+            rings.append(max(0, ring))
+            if ring < rules.min_annular_ring_nm:
+                report("min_annular_ring", ring, rules.min_annular_ring_nm, drill_ids=[d.drill_id])
+        owner = owners.get(d.component_id) or by_pad.get(d.pad_id) or by_drill.get(d.drill_id)
+        if d.kind == "via" or (d.kind in ("npth", "slot_npth") and not (owner and owner.is_tht)):
+            continue
+        if not (owner and owner.is_tht) and {d.start_layer_id, d.end_layer_id} != outer:
+            continue
+        for side, tree in trees.items():
+            if owner and owner.side == side:
+                continue
+            for j in sorted(tree.query(shape, predicate="dwithin", distance=radius)):
+                cid = bodies[side][j][0]
+                collisions += 1
+                report(
+                    "tht_cross_side_collision",
+                    drill_ids=[d.drill_id],
+                    component_ids=([owner.component_id] if owner else []) + [cid],
+                )
+
+    # Use physical Z coordinates, independent of layer numbering or drill direction.
+    layer_z = {
+        layer.layer_id: (layer.z_bottom_nm, layer.z_bottom_nm + layer.thickness_nm)
+        for layer in board.stackup.layers
+    }
+    spans = []
+    for d in drills:
+        first, last = layer_z[d.start_layer_id], layer_z[d.end_layer_id]
+        spans.append((min(first[0], last[0]), max(first[1], last[1])))
+    bounds = [_bounds(shape, r) for shape, r in zip(shapes, radii)]
+    tree = STRtree(bounds)
+    for i, a in enumerate(drills):
+        for j in sorted(tree.query(bounds[i], predicate="dwithin", distance=rules.min_drill_spacing_nm)):
+            if j <= i:
+                continue
+            if spans[i][1] <= spans[j][0] or spans[j][1] <= spans[i][0]:
+                continue
+            b = drills[j]
+            if a.drill_id == b.drill_id or (
+                a.kind == b.kind
+                and a.net_id == b.net_id
+                and a.drill_diameter_nm == b.drill_diameter_nm
+                and {a.start_layer_id, a.end_layer_id} == {b.start_layer_id, b.end_layer_id}
+                and shapes[i].equals(shapes[j])
+            ):
+                continue
+            gap = max(0, shapes[i].distance(shapes[j]) - radii[i] - radii[j])
+            if gap < rules.min_drill_spacing_nm:
+                report(
+                    "min_drill_spacing", gap, rules.min_drill_spacing_nm, drill_ids=[a.drill_id, b.drill_id]
+                )
+    return min(rings, default=inf), collisions
+
+
+def check_dfm(board: BoardIR, canonical: CanonicalBoard) -> DfmFact:
+    rules = board.fab_rules
+    view = canonical.exact_fab_view
+    violations = []
+
+    def report(rule, value=None, required=None, **ids):
+        violations.append(
+            ViolationRecord(
+                code=CV.CV_DFM,
+                rule_id=rule,
+                severity="fatal",
+                message=f"{rules.deck_id} failed {rule} for {ids}",
+                measured_nm=None if value is None else round(value),
+                required_nm=required,
+                **ids,
+            )
+        )
+
+    # Primitive metadata is lost in the layer/net union.
+    for trace in board.copper:
+        if trace.kind in ("track", "arc") and not trace.is_teardrop and trace.width_nm is not None:
+            if trace.width_nm < rules.min_trace_width_nm:
+                report(
+                    "min_trace_width",
+                    trace.width_nm,
+                    rules.min_trace_width_nm,
+                    layer_id=trace.layer_id,
+                    net_ids=[trace.net_id],
+                )
+
+    outline = view.outline
+    base = substrate(outline, [Polygon(coords(s.polygon)) for s in outline.milled_slots])
+    prepare(base)
+    boundary = base.boundary
+    layers = defaultdict(list)
+    edge = clearance = inf
+    floating = 0
+    zero = defaultdict(list)
+    copper = list(copper_polygons(view))
+    for layer, net, shape in copper:
+        if net:
+            layers[layer].append((net, shape, net))
+        else:
+            zero[layer].append(shape)
+        gap = shape.distance(boundary) if base.covers(shape) else 0
+        edge = min(edge, gap)
+        if gap < rules.min_edge_clearance_nm:
+            report("min_edge_clearance", gap, rules.min_edge_clearance_nm, layer_id=layer, net_ids=[net])
+    # Only topology knows whether two geometrically separate polygons share a barrel.
+    labels = {}
+    for lid, part, root in floating_parts(board, canonical.topology, zero):
+        label = labels.setdefault(root, -1 - len(labels))
+        layers[lid].append((0, part, label))
+    for island in canonical.topology.components:
+        if not island.pad_ids and not island.drill_ids and any(island.net_ids_present):
+            floating += 1
+            if not rules.allow_floating_copper_stubs:
+                report("floating_copper_stub", net_ids=sorted(island.net_ids_present))
+    floating_zero = set()
+    attached = {
+        labels[c.topology_component_id]
+        for c in canonical.topology.components
+        if c.pad_ids and c.topology_component_id in labels
+    }
+    for layer, items in layers.items():
+        nets, shapes, classes = zip(*items)
+        tree = STRtree(shapes)
+        clearance = min(clearance, _minimum_gap(shapes, classes))
+        for i, (net, shape, label) in enumerate(items):
+            if not net:
+                floating_zero.add(label)
+            for j in sorted(tree.query(shape, predicate="dwithin", distance=rules.min_clearance_nm)):
+                if j <= i or classes[j] == label:
+                    continue
+                gap = shape.distance(shapes[j])
+                if gap == 0 and bool(net) != bool(nets[j]):
+                    attached.add(label if not net else classes[j])
+                if gap < rules.min_clearance_nm:
+                    report(
+                        "min_clearance", gap, rules.min_clearance_nm, layer_id=layer, net_ids=[net, nets[j]]
+                    )
+    for label in sorted(floating_zero - attached):
+        floating += 1
+        if not rules.allow_floating_copper_stubs:
+            report("floating_copper_stub", net_ids=[0])
+    ring, collisions = _holes(board, view, copper, report)
+
+    def measured(value):
+        return None if value == inf else round(value)
+
+    return DfmFact(
+        deck_id=rules.deck_id,
+        min_observed_clearance_nm=measured(clearance),
+        min_observed_edge_clearance_nm=measured(edge),
+        min_observed_annular_ring_nm=measured(ring),
+        floating_copper_island_count=floating,
+        tht_cross_side_collisions=collisions,
+        violations=violations,
+        verdict=Verdict.FAILED if violations else Verdict.VERIFIED,
+    )
