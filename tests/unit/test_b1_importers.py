@@ -1229,3 +1229,55 @@ def test_real_aux_origin_stacks(name, count):
     assert [e.code for e in b.preflight_audit if e.category == "out_of_magnitude_fixed"] == [
         "EXCELLON_AUX_ORIGIN_ALIGNED"
     ]
+
+
+def _write_drill_stack(folder, rings, pads, plated, unplated=()):
+    header = "%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,0.6*%\nD10*\n"
+
+    def coord(p):
+        return f"X{p[0] * 100000}Y{p[1] * 100000}"
+
+    edges = "".join(
+        coord(ring[0]) + "D02*\n" + "".join(coord(p) + "D01*\n" for p in [*ring[1:], ring[0]])
+        for ring in rings
+    )
+    (folder / "board.gko").write_text(header + edges + "M02*\n")
+    (folder / "board.gtl").write_text(header + "".join(coord(p) + "D03*\n" for p in pads) + "M02*\n")
+    for label, hits in (("PTH", plated), ("NPTH", unplated)):
+        if hits:
+            (folder / f"board-{label}.drl").write_text(
+                "M48\nMETRIC,LZ,000.000\nT01C0.3\n%\nT01\n"
+                + "".join(f"X{x:.3f}Y{y:.3f}\n" for x, y in hits)
+                + "M30\n"
+            )
+
+
+def test_aux_origin_uses_l_shaped_outline(tmp_path):
+    # The original point is in the bounding box, in the missing arm of the L.
+    ring = [(-5, -5), (10, -5), (10, 0), (0, 0), (0, 10), (-5, 10)]
+    _write_drill_stack(tmp_path, [ring], [(-2, -2)], [(3, 3)])
+    board, token = import_gerber_dir_to_board_ir(tmp_path)
+    assert [xy(d.center) for d in board.drills] == [(-2 * MM, -2 * MM)]
+    assert token.out_of_magnitude_fixes_applied == 1
+    assert any(e.code == "EXCELLON_AUX_ORIGIN_ALIGNED" for e in board.preflight_audit)
+
+
+def test_aux_origin_falls_back_to_flash_vote(tmp_path):
+    ring = [(10, 20), (20, 20), (20, 30), (10, 30)]
+    # Artwork is translated by (11,21), while its lower corner is (10,20).
+    pads = [(12, 22), (13, 25), (17, 24)]
+    _write_drill_stack(tmp_path, [ring], pads, [(1, 1), (2, 4), (6, 3)])
+    board, token = import_gerber_dir_to_board_ir(tmp_path)
+    assert [xy(d.center) for d in board.drills] == [(x * MM, y * MM) for x, y in pads]
+    assert token.out_of_magnitude_fixes_applied == 1
+    assert [e.code for e in board.preflight_audit if "ORIGIN" in e.code] == ["AUX_ORIGIN"]
+
+
+def test_unplated_drill_in_cutout_rejected_after_registration(tmp_path):
+    from schemas.errors import CandidateViolation
+
+    outer = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    cutout = [(4, 4), (6, 4), (6, 6), (4, 6)]
+    _write_drill_stack(tmp_path, [outer, cutout], [(2, 2)], [(2, 2)], [(5, 5)])
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
+        import_gerber_dir_to_board_ir(tmp_path)

@@ -341,6 +341,10 @@ def extract_datasheet(
     confirmed_target = False
     if target_package:
         matches = [p for p in packages if _compact(p) == _compact(target_package)]
+        if packages and not matches:
+            return RoutedSheet(
+                source, scores, routed, {}, ["Target package absent from datasheet packages"], []
+            )
         package_name = matches[0] if matches else target_package
         if not any(_mentions(pages[num - 1], package_name) for num in routed):
             return RoutedSheet(source, scores, routed, {}, ["Target package absent from routed pages"], [])
@@ -460,9 +464,15 @@ def extract_datasheet(
                 fields["height_nm"] = size[2]
         elif dims:
             hazards.append(f"{package}: ambiguous package dimensions")
+        # Metadata may supplement a measurement, but cannot establish PDF evidence.
+        extracted_fields = bool(fields)
+        extracted_keys = set(fields)
+        method = "method_b2_hybrid_vision" if vision_extractor is not None else "structured_text_routed"
+        if set(ratings) - extracted_keys:
+            method = "manual_verified"
         if ratings:
             hazards.append(f"{package}: explicit thermal metadata for {sorted(ratings)}")
-        if confirmed_target and not fields and package not in dimensions:
+        if confirmed_target and not extracted_fields and package not in dimensions:
             hazards.append(f"{package}: routed evidence confirms package and pin count only")
         for key, value in ratings.items():
             if key in fields and fields[key] != value:
@@ -478,11 +488,9 @@ def extract_datasheet(
                 pin_count=pins,
                 pages_routed=routed,
                 total_pages=len(pages),
-                extraction_method="method_b2_hybrid_vision"
-                if vision_extractor is not None
-                else "structured_text_routed",
+                extraction_method=method,
                 verdict=Verdict.VERIFIED
-                if (fields or confirmed_target or (target_package and package in dimensions))
+                if (extracted_fields or confirmed_target or (target_package and package in dimensions))
                 and not conflicts
                 and routed
                 else Verdict.INCONCLUSIVE,

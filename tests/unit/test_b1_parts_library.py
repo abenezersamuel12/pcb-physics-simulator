@@ -1272,3 +1272,61 @@ def test_live_high_voltage_and_pmos_measurements(bundles):
     m = part.behavioral_measurements
     assert m["gate_v"] < m["threshold_v"] < 0 and m["on_v"] < 0
     assert abs(m["off_a"]) < 1e-5 and 0 < m["rds_on_ohm"] < 20
+
+
+@pytest.mark.parametrize(
+    "evidence, ratings, verdict, method",
+    [
+        ("", {"tj_max_k": 400}, Verdict.INCONCLUSIVE, "manual_verified"),
+        ("Body height: 0.8 mm", {"tj_max_k": 400}, Verdict.VERIFIED, "manual_verified"),
+        ("Tj max 400 K", {"tj_max_k": 400}, Verdict.VERIFIED, "structured_text_routed"),
+        ("Tj max 400 K", {"tj_max_k": 410}, Verdict.INCONCLUSIVE, "structured_text_routed"),
+    ],
+)
+def test_thermal_override_requires_pdf_evidence(tmp_path, monkeypatch, evidence, ratings, verdict, method):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / "switch.pdf").write_bytes(b"fixture")
+    # A free-form module label on a routed page provides neither a pin count nor a rating.
+    page = f"Package outline for Switch\n{evidence}".encode()
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, page, b""))
+    metadata = {"datasheet_switch": {"target_package": "Switch", "expected_pin_count": 4, **ratings}}
+    (raw / "parts_metadata.json").write_text(json.dumps(metadata))
+    manifest = build_verified_parts_library(tmp_path)
+    bundle = get_part_bundle(tmp_path / "parts_library", "datasheet_switch")
+    (spec,) = bundle.datasheets
+    assert spec.pages_routed == [1]
+    assert spec.verdict == bundle.overall_verdict == verdict
+    assert manifest.entries[0].has_datasheet == (verdict == Verdict.VERIFIED)
+    assert spec.extraction_method == method
+    assert spec.tj_max_k == (None if ratings["tj_max_k"] == 410 else 400)
+
+
+@pytest.mark.parametrize("word", ["Thermal", "Maximum"])
+def test_known_package_catalog_rejects_prose_targets(tmp_path, monkeypatch, word):
+    path = tmp_path / "packages.pdf"
+    path.write_bytes(b"fixture")
+    text = b"Thermal Metric  DYD DBV DRV\n5 PINS 5 PINS 6 PINS\nR_theta_JB 12 15 16\nMaximum height 1 mm"
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
+    control = extract_datasheet(path, target_package="drv", expected_pin_count=6)
+    assert control.verdict == Verdict.VERIFIED and control.packages == {"DRV": 6}
+    sheet = extract_datasheet(
+        path, target_package=word, expected_pin_count=6, thermal_ratings={"tj_max_k": 400}
+    )
+    assert sheet.verdict == Verdict.INCONCLUSIVE
+    assert not sheet.specs and word not in sheet.packages
+    assert sheet.hazards == ["Target package absent from datasheet packages"]
+
+
+@live_spice
+@pytest.mark.parametrize("ibv_ma, expected", [(5, Verdict.VERIFIED), (1, Verdict.FAILED)])
+def test_tvs_200v_sweep_headroom(tmp_path, ibv_ma, expected):
+    path = tmp_path / "clamp.lib"
+    path.write_text(f".model device D(BV=200 IBV={ibv_ma}m)\n")
+    spec = qualify_spice(path, category="zener_tvs", breakdown_sweep_v=200)
+    # Both 5 mA crossings must be measured, even when the clamp exceeds the limit.
+    clamp = -spec.behavioral_measurements["reverse_v"]
+    assert clamp == pytest.approx(200) if ibv_ma == 5 else clamp > 200
+    assert spec.verdict == expected

@@ -389,7 +389,9 @@ def qualify_spice(
             gate = float(probes["on_v"].split("at=")[1])
             commands = [f"dc Vg 0 {gate * 1.002} {gate / 500}"]
         elif category == "zener_tvs":
-            commands = [f"dc Vs 0 -{(breakdown_sweep_v or 200) + 5} -0.1"]
+            # The ballast drops 5 V at 5 mA. Sweep beyond the crossing
+            # so ngspice can interpolate it even at the clamp limit.
+            commands = [f"dc Vs 0 -{(breakdown_sweep_v or 200) + 10} -0.1"]
         else:
             commands = ["op", *("print " + v for v in probes.values() if not v.startswith("find "))]
         if category == "opamp":

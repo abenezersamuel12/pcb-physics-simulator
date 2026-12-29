@@ -650,10 +650,40 @@ def _compose(items):
     return result
 
 
+def _drill_boundary(edge):
+    return Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
+
+
+def _aux_origin(holes, flash_tree, boundary, log):
+    """Try the outline minimum once, using all drill centers including slots and NPTH."""
+    x0, y0 = map(round, boundary.bounds[:2])
+    if not holes or (x0, y0) == (0, 0):
+        return None
+    outside = sum(not boundary.covers(Point(x, y)) for x, y, *_ in holes)
+    if outside * 5 <= 4 * len(holes):
+        return None
+
+    hits = 0
+    for x, y, *_ in holes:
+        shifted = Point(x + x0, y + y0)
+        if not boundary.covers(shifted):
+            return None
+        if len(flash_tree.query(shifted, predicate="dwithin", distance=REGISTRATION_NM)):
+            hits += 1
+    if hits * 5 < 4 * len(holes):
+        return None
+    audit(
+        log,
+        "EXCELLON_AUX_ORIGIN_ALIGNED",
+        f"Applied {(x0, y0)} nm once to {len(holes)} drills, {outside} outside before, {hits} on pads after",
+    )
+    return x0, y0
+
+
 def _alignment(centers, flashes, edge, log, *, require_flash=True):
     """Vote on translation against copper flashes, then verify every drill."""
 
-    area = Polygon(list(map(xy, edge.outer_ring))).buffer(50000)
+    area = _drill_boundary(edge)
 
     def inside(delta):
         x, y = delta
@@ -823,40 +853,18 @@ def import_gerber_dir_to_board_ir(
     plated_centers = [(x, y) for x, y, _, slot, pl in holes if pl and not slot]
     centers = plated_centers or [(x, y) for x, y, *_ in holes]
     flash_tree = STRtree([Point(p) for p in flashes])
-    # H-01 uses the full population, including slots and NPTH, not the
-    # plated sample used for legacy arbitrary translation voting.
-    boundary = Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
-    x0, y0, x1, y1 = map(round, boundary.bounds)
-    outside = sum(not (x0 <= x <= x1 and y0 <= y <= y1) for x, y, *_ in holes)
-    if (x0 or y0) and outside * 5 > 4 * len(holes):
-        shifted = [Point(x + x0, y + y0) for x, y, *_ in holes]
-        hits = sum(
-            boundary.covers(p) and len(flash_tree.query(p, predicate="dwithin", distance=REGISTRATION_NM)) > 0
-            for p in shifted
-        )
-        if hits * 5 < 4 * len(holes) or not all(boundary.covers(p) for p in shifted):
-            raise CandidateViolation(
-                CandidateViolationCode.CV_SCHEMA,
-                f"Excellon aux-origin shift {(x0, y0)} nm unresolved ({hits}/{len(holes)} inside on pads)",
-            )
-        dx, dy = x0, y0
-        audit(
-            log,
-            "EXCELLON_AUX_ORIGIN_ALIGNED",
-            f"Applied {(dx, dy)} nm once to {len(holes)} drills, {outside} outside before, {hits} on pads after",
-        )
-    else:
+    boundary = _drill_boundary(edge)
+    offset = _aux_origin(holes, flash_tree, boundary, log)
+    if offset is None:
         try:
-            dx, dy = _alignment(centers, flashes, edge, log, require_flash=bool(plated_centers))
+            offset = _alignment(centers, flashes, edge, log, require_flash=bool(plated_centers))
         except AssumptionViolation as exc:
-            if outside:
-                raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, exc.message) from exc
-            raise
+            raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, exc.message) from exc
+    dx, dy = offset
     diameters = list(flashes.values())
-    area = Polygon(list(map(xy, edge.outer_ring))).buffer(50000)
     for (x, y, d, slot, plated), (sid, via) in holes.items():
         center = point(x + dx, y + dy)
-        if not area.covers(Point(*xy(center))):
+        if not boundary.covers(Point(*xy(center))):
             raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Drill {sid} outside board")
         kind = (
             ("slot_pth" if plated else "slot_npth")
