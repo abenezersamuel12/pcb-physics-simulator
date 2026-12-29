@@ -1,0 +1,876 @@
+"""Synthetic SI reference problems for H-11. No cross-subsystem fixtures."""
+
+from collections import Counter
+from itertools import combinations
+import importlib.util
+import hashlib
+import math
+import shutil
+
+import numpy as np
+import pytest
+import shapely as sh
+from field_extractor import thermal_elmer_3d as el
+from field_extractor import thermal_2d as th
+from schemas import board_ir as ir, canonical_board as cb
+from schemas.errors import AssumptionViolation, FidelityMode, InfraViolation, CandidateViolation
+from schemas.field_model import CropBoxNm, SpatialHeatCell
+from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken
+
+MM = 1_000_000
+
+
+def pt(x, y):
+    return ir.PointNm(x_nm=round(x * MM), y_nm=round(y * MM))
+
+
+def rect(x, y, u, v):
+    return cb.IntPolygonNm(exterior=[pt(x, y), pt(u, y), pt(u, v), pt(x, v)])
+
+
+def cold(**kwargs):
+    return ir.ThermalBoundarySpec(
+        top_convection_mode="fixed_h",
+        top_h_mw_per_m2k=0,
+        bottom_convection_mode="cold_plate",
+        cold_plate_temp_mk=298150,
+        radiation_enabled=False,
+        **kwargs,
+    )
+
+
+def case(
+    bc=None,
+    *,
+    pads=((0, 0, 10, 10),),
+    copper=None,
+    size=10,
+    power=1,
+    via=None,
+    opening=False,
+    fab=None,
+    single=False,
+):
+    outline = rect(0, 0, size, size)
+    specs = [("copper", 35000, 0), ("dielectric", 1000000, 35000), ("copper", 35000, 1035000)]
+    if single:
+        specs = [("dielectric", 1000000, 0), ("copper", 35000, 1000000)]
+    top = len(specs)
+    stack = ir.StackupSpec(
+        layers=[
+            ir.LayerSpec(layer_id=i, name=str(i), kind=k, thickness_nm=t, z_bottom_nm=z)
+            for i, (k, t, z) in enumerate(specs, 1)
+        ]
+    )
+    contacts = [
+        ir.PadSpec(
+            pad_id=i,
+            component_id=1,
+            pin_id=i,
+            logical_pin_group_id=1,
+            pin_number=str(i),
+            net_id=1,
+            layer_ids=[top],
+            center=pt((x + u) / 2, (y + v) / 2),
+            shape="rect",
+            width_nm=round((u - x) * MM),
+            height_nm=round((v - y) * MM),
+        )
+        for i, (x, y, u, v) in enumerate(pads, 1)
+    ]
+    comp = ir.ComponentInstance(
+        component_id=1,
+        refdes="U1",
+        part_id="heater",
+        side="top",
+        center=pt(5, 5),
+        pads=contacts,
+        dissipation_uw=round(power * 1e6),
+        has_soldermask_opening=opening,
+    )
+    via_data = dict(
+        via_template_id=1,
+        drill_diameter_nm=300000,
+        pad_diameter_nm=600000,
+        plating_thickness_nm=25000,
+        start_layer_id=1,
+        end_layer_id=3,
+    )
+    board = ir.BoardIR(
+        board_id="slab",
+        source_format="synthetic",
+        stackup=stack,
+        outline=ir.BoardOutline(outer_ring=outline.exterior),
+        components=[comp],
+        thermal_boundary=bc,
+        nets=[ir.NetSpec(net_id=1, name="heat")],
+        voltage_domains=ir.VoltageDomainMap(
+            domains=[
+                ir.VoltageDomainSpec(
+                    domain_id=1,
+                    name="heat",
+                    net_ids=[1],
+                    min_voltage_mv=0,
+                    max_voltage_mv=0,
+                    nominal_voltage_mv=0,
+                )
+            ]
+        ),
+        fab_process_calibration=fab,
+        via_templates=[] if via is None else [ir.ViaTemplateSpec(**via_data, is_filled=via)],
+        drills=[]
+        if via is None
+        else [ir.DrillHole(**via_data, drill_id=1, kind="via", center=pt(5, 5), net_id=1)],
+    )
+    raw = ir.dumps_canonical_board_ir(board)
+    sha = hashlib.sha256(raw).hexdigest()
+    sheets = [
+        cb.LayerNetCopperRegion(
+            region_id=i,
+            layer_id=i,
+            net_id=1,
+            polygons=polys,
+            total_area_nm2=sum(round(th._poly(p).area * 1e12) for p in polys),
+        )
+        for i, polys in [(1, [outline]), (top, [outline] if copper is None else copper)]
+        if not single or i == top
+    ]
+    witness = cb.CwComplexH1Witness(
+        num_vertices=0,
+        num_edges=0,
+        num_faces=0,
+        betti_0_components=0,
+        betti_1_loops=0,
+        euler_characteristic=0,
+        independent_graph_matches=True,
+    )
+    dc = cb.DcSolverView(
+        copper_sheets=sheets,
+        via_polygon_sides=12,
+        witness=cb.GeometryApproximationWitness(
+            view_name="test",
+            shorts_delta=0,
+            opens_delta=0,
+            max_area_delta_pct=0.0,
+            max_width_delta_nm=0,
+            max_inter_conductor_gap_delta_nm=0,
+            passed=True,
+        ),
+    )
+    canonical = cb.CanonicalBoard(
+        board_id=board.board_id,
+        board_ir_sha256=sha,
+        input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
+        metal_token=CanonicalMetalBoard(board_sha256=sha),
+        stackup=stack,
+        exact_fab_view=cb.ExactFabView(outline=board.outline, post_drill_copper=sheets),
+        topology=cb.PhysicalTopologyGraph(cw_h1_witness=witness),
+        solver_views=cb.SolverGeometryViews(dc_view=dc),
+    )
+    return board, canonical
+
+
+@pytest.mark.parametrize("scale,h", [(1000000, None), (1500000, 30000000)])
+def test_analytical_slab(scale, h):
+    board, canonical = case(
+        cold(bottom_h_mw_per_m2k=h), fab=ir.FabProcessCalibration(copper_thickness_scale_ppm=scale)
+    )
+    r = th.extract_thermal_2d(board, canonical)
+    expected = (0.001 / 0.30 + 70e-6 * scale / 1e6 / 385 + (1000 / h if h else 0)) / 1e-4
+    assert r.r_theta_board_k_per_w["U1"] == pytest.approx(expected, rel=1e-5)
+    assert r.pad_temperatures_k["comp:1"] == r.pad_temperatures_k["U1"]
+    assert r.energy_balance_residual <= 1e-6
+
+
+def test_split_trace():
+    # Integrated conductance across a transverse cut in top foil. A solid
+    # control with identical grid must conduct over 100 times as much.
+    d = th._domain(*case(cold(), pads=((4, 1, 4.8, 2),), copper=[rect(0, 0, 4.9, 10), rect(5.1, 0, 10, 10)]))
+    x, y, _ = th._grid(d, True)
+    net = th._network(d)
+    nx = len(x) - 1
+    i = np.searchsorted(x, 4.9) - 1
+    a = np.arange(len(y) - 1) * nx + i + 2 * len(net.area)
+    dx = (x[i + 2] - x[i]) / 2
+    measured = -np.asarray(net.matrix[a, a + 1]).sum()
+    expected = 2 / ((x[i + 1] - x[i]) / 385 + (x[i + 2] - x[i + 1]) / 0.8) * 10 * 35e-6
+    assert measured == pytest.approx(expected)
+    assert measured < 385 * 10 * 35e-6 / dx / 100
+    assert (
+        th.extract_thermal_2d(
+            *case(cold(), pads=((4, 1, 4.8, 2),), copper=[rect(0, 0, 4.9, 10), rect(5.1, 0, 10, 10)])
+        ).energy_balance_residual
+        <= 1e-6
+    )
+
+
+def test_territories_and_group():
+    inputs = case(cold(), pads=((1, 1, 1.1, 1.2), (18, 18, 18.2, 18.2)), size=20)
+    d = th._domain(*inputs, {"U1": 0.6})
+    net = th._network(d)
+    assert len(net.weights) == 2
+    assert [net.surface[1, idx[w > 0]].sum() for idx, w in net.weights] == pytest.approx([0.2, 0.4])
+    result = th.extract_thermal_2d(*inputs, device_power_map_w={1: 0.6})
+    assert result.territory_fine_cells > 0 and result.coarse_cells > 0
+    assert result.total_input_power_w == pytest.approx(0.6)
+    assert result.temp_error_bounds.e_numerical > 0
+    assert (
+        result.model_dump_json()
+        == th.extract_thermal_2d(*inputs, device_power_map_w={"comp:1": 0.6}).model_dump_json()
+    )
+
+
+def test_via_and_vippo():
+    temps = []
+    for filled, plating in [(False, 25000), (False, 50000), (True, 25000)]:
+        inputs = case(cold(), via=filled, fab=ir.FabProcessCalibration(via_plating_thickness_nm=plating))
+        d = th._domain(*inputs)
+        via = d.vias[0]
+        expected = math.pi * (0.15**2 - (0 if filled else 0.15 - plating / MM) ** 2)
+        assert via.area == pytest.approx(expected)
+        net = th._network(d)
+        n = len(net.area)
+        g = -net.matrix[:n, n : 2 * n].sum()
+        assert g == pytest.approx(
+            (1e-4 - math.pi * 0.00015**2) / (0.0005 / 0.3 + 0.0000175 / 385)
+            + 385 * expected * 1e-6 / 0.0005175
+        )
+        temps.append(th.extract_thermal_2d(*inputs).max_board_temp_k)
+    assert temps[0] > temps[1] > temps[2]
+
+
+def test_emissivity():
+    bc = ir.ThermalBoundarySpec(
+        top_convection_mode="fixed_h",
+        bottom_convection_mode="fixed_h",
+        top_h_mw_per_m2k=10000,
+        bottom_h_mw_per_m2k=10000,
+    )
+    mask = case(bc, power=0.1)
+    bare = case(bc, power=0.1, opening=True)
+    assert np.allclose(th._network(th._domain(*bare)).eps[:, 0], [0.88, 0.15])
+    assert th.extract_thermal_2d(*bare).max_board_temp_k > th.extract_thermal_2d(*mask).max_board_temp_k
+    assert th.extract_thermal_2d(*bare) == th.extract_thermal_2d(
+        *case(bc.model_copy(update={"bare_copper_top": True}), power=0.1)
+    )
+    d = th._domain(*mask)
+    q, t = th._flux(d, 1, 10.0, 0.88, th._law(d, 1))
+    assert t == pytest.approx(10 + 4 * 0.88 * th.SIGMA * 308.15**3)
+    assert q == pytest.approx(100 + 0.88 * th.SIGMA * (308.15**4 - 298.15**4))
+
+
+@pytest.mark.parametrize(
+    "bc",
+    [
+        None,
+        ir.ThermalBoundarySpec(board_orientation="vertical", radiation_enabled=False),
+        ir.ThermalBoundarySpec(top_convection_mode="forced_flat_plate", air_velocity_mm_per_s=2000),
+        ir.ThermalBoundarySpec(bottom_convection_mode="fixed_h", bottom_h_mw_per_m2k=7000),
+        cold(),
+    ],
+)
+def test_convection(bc):
+    result = th.extract_thermal_2d(*case(bc, power=0.1))
+    assert result.energy_balance_residual <= 1e-6 and result.max_board_temp_k > 298.15
+
+
+def test_joule_layer_and_xy():
+    inputs = case(cold(), power=0)
+
+    def cell(layer, x=1):
+        return SpatialHeatCell(layer_id=layer, x_nm=x * MM, y_nm=MM, power_w=0.01)
+
+    low, high = [th.extract_thermal_2d(*inputs, spatial_joule_heat_map=[cell(i)]) for i in (1, 3)]
+    assert low.max_board_temp_k < high.max_board_temp_k
+    assert high.total_input_power_w == 0.01 and not high.r_theta_board_k_per_w
+    d = th._domain(*inputs, None, [cell(3), cell(3, 9)])
+    m = th._network(d)
+    assert np.count_nonzero(m.source) == 2 and m.source[: 2 * len(m.area)].sum() == 0
+    with pytest.raises(AssumptionViolation):
+        th.extract_thermal_2d(*inputs, spatial_joule_heat_map=[cell(4)])
+
+
+def test_transient_thermal_mass():
+    results = [
+        th.extract_thermal_2d(*case(cold(transient_duration_ms=ms), pads=((0, 0, 2, 2),), size=2, power=0.01))
+        for ms in (1, 1000, 60000)
+    ]
+    a, b, c = [r.transient_peak_temp_k for r in results]
+    assert 298.15 < a < b < c
+    assert c == pytest.approx(results[-1].max_board_temp_k, abs=1e-4)
+    assert a - 298.15 == pytest.approx(0.01 * 0.001 / (3.45e6 * 35e-6 * 4e-6), rel=0.02)
+
+
+def test_fail_loud_and_noop():
+    with pytest.raises(AssumptionViolation, match="imbalance"):
+        th._balance(1, 0.99999)
+    with pytest.raises(AssumptionViolation, match="sink"):
+        th.extract_thermal_2d(
+            *case(
+                ir.ThermalBoundarySpec(
+                    top_convection_mode="fixed_h",
+                    top_h_mw_per_m2k=0,
+                    bottom_convection_mode="fixed_h",
+                    bottom_h_mw_per_m2k=0,
+                    radiation_enabled=False,
+                )
+            )
+        )
+    assert th.extract_thermal_2d(*case(None, power=0)).max_board_temp_k == 298.15
+    box = CropBoxNm(min_x_nm=0, min_y_nm=0, max_x_nm=MM, max_y_nm=MM, halo_nm=0, trigger_reason="test")
+    with pytest.raises(AssumptionViolation, match="Clipped"):
+        th.extract_thermal_2d(*case(cold()), crop_box=box)
+
+
+def reference_triangles(d):
+    """Independent triangulation fixture for the extrusion unit only."""
+    vertices = {}
+    triangles = []
+    for face in el._fragments(d):
+        for triangle in sh.get_parts(sh.constrained_delaunay_triangles(face)):
+            triangles.append(
+                [vertices.setdefault(xy, len(vertices)) for xy in list(triangle.exterior.coords)[:-1]]
+            )
+    return np.array(list(vertices)), np.array(triangles)
+
+
+def check_tets(mesh, d):
+    p = mesh.nodes[mesh.tets - 1]
+    volumes = np.linalg.det(p[:, 1:] - p[:, :1]) / 6
+    assert (volumes > 0).all()
+    powers = np.array([power for _, power in mesh.bodies])
+    assert (volumes * powers[mesh.body_ids - 1]).sum() == pytest.approx(d.power)
+    for _, parent, face in mesh.boundary:
+        assert set(face) <= set(mesh.tets[parent - 1])
+    counts = Counter(tuple(sorted(f)) for tet in mesh.tets for f in combinations(tet, 3))
+    assert set(counts.values()) == {1, 2}
+    # Exterior faces can only be on an exterior plane or a vertical side wall.
+    for face, count in counts.items():
+        if count == 1:
+            xyz = mesh.nodes[np.array(face) - 1]
+            if np.ptp(xyz[:, 2]) == 0:
+                assert xyz[0, 2] in (0, mesh.nodes[:, 2].max())
+            else:
+                assert len(np.unique(xyz[:, :2], axis=0)) == 2
+
+
+@pytest.mark.parametrize("via", [None, False, True])
+def test_fragmented_volume_and_sif(tmp_path, via):
+    d = th._domain(
+        *case(cold(), via=via),
+        spatial_joule_heat_map=[SpatialHeatCell(layer_id=1, x_nm=MM, y_nm=MM, power_w=0.05)],
+    )
+    mesh = el._extrude(d, *reference_triangles(d), [1, 2, 1])
+    check_tets(mesh, d)
+    el._write_mesh(tmp_path, mesh)
+    assert len((tmp_path / "mesh.elements").read_text().splitlines()) == len(mesh.tets)
+    sif = el._sif(d, mesh, [5.0] * len(mesh.patches))
+    assert "Linear System Direct Method = Umfpack" in sif
+    assert "Temperature = 298.15" in sif
+    assert "Temperature Loads" in sif and "boundary int mean" in sif
+    assert "SaveScalars" in sif and "Mortar" not in sif
+    assert "Volumetric Heat Source" in sif and "Radiation =" not in sif
+    assert sif == el._sif(d, mesh, [5.0] * len(mesh.patches))
+
+
+def test_elmer_scalar_gate(tmp_path):
+    d = th._domain(*case(None, opening=True))
+    mesh = el._extrude(d, *reference_triangles(d), [1, 1, 1])
+    sif = el._sif(d, mesh, [4.0, 6.0])
+    assert sif.count("Radiation = Idealized") == 2 and "Heat Transfer Coefficient = 6" in sif
+    path = tmp_path / "thermal.dat"
+    for bad in (
+        "",
+        "298.15 298.15 -1 298.15 298.15 -0.5",
+        "NaN 300 -1 300 300 -0.5",
+        "325 315 -0.999 310 320 -0.5",
+        "325 315 -1 320",
+    ):
+        path.write_text(bad)
+        with pytest.raises(AssumptionViolation):
+            el._read(path, mesh, d)
+    path.write_text("325 315 -1 310 320 -0.5")
+    assert el._read(path, mesh, d)[3] == pytest.approx([320.0])
+    with pytest.raises(AssumptionViolation, match="Missing"):
+        el._solve(d, mesh, "/usr/bin/true")
+
+
+def test_elmer_outage_and_complexity():
+    with pytest.raises(InfraViolation, match="IV-OUTAGE.*ElmerSolver binary unavailable"):
+        el.extract_thermal_elmer_3d(*case(cold()), elmer_bin="__absent_thermal_binary__")
+    el._cap(1200000)
+    with pytest.raises(CandidateViolation, match="CV-COMPLEXITY"):
+        el._cap(1200001)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("gmsh") is None, reason="Gmsh unavailable")
+def test_gmsh_live():
+    d = th._domain(*case(cold(), via=False))
+    mesh = el._mesh(d, 1.0)
+    check_tets(mesh, d)
+    repeat = el._mesh(d, 1.0)
+    np.testing.assert_array_equal(mesh.nodes, repeat.nodes)
+    np.testing.assert_array_equal(mesh.tets, repeat.tets)
+
+
+@pytest.mark.skipif(not shutil.which("ElmerSolver"), reason="ElmerSolver unavailable")
+def test_elmer_live():
+    result = el.extract_thermal_elmer_3d(*case(cold()), fidelity_mode=FidelityMode.FULL_3D)
+    assert result.energy_balance_residual <= 1e-6
+    assert result.solver_backend == "elmer_3d_conformal"
+    assert result.r_theta_board_k_per_w["U1"] == pytest.approx(0.001 / 0.3 / 1e-4, rel=0.01)
+
+
+def test_dc_barrel_heat():
+    inputs = case(cold(), power=0, via=False)
+    cells = [SpatialHeatCell(layer_id=3, x_nm=5 * MM, y_nm=5 * MM, power_w=0.1)]
+    d = th._domain(*inputs, spatial_joule_heat_map=cells)
+    net = th._network(d)
+    assert net.source[-len(net.area) :].sum() == pytest.approx(0.1)
+    assert np.count_nonzero(net.source) > 1
+    result = th.extract_thermal_2d(*inputs, spatial_joule_heat_map=cells)
+    assert result.energy_balance_residual <= 1e-6
+    mesh = el._extrude(d, *reference_triangles(d), [1, 1, 1])
+    check_tets(mesh, d)
+    assert all(metal for metal, q in mesh.bodies if q)
+
+
+def test_single_layer_roi_and_fixed_film():
+    box = CropBoxNm(
+        min_x_nm=2 * MM, min_y_nm=2 * MM, max_x_nm=8 * MM, max_y_nm=8 * MM, halo_nm=0, trigger_reason="heater"
+    )
+    bc = ir.ThermalBoundarySpec(
+        top_convection_mode="fixed_h",
+        bottom_convection_mode="fixed_h",
+        top_h_mw_per_m2k=0,
+        bottom_h_mw_per_m2k=20000,
+        radiation_enabled=False,
+    )
+    inputs = case(bc, pads=((2, 2, 8, 8),), single=True, power=0.01)
+    result = th.extract_thermal_2d(*inputs, crop_box=box)
+    assert result.crop_box == box
+    assert result.r_theta_board_k_per_w["U1"] == pytest.approx(
+        (35e-6 / 385 + 0.001 / 0.3 + 1 / 20) / 36e-6, rel=1e-7
+    )
+    d = th._domain(*inputs, crop_box=box)
+    m = th._network(d)
+    assert np.allclose(m.eps[:, 0], [0.90, 0.88])
+    check_tets(el._extrude(d, *reference_triangles(d), [2, 1]), d)
+    _, diagonal, _, _, _ = th._boundary(d, m, np.zeros_like(m.source))
+    matrix = m.matrix + th.sparse.diags(diagonal)
+    rhs = np.zeros_like(m.source)
+    rhs[-1] = 0.01
+    np.testing.assert_allclose(th._jacobi_cg(matrix, rhs), th._factor(matrix).solve(rhs), rtol=1e-8)
+
+
+def test_far_via_area_conserved():
+    d = th._domain(*case(cold(), pads=((0, 0, 1, 1),), via=False))
+    x, y, territory = th._grid(d, True)
+    assert not territory.covers(d.vias[0].point)
+    assert np.diff(x).max() >= 1.5 and np.diff(y).max() <= 2.5
+    m = th._network(d)
+    n = len(m.area)
+    measured = -m.matrix[:n, n : 2 * n].sum()
+    expected = (1e-4 - math.pi * 0.00015**2) / (0.0005 / 0.3 + 0.0000175 / 385)
+    assert measured - expected == pytest.approx(385 * math.pi * (0.00015**2 - 0.000125**2) / 0.0005175)
+
+
+def compiled_case(planes=2, *, blind=False, hole=None, bc=None, power=0.1, antipad=False):
+    """Exercise B2 with physical drill cuts, two ICs and a single-net DC path."""
+    from geometry_compiler.compiler import compile_board
+
+    board, _ = case(bc or cold(), pads=((1, 4, 2, 6),), power=power)
+    top = 2 * planes - 1
+    z = 0
+    layers = []
+    pours = []
+    for lid in range(1, top + 1):
+        cu = lid % 2 == 1
+        thickness = 35000 if cu else 350000
+        layers.append(
+            ir.LayerSpec(
+                layer_id=lid,
+                name=f"L{lid}",
+                kind="copper" if cu else "dielectric",
+                thickness_nm=thickness,
+                z_bottom_nm=z,
+            )
+        )
+        z += thickness
+        if cu:
+            pours.append(
+                ir.CopperPrimitive(
+                    primitive_id=lid,
+                    layer_id=lid,
+                    kind="pour",
+                    net_id=1,
+                    polygon=board.outline.outer_ring,
+                    holes=[rect(5, 5, 6.1, 6).exterior] if antipad and lid == 3 else [],
+                )
+            )
+    components = []
+    terminals = []
+    for cid, x, lid in [(1, 1.5, top), (2, 8.5, 1)]:
+        p = (
+            board.components[0]
+            .pads[0]
+            .model_copy(update=dict(pad_id=cid, component_id=cid, layer_ids=[lid], center=pt(x, 5)))
+        )
+        components.append(
+            board.components[0].model_copy(
+                update=dict(
+                    component_id=cid,
+                    refdes=f"U{cid}",
+                    side="top" if cid == 1 else "bottom",
+                    center=p.center,
+                    pads=[p],
+                )
+            )
+        )
+        terminals.append(
+            ir.TerminalGroupSpec(
+                terminal_group_id=cid,
+                name=f"J{cid}",
+                component_id=cid,
+                logical_pin_group_id=1,
+                net_id=1,
+                role="source" if cid == 1 else "load",
+            )
+        )
+    rail = ir.DcRailContract(
+        rail_id="test",
+        supply_net_id=1,
+        return_net_id=1,
+        source_terminals=[1],
+        load_terminals=[2],
+        return_terminals=[2],
+        load_current_ua=1000000,
+        source_voltage_mv=5000,
+    )
+    drills = [
+        ir.DrillHole(
+            drill_id=1,
+            kind="via",
+            net_id=1,
+            center=pt(5.55, 5.5),
+            drill_diameter_nm=1000000 if blind else 300000,
+            pad_diameter_nm=1400000 if blind else 600000,
+            plating_thickness_nm=25000,
+            start_layer_id=3 if blind else 1,
+            end_layer_id=top,
+        )
+    ]
+    if hole:
+        drills.append(
+            ir.DrillHole(
+                drill_id=2,
+                kind=hole,
+                net_id=0,
+                center=pt(3.55, 5.5),
+                drill_diameter_nm=300000,
+                pad_diameter_nm=0,
+                plating_thickness_nm=0,
+                start_layer_id=1,
+                end_layer_id=top,
+                slot_outline=rect(3.35, 5.35, 3.75, 5.65).exterior if hole == "slot_npth" else [],
+            )
+        )
+    board = board.model_copy(
+        update=dict(
+            stackup=ir.StackupSpec(layers=layers),
+            components=components,
+            copper=pours,
+            drills=drills,
+            contract=ir.SchematicAndTerminalContract(terminals=terminals, dc_rails=[rail]),
+        )
+    )
+    raw = ir.dumps_canonical_board_ir(board)
+    token = StrictBoardIRToken(canonical_sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
+    return board, compile_board(board, token)
+
+
+@pytest.mark.parametrize("planes", [2, 4])
+def test_real_via_planes(planes):
+    b, c = compiled_case(planes)
+    d = th._domain(b, c)
+    for k in range(0, 2 * planes - 1, 2):
+        assert d.layers[k].metal.covers(sh.box(5.35, 5.3, 5.75, 5.7))
+    # The punched-only input must recover the same in-plane continuity.
+    punched = c.model_copy(
+        update={"exact_fab_view": c.exact_fab_view.model_copy(update={"pre_drill_copper": []})}
+    )
+    cells = [heat(5.55, 5.5, 2 * planes - 1)]
+    result = th.extract_thermal_2d(b, c, spatial_joule_heat_map=cells)
+    other = th.extract_thermal_2d(b, punched, spatial_joule_heat_map=cells)
+    assert result.pad_temperatures_k == pytest.approx(other.pad_temperatures_k, abs=1e-7)
+    assert result.max_board_temp_k == pytest.approx(other.max_board_temp_k, abs=1e-7)
+
+
+def heat(x, y, layer=3, p=0.01):
+    return SpatialHeatCell(layer_id=layer, x_nm=round(x * MM), y_nm=round(y * MM), power_w=p)
+
+
+def test_blind_end_cap():
+    b, c = compiled_case(4, blind=True)
+    cells = [heat(5.55, 5.5, 7)]
+    net = th._network(th._domain(b, c, None, cells))
+    void = net.volume == 0
+    assert void.any()
+    assert net.matrix[void, :][:, ~void].nnz == 0
+    n = len(net.area)
+    g = -net.matrix[n : 2 * n, 2 * n : 3 * n].sum()
+    assert g == pytest.approx((1e-4 - math.pi * 0.0005**2) / (0.000175 / 0.3 + 0.0000175 / 385), rel=1e-4)
+    assert th.extract_thermal_2d(b, c, spatial_joule_heat_map=cells).energy_balance_residual <= 1e-6
+
+
+def dc_map(b, c):
+    from field_extractor.dc_2d import solve_rail
+
+    rail = b.contract.dc_rails[0]
+    result = solve_rail(
+        b,
+        c,
+        rail,
+        passes=1,
+        tol=0.01,
+        base=dict(
+            rail_id="test",
+            observable_key="dc:test",
+            supply_net_id=1,
+            return_net_id=1,
+            load_current_a=1.0,
+            barrel_only=True,
+            via_polygon_sides=12,
+        ),
+    )
+    cells = result.spatial_joule_heat_map
+    assert any((j.x_nm, j.y_nm) == (5500000, 5500000) and j.power_w > 0 for j in cells)
+    assert any((j.x_nm, j.y_nm) == (5550000, 5500000) and j.power_w > 0 for j in cells)
+    assert math.fsum(j.power_w for j in cells) == pytest.approx(result.copper_loss_w)
+    return cells
+
+
+def test_real_dc_handoff():
+    b, c = compiled_case(power=0)
+    cells = dc_map(b, c)
+    d = th._domain(b, c, None, cells)
+    assert th.extract_thermal_2d(b, c, spatial_joule_heat_map=cells).total_input_power_w == pytest.approx(
+        d.power
+    )
+    check_tets(el._extrude(d, *reference_triangles(d), [1, 1, 1]), d)
+
+
+@pytest.mark.parametrize("hole", ["npth", "slot_npth"])
+def test_drill_cutouts(hole):
+    b, c = compiled_case(hole=hole)
+    d = th._domain(b, c, None, [heat(3.5, 5.5)])
+    assert all(layer.metal.difference(d.outline).area < 1e-10 for layer in d.layers)
+    assert th._network(d).source.sum() == pytest.approx(0.01)
+    check_tets(el._extrude(d, *reference_triangles(d), [1, 1, 1]), d)
+
+
+def roi(xmax=4, ids=()):
+    return CropBoxNm(
+        min_x_nm=0,
+        min_y_nm=0,
+        max_x_nm=round(xmax * MM),
+        max_y_nm=10 * MM,
+        halo_nm=0,
+        included_component_ids=list(ids),
+        trigger_reason="U1",
+    )
+
+
+def test_two_ic_crop():
+    b, c = compiled_case()
+    cells = [heat(2.5, 5.5), heat(8.5, 5.5, 1)]
+    for box in [roi(), roi(ids=[1]), roi(10, [1])]:
+        result = th.extract_thermal_2d(b, c, crop_box=box, spatial_joule_heat_map=cells)
+        assert set(result.pad_temperatures_k) == {"comp:1", "U1"}
+        assert result.total_input_power_w == pytest.approx(0.12 if box.max_x_nm == 10 * MM else 0.11)
+    for box in [roi(1.5), roi(ids=[2]), roi(ids=[99])]:
+        with pytest.raises(AssumptionViolation):
+            th.extract_thermal_2d(b, c, crop_box=box)
+
+
+def test_unpowered_throughput():
+    bc = ir.ThermalBoundarySpec(
+        bottom_convection_mode="cold_plate",
+        cold_plate_temp_mk=278150,
+        top_convection_mode="fixed_h",
+        top_h_mw_per_m2k=10000,
+    )
+    b, c = compiled_case(4, blind=True, bc=bc, power=0)
+    result = th.extract_thermal_2d(b, c)
+    assert 278.15 < result.mean_board_temp_k <= result.max_board_temp_k < 298.15
+    assert result.energy_balance_residual <= 1e-6 and result.total_input_power_w == 0
+    assert th._balance(0, -1e-16) == 0
+    with pytest.raises(AssumptionViolation):
+        th._balance(0, -1e-8, 0.001)
+    with pytest.raises(AssumptionViolation):
+        th._balance(0, 1e-4, 0.1)
+    # The offset sheet bin lies inside a hollow blind via. The small heat
+    # load forces refinement so some grid cells have exactly zero volume.
+    cells = [heat(5.5, 5.5, 7, 1e-7)]
+    net = th._network(th._domain(b, c, None, cells))
+    assert np.any(net.volume == 0)
+    assert net.source[net.volume == 0].sum() == 0
+    assert net.source.sum() == pytest.approx(1e-7)
+    assert th.extract_thermal_2d(b, c, spatial_joule_heat_map=cells).max_board_temp_k < 298.15
+
+
+@pytest.mark.skipif(not shutil.which("ElmerSolver"), reason="ElmerSolver unavailable")
+@pytest.mark.parametrize("mode", ["roi", "dc", "cold", "blind"])
+def test_elmer_compiled_live(mode):
+    bc = ir.ThermalBoundarySpec(
+        bottom_convection_mode="cold_plate",
+        cold_plate_temp_mk=278150,
+        top_convection_mode="fixed_h",
+        top_h_mw_per_m2k=10000,
+        radiation_enabled=False,
+    )
+    b, c = compiled_case(bc=bc if mode == "cold" else cold(), power=0.1 if mode == "roi" else 0.0)
+    cells = dc_map(b, c) if mode in ("roi", "dc") else []
+    if mode == "blind":
+        b, c = compiled_case(4, blind=True, power=0)
+        cells = [heat(5.5, 5.5, 7)]
+    box = roi(ids=[1]) if mode == "roi" else None
+    result = el.extract_thermal_elmer_3d(
+        b,
+        c,
+        crop_box=box,
+        spatial_joule_heat_map=cells,
+        fidelity_mode=FidelityMode.TWO_D_PLUS_3D_ROI if box else FidelityMode.FULL_3D,
+    )
+    assert result.energy_balance_residual <= 1e-6
+    if mode == "roi":
+        local = math.fsum(j.power_w for j in cells if j.x_nm < 4 * MM)
+        assert 0 < local < math.fsum(j.power_w for j in cells)
+        assert result.total_input_power_w == pytest.approx(0.1 + local)
+        assert "U2" not in result.pad_temperatures_k
+    elif mode in ("dc", "blind"):
+        assert result.total_input_power_w == pytest.approx(math.fsum(j.power_w for j in cells))
+    else:
+        assert result.max_board_temp_k < 298.15
+
+
+def test_real_inner_antipad_preserved():
+    d = th._domain(*compiled_case(4, antipad=True))
+    inner = d.layers[2].metal
+    assert inner.covers(sh.Point(5.55, 5.5))
+    assert not inner.intersects(sh.Point(5.95, 5.5))
+    assert not inner.covers(sh.LineString([(5.55, 5.5), (6.5, 5.5)]))
+
+
+def test_merged_grid_and_off_center_trace():
+    cuts = th._axis(0.0, 10.0, [(1.0, 2.0)], [0.0002, 1.0003, 2.0004, 3.0, 3.0001, 9.9998], True)
+    assert np.diff(cuts).min() >= 0.001 and cuts[0] == 0 and cuts[-1] == 10
+    # 20 um by 800 um, 30 um from the nearest horizontal grid line.
+    # Neither of the two adjacent .25 mm centres is copper.
+    trace = rect(4.6, 5.03, 5.4, 5.05)
+    inputs = case(cold(), pads=(), copper=[trace], power=0)
+    d = th._domain(*inputs, spatial_joule_heat_map=[heat(5, 5)])
+    x, y, _ = th._grid(d, True)
+    i = np.searchsorted(x, 5.0)
+    j = np.searchsorted(y, 5.0)
+    m = th._network(d)
+    index = 2 * len(m.area) + j * (len(x) - 1) + i
+    assert not d.layers[-1].metal.intersects(sh.Point(x[i] + 0.125, y[j] + 0.125))
+    k = 0.8 + (385 - 0.8) * 0.02 / 0.25
+    assert -m.matrix[index, index - 1] == pytest.approx(k * 35e-6)
+    assert -m.matrix[index, index + len(x) - 1] <= 2 * 0.8 * 35e-6
+
+
+def test_bin_without_solid_fails():
+    d = th._domain(*case(cold()), spatial_joule_heat_map=[heat(15.5, 15.5)])
+    with pytest.raises(AssumptionViolation, match="no solid"):
+        th._network(d)
+    with pytest.raises(AssumptionViolation, match="no solid"):
+        el._extrude(d, *reference_triangles(d), [1, 1, 1])
+
+
+def test_large_unpowered_tim_plate():
+    bc = ir.ThermalBoundarySpec(
+        top_convection_mode="fixed_h",
+        top_h_mw_per_m2k=10000,
+        bottom_convection_mode="cold_plate",
+        cold_plate_temp_mk=278150,
+        bottom_h_mw_per_m2k=30000000,
+        radiation_enabled=False,
+    )
+    b, c = case(bc, size=100, pads=(), power=0)
+    result = th.extract_thermal_2d(b, c)
+    # Series resistance of the top film, foil, core, foil, and TIM per unit area.
+    flux = 20 / (1 / 10 + 70e-6 / 385 + 0.001 / 0.30 + 1 / 30000)
+    assert result.max_board_temp_k == pytest.approx(298.15 - flux / 10, abs=1e-7)
+    assert result.total_input_power_w == 0
+    assert 0 <= result.total_dissipated_power_w < 1e-9
+    assert result.energy_balance_residual <= 1e-6
+    for sign in (-1, 1):
+        assert th._balance(0, sign * 1e-16, 0) == 0
+        with pytest.raises(AssumptionViolation, match="imbalance"):
+            th._balance(0, sign * 1e-12, 0)
+
+
+def test_compiled_pth_rim_contact():
+    from geometry_compiler.compiler import compile_board
+
+    board, _ = case(cold(), pads=((3.5, 3.5, 6.5, 6.5),))
+    component = board.components[0]
+    pad = component.pads[0].model_copy(update=dict(shape="circle", layer_ids=[1, 3], drill_id=1))
+    drill = ir.DrillHole(
+        drill_id=1,
+        kind="pth_pad",
+        net_id=1,
+        center=pad.center,
+        component_id=1,
+        pad_id=1,
+        drill_diameter_nm=2 * MM,
+        pad_diameter_nm=3 * MM,
+        plating_thickness_nm=25000,
+        start_layer_id=1,
+        end_layer_id=3,
+    )
+    # Remote copper edges project grid lines through the hollow pad at
+    # (5.972, 5.064), between the 48- and 96-sided bore approximations.
+    cuts = [
+        ir.CopperPrimitive(primitive_id=i, layer_id=3, kind="pour", net_id=1, polygon=p.exterior)
+        for i, p in enumerate([rect(4, 0.5, 5.972, 2), rect(0.5, 4, 2, 5.064)], 1)
+    ]
+    board = board.model_copy(
+        update=dict(
+            components=[component.model_copy(update=dict(pads=[pad], is_tht=True))],
+            drills=[drill],
+            copper=cuts,
+        )
+    )
+    raw = ir.dumps_canonical_board_ir(board)
+    token = StrictBoardIRToken(canonical_sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
+    canonical = compile_board(board, token)
+    d = th._domain(board, canonical)
+    corner = sh.Point(5.972, 5.064)
+    assert d.contacts[0].shape.covers(corner)
+    assert d.vias[0].point.buffer(d.vias[0].inner, quad_segs=24).covers(corner)
+    m = th._network(d)
+    idx, weights = m.weights[0]
+    assert np.all(m.face_area[1, idx] > 0)
+    assert weights.sum() == pytest.approx(1)
+    assert m.surface[1].sum() == pytest.approx(1)
+    assert th.extract_thermal_2d(board, canonical).energy_balance_residual <= 1e-6
+
+
+def test_fractional_sheet_bin_crop():
+    b, c = case(cold(), pads=(), power=0)
+    cells = [heat(x + 0.5, y + 0.5) for y in range(10) for x in range(10)]
+    box = roi(4.001)
+    result = th.extract_thermal_2d(b, c, crop_box=box, spatial_joule_heat_map=cells)
+    assert result.total_input_power_w == pytest.approx(0.4001, abs=1e-12)
+    assert result.max_board_temp_k == pytest.approx(331.485, abs=0.0005)
+    assert result.energy_balance_residual <= 1e-6
+    # A centre inside the crop can also be partially clipped. The original
+    # bin spans only 0.75 mm of board, of which the crop retains 0.6 mm.
+    edge = case(cold(), size=4.75, pads=(), power=0)
+    partial = th._domain(*edge, crop_box=roi(4.6), spatial_joule_heat_map=[heat(4.5, 2.5)])
+    assert partial.power == pytest.approx(0.01 * 0.6 / 0.75)
+    with pytest.raises(AssumptionViolation, match="Unknown Joule layer"):
+        th.extract_thermal_2d(b, c, crop_box=box, spatial_joule_heat_map=[heat(9.5, 5.5, 99)])
