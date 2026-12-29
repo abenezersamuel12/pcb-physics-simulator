@@ -17,6 +17,7 @@ from shapely.affinity import rotate
 
 import schemas.board_ir as ir
 from schemas.board_ir import BoardIR, SchematicAndTerminalContract, StackupSpec, VoltageDomainMap
+from schemas.errors import AssumptionViolation, CandidateViolation, CandidateViolationCode
 from schemas.tokens import PreFlightBoardToken
 
 from .preflight_audit import (
@@ -36,6 +37,10 @@ from .preflight_audit import (
 )
 
 
+class _Quoted(str):
+    """Distinguish a numeric KiCad net name from a legacy integer reference."""
+
+
 def _tree(text):
     # Tokenize quoted atoms before parentheses, including escaped quotes.
     frames = [[]]
@@ -48,7 +53,7 @@ def _tree(text):
             item = frames.pop()
             frames[-1].append(item)
         elif not tok.startswith(";"):
-            frames[-1].append(json.loads(tok) if tok.startswith('"') else tok)
+            frames[-1].append(_Quoted(json.loads(tok)) if tok.startswith('"') else tok)
     if len(frames) != 1 or len(frames[0]) != 1 or frames[0][0][0] != "kicad_pcb":
         fail("Invalid KiCad PCB")
     return frames[0][0]
@@ -100,10 +105,38 @@ def _polygon_metal(a, kind, layer, net, sid, poly, cid=None):
     # KiCad represents holes and disconnected islands with retraced bridges.
     if not poly.is_valid:
         split = poly.buffer(0)
+        expected_area = poly.area
+        # An explicit out-and-back bridge to an enclosed ring encodes
+        # a hole even when the exporter used the same winding on both.
+        coords = list(poly.exterior.coords)
+        if kind == "pour" and not isclose(split.area, expected_area, rel_tol=1e-6):
+            holes = []
+            shell = []
+            i = 0
+            while i < len(coords):
+                shell.append(coords[i])
+                while i + 5 < len(coords):
+                    end = next((j for j in range(i + 5, len(coords)) if coords[j] == coords[i]), None)
+                    if end is None or coords[i + 1] != coords[end - 1]:
+                        break
+                    holes.append(Polygon(coords[i + 1 : end]))
+                    i = end
+                i += 1
+            if holes and len(shell) >= 4:
+                outer = Polygon(shell)
+                if outer.is_valid and all(h.is_valid and outer.contains_properly(h) for h in holes):
+                    cutouts = unary_union(holes)
+                    expected_area = outer.area - cutouts.area
+                    split = outer.difference(cutouts)
+                    audit(
+                        a.log,
+                        "ZONE_BRIDGE",
+                        f"{sid} interpreted {len(holes)} enclosed retraced rings as cutouts",
+                    )
         if (
             not isinstance(split, (Polygon, MultiPolygon))
             or split.is_empty
-            or not isclose(split.area, poly.area, rel_tol=1e-6)
+            or not isclose(split.area, expected_area, rel_tol=1e-6)
         ):
             fail(f"Ambiguous KiCad polygon boundary {sid}")
         poly = split
@@ -315,6 +348,14 @@ def _footprint(node, a, layers, net, sid):
         lids = a.layers if "*.Cu" in ls else [layers[n] for n in ls if n in layers]
         dr = _get(p, "drill")
         if not lids and not dr:
+            if (
+                not p[1]
+                and not _get(p, "net")
+                and ls
+                and all(layer.endswith((".Paste", ".Mask")) for layer in ls)
+            ):
+                audit(a.log, "STENCIL_APERTURE", f"{sid}/{i} on {ls} has no copper or drill")
+                continue
             fail(f"Pad without a copper layer {ref}.{p[1]}")
         dw = dh = 0
         if dr:
@@ -343,10 +384,29 @@ def _footprint(node, a, layers, net, sid):
         shape = p[3]
         poly = []
         if shape == "custom":
-            polys = list(_all(_get(p, "primitives"), "gr_poly"))
-            if len(polys) != 1:
+            primitives = _get(p, "primitives")
+            anchor = _value(_get(p, "options"), "anchor", "circle")
+            pieces = [
+                box(-w / 2, -h / 2, w / 2, h / 2)
+                if anchor == "rect"
+                else Point(0, 0).buffer(w / 2, quad_segs=32)
+            ]
+            for primitive in primitives:
+                if primitive[0] not in ("gr_poly", "gr_rect") or _value(primitive, "fill", "yes") not in (
+                    "yes",
+                    "solid",
+                ):
+                    fail(f"Unsupported custom pad {ref}.{p[1]}")
+                if primitive[0] == "gr_rect":
+                    part = box(*xy(_at(_get(primitive, "start"))), *xy(_at(_get(primitive, "end"))))
+                else:
+                    part = Polygon(list(map(xy, _points(primitive))))
+                width = _nm(_value(primitive, "width", 0))
+                pieces.append(part.buffer(width / 2) if width else part)
+            merged = unary_union(pieces)
+            if not primitives or not isinstance(merged, Polygon) or merged.interiors:
                 fail(f"Unsupported custom pad {ref}.{p[1]}")
-            poly = [place(copper, *xy(q), rot) for q in _points(polys[0])]
+            poly = [place(copper, x, y, rot) for x, y in merged.simplify(0.5).exterior.coords[:-1]]
             shape = "polygon"
         pads.append(
             a.pad(
@@ -378,6 +438,8 @@ def import_kicad_pcb_to_board_ir(
     explicit_voltage_mv: Mapping[str, int] | None = None,
     contract: SchematicAndTerminalContract | None = None,
     board_id: str | None = None,
+    fab_process_calibration: ir.FabProcessCalibration | None = None,
+    thermal_boundary: ir.ThermalBoundarySpec | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
     path = Path(path)
     root = _tree(path.read_text(encoding="utf-8-sig"))
@@ -386,21 +448,41 @@ def import_kicad_pcb_to_board_ir(
     layers = {
         layer_spec.name: layer_spec.layer_id for layer_spec in a.stackup.layers if layer_spec.kind == "copper"
     }
+    # Gather declarations before resolving references, including forward
+    # references to IDs that only occur on a pad later in the file.
     table = {"0": ""}
-    for n in _all(root, "net"):
-        if len(n) == 3:
-            table[n[1]] = n[2]
-        a.net(n[-1])
+    nodes = [item for item in root if isinstance(item, list)]
+    for fp in _all(root, "footprint"):
+        nodes.extend(item for item in fp if isinstance(item, list))
+    entries = [*_all(root, "net"), *(n for node in nodes for n in _all(node, "net"))]
+    for entry in entries:
+        if len(entry) == 3:
+            if table.setdefault(entry[1], entry[2]) != entry[2]:
+                fail(f"Conflicting net {entry}")
+        elif len(entry) != 2:
+            fail(f"Malformed net {entry}")
+
+    def resolve(n):
+        key = n[-1]
+        if len(n) == 2 and not isinstance(key, _Quoted) and key.isdigit():
+            if key not in table:
+                fail(f"Unresolved net number {key}")
+            return table[key]
+        return key
+
+    names = {resolve(n) for n in entries}
+    names.update(_value(node, "net_name", "") for node in nodes if not _get(node, "net"))
+    # Preserve legacy numeric table ordering for existing terminal/domain
+    # contracts. Inline-only boards and v10 use lexical net-name order.
+    if int(_value(root, "version", 0)) < 20260206:
+        for entry in sorted((n for n in _all(root, "net") if len(n) == 3), key=lambda n: int(n[1])):
+            a.net(entry[2])
+    for name in sorted(names):
+        a.net(name)
 
     def net(node):
-        n = _get(node, "net")
-        if not n:
-            return a.net(_value(node, "net_name", ""))
-        if len(n) > 1:
-            if table.setdefault(n[0], n[1]) != n[1]:
-                fail(f"Conflicting net {n}")
-            return a.net(n[1])
-        return a.net(table.get(n[0], n[0]))
+        entry = next(_all(node, "net"), None)
+        return a.net(resolve(entry) if entry else _value(node, "net_name", ""))
 
     paths = []
     arcs = []
@@ -470,6 +552,8 @@ def import_kicad_pcb_to_board_ir(
         "kicad",
         outline(paths, log, arcs),
         voltage_domains=voltage_domains,
+        fab_process_calibration=fab_process_calibration,
+        thermal_boundary=thermal_boundary,
         explicit_voltage_mv=explicit_voltage_mv,
         contract=contract,
     )
@@ -566,10 +650,40 @@ def _compose(items):
     return result
 
 
+def _drill_boundary(edge):
+    return Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
+
+
+def _aux_origin(holes, flash_tree, boundary, log):
+    """Try the outline minimum once, using all drill centers including slots and NPTH."""
+    x0, y0 = map(round, boundary.bounds[:2])
+    if not holes or (x0, y0) == (0, 0):
+        return None
+    outside = sum(not boundary.covers(Point(x, y)) for x, y, *_ in holes)
+    if outside * 5 <= 4 * len(holes):
+        return None
+
+    hits = 0
+    for x, y, *_ in holes:
+        shifted = Point(x + x0, y + y0)
+        if not boundary.covers(shifted):
+            return None
+        if len(flash_tree.query(shifted, predicate="dwithin", distance=REGISTRATION_NM)):
+            hits += 1
+    if hits * 5 < 4 * len(holes):
+        return None
+    audit(
+        log,
+        "EXCELLON_AUX_ORIGIN_ALIGNED",
+        f"Applied {(x0, y0)} nm once to {len(holes)} drills, {outside} outside before, {hits} on pads after",
+    )
+    return x0, y0
+
+
 def _alignment(centers, flashes, edge, log, *, require_flash=True):
     """Vote on translation against copper flashes, then verify every drill."""
 
-    area = Polygon(list(map(xy, edge.outer_ring))).buffer(50000)
+    area = _drill_boundary(edge)
 
     def inside(delta):
         x, y = delta
@@ -623,6 +737,8 @@ def import_gerber_dir_to_board_ir(
     voltage_domains: VoltageDomainMap | None = None,
     explicit_voltage_mv: Mapping[str, int] | None = None,
     board_id: str | None = None,
+    fab_process_calibration: ir.FabProcessCalibration | None = None,
+    thermal_boundary: ir.ThermalBoundarySpec | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
     from gerbonara import graphic_primitives as gp
     from gerbonara.graphic_objects import Flash
@@ -736,14 +852,20 @@ def import_gerber_dir_to_board_ir(
         audit(log, "NO_DRILLS", "No Excellon hits supplied")
     plated_centers = [(x, y) for x, y, _, slot, pl in holes if pl and not slot]
     centers = plated_centers or [(x, y) for x, y, *_ in holes]
-    dx, dy = _alignment(centers, flashes, edge, log, require_flash=bool(plated_centers))
     flash_tree = STRtree([Point(p) for p in flashes])
+    boundary = _drill_boundary(edge)
+    offset = _aux_origin(holes, flash_tree, boundary, log)
+    if offset is None:
+        try:
+            offset = _alignment(centers, flashes, edge, log, require_flash=bool(plated_centers))
+        except AssumptionViolation as exc:
+            raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, exc.message) from exc
+    dx, dy = offset
     diameters = list(flashes.values())
-    area = Polygon(list(map(xy, edge.outer_ring))).buffer(50000)
     for (x, y, d, slot, plated), (sid, via) in holes.items():
         center = point(x + dx, y + dy)
-        if not area.covers(Point(*xy(center))):
-            fail(f"Drill {sid} outside board")
+        if not boundary.covers(Point(*xy(center))):
+            raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Drill {sid} outside board")
         kind = (
             ("slot_pth" if plated else "slot_npth")
             if slot
@@ -774,5 +896,7 @@ def import_gerber_dir_to_board_ir(
         "gerber",
         edge,
         voltage_domains=voltage_domains,
+        fab_process_calibration=fab_process_calibration,
+        thermal_boundary=thermal_boundary,
         explicit_voltage_mv=explicit_voltage_mv,
     )

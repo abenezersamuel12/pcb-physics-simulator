@@ -21,6 +21,7 @@ FIXES = {
     "STALE_POURED",
     "OUTLINE_SNAP",
     "AUX_ORIGIN",
+    "EXCELLON_AUX_ORIGIN_ALIGNED",
     "DUPLICATE_DRILLS",
     "EXTERNAL_FOOTPRINTS",
     "STALE_PAD_NET",
@@ -364,6 +365,8 @@ class Assembly:
         voltage_domains: ir.VoltageDomainMap | None = None,
         explicit_voltage_mv: Mapping[str, int] | None = None,
         contract=None,
+        fab_process_calibration: ir.FabProcessCalibration | None = None,
+        thermal_boundary: ir.ThermalBoundarySpec | None = None,
     ):
         if voltage_domains is not None and explicit_voltage_mv is not None:
             raise ValueError("Specify only one of voltage_domains or explicit_voltage_mv")
@@ -396,6 +399,8 @@ class Assembly:
                 keepouts=self.keepouts,
                 contract=contract or ir.SchematicAndTerminalContract(),
                 preflight_audit=self.log,
+                fab_process_calibration=fab_process_calibration,
+                thermal_boundary=thermal_boundary,
             )
         )
 

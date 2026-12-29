@@ -1,6 +1,6 @@
 """Method B2. Page numbers are one-based. Never infer a column by cover order."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import re
@@ -22,6 +22,7 @@ class RoutedSheet:
     hazards: list[str]
     specs: list[DatasheetSpec]
     read_failed: bool = False
+    package_dimensions_nm: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def verdict(self):
@@ -43,7 +44,7 @@ def _normalize(s):
     )
 
 
-_THERMAL = r"\bR[ _]*theta[ _]*J(?:B|C\s*[_ (]*(?:bottom|bot)\)?)"
+_THERMAL = r"\bR[ _]*theta[ _]*J(?:B\b|C\s*[_ (]*(?:bottom|bot)\)?)"
 _TJ = r"(?:maximum\s+junction temperature|junction temperature(?: range)?,?\s*T[Jj]\b|T[Jj][ _]*(?:max|operating junction temperature))"
 # A package family must be paired with a lead count. The number in
 # a SOT outline (e.g. SOT-23) denotes geometry, not terminal count.
@@ -94,6 +95,12 @@ def _header(lines, i):
         counts = [int(n) for n in re.findall(r"(\d+)[ -]+PINS?\b", row, re.I)]
     candidates = []
     for header in headers:
+        labels = {
+            family.upper() + ("-" if family.upper() == "SO" else "") + count: int(count)
+            for family, count in _COUNTED.findall(header)
+        }
+        if labels:
+            return labels
         codes = [
             c
             for c in re.findall(r"\b[A-Z]{3}\b", re.sub(r"\([^)]*\)", "", header))
@@ -150,6 +157,32 @@ def _compact(text):
     return re.sub(r"[- \t]", "", text).casefold()
 
 
+def _mentions(text, package):
+    # Match a whole package designation, never e.g. DFN10 in UDFN100.
+    parts = re.findall(r"[A-Za-z]+|[0-9]+|[^A-Za-z0-9 \t-]+", package)
+    pattern = r"[- \t]*".join(map(re.escape, parts))
+    if pattern and re.search(r"(?<!\w)" + pattern + r"(?!\w)", text, re.I):
+        return True
+    return any(_compact(family + count) == _compact(package) for count, family in _LEADS.findall(text))
+
+
+_DIMENSIONS = re.compile(
+    r"(?i)(?<![\d.])(\d+(?:\.\d+)?)\s*(?:mm)?\s*[x×*]\s*(\d+(?:\.\d+)?)(?:\s*(?:mm)?\s*[x×*]\s*(\d+(?:\.\d+)?))?\s*mm\b"
+)
+
+
+def _dimensions(page, package, packages):
+    for line in page.splitlines():
+        if not _mentions(line, package) or any(_mentions(line, p) for p in packages if p != package):
+            continue
+        if re.search(r"(?i)land pattern|thermal pad|exposed pad|footprint", line):
+            continue
+        for m in _DIMENSIONS.finditer(line):
+            dims = tuple(round(float(v) * 1e6) for v in m.groups() if v)
+            if all(dims):
+                yield dims
+
+
 def _candidates(page, package):
     columns = None
     absolute = False
@@ -170,11 +203,13 @@ def _candidates(page, package):
             if package in names and len(values) == len(names):
                 cell = values[names.index(package)]
                 if cell[0].isdigit() and float(cell) > 0:
-                    key = "r_theta_jb_k_per_w" if m[0].upper().endswith("B") else "r_theta_jc_bot_k_per_w"
+                    key = "r_theta_jb_k_per_w" if m[0].upper().endswith("JB") else "r_theta_jc_bot_k_per_w"
                     yield key, float(cell)
         # Explicit rating labels or an absolute-maximum table only.
         if re.search(_TJ, line, re.I) and (absolute or re.search("max", line, re.I)):
-            if m := re.search(r"\+?\s*(\d{2,3}(?:\.\d+)?)\s*°?\s*C\b", line):
+            if m := re.search(r"(?<![\d.-])([0-9]{3}(?:\.\d+)?)\s*K\b", line):
+                yield "tj_max_k", float(m[1])
+            elif m := re.search(r"(?<![\d.-])(\d{2,3}(?:\.\d+)?)\s*°?\s*C\b", line):
                 if 0 < float(m[1]) < 326:
                     yield "tj_max_k", round(float(m[1]) + 273.15, 5)
         if re.search(r"^\s*V[ _]?max\b|maximum (?:supply |input )?voltage", line, re.I) or (
@@ -252,6 +287,9 @@ def extract_datasheet(
     *,
     package_name: str | None = None,
     pin_count: int | None = None,
+    target_package: str | None = None,
+    expected_pin_count: int | None = None,
+    thermal_ratings: Mapping[str, float] | None = None,
     vision_extractor: Callable[[Path, int, str], Mapping] | None = None,
 ) -> RoutedSheet:
     """Ask vision for SI fields on routed pages only.
@@ -262,7 +300,12 @@ def extract_datasheet(
     if vision_extractor is not None and not callable(vision_extractor):
         raise ValueError("vision_extractor must be callable")
     _validate_package(package_name, pin_count)
-    if pin_count is not None and package_name is None:
+    _validate_package(target_package, expected_pin_count)
+    ratings = {} if thermal_ratings is None else dict(thermal_ratings)
+    for key, value in ratings.items():
+        if key not in {"r_theta_jc_bot_k_per_w", "r_theta_jb_k_per_w", "tj_max_k"} or not _valid(key, value):
+            raise ValueError(f"Invalid thermal rating {key}")
+    if pin_count is not None and package_name is None and target_package is None:
         raise ValueError("pin_count requires package_name")
     path = Path(path)
     raw, source = read_source(path, provenance)
@@ -277,7 +320,9 @@ def extract_datasheet(
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, str(exc)) from exc
     receipt(source, "pages.txt", run.stdout)
     receipt(source, "pdftotext.log", run.stderr)
-    if run.returncode:
+    if run.returncode or re.search(
+        rb"(?i)(?:xref|cross-reference|trailer dictionary|couldn.t read|not a pdf)", run.stderr
+    ):
         return RoutedSheet(
             source,
             [],
@@ -293,6 +338,34 @@ def extract_datasheet(
     routed = sorted(ranked[: max(1, len(pages) * 3 // 10)])
     packages = _packages(pages)
     hazards = []
+    confirmed_target = False
+    if target_package:
+        matches = [p for p in packages if _compact(p) == _compact(target_package)]
+        if packages and not matches:
+            return RoutedSheet(
+                source, scores, routed, {}, ["Target package absent from datasheet packages"], []
+            )
+        package_name = matches[0] if matches else target_package
+        if not any(_mentions(pages[num - 1], package_name) for num in routed):
+            return RoutedSheet(source, scores, routed, {}, ["Target package absent from routed pages"], [])
+        # Only corroborated package/count pairs can qualify on identity
+        # alone. A supplied count is a constraint, never PDF evidence.
+        observed = {
+            count
+            for num in routed
+            for label, count in _packages([pages[num - 1]]).items()
+            if _compact(label) == _compact(package_name)
+        }
+        pin_count = expected_pin_count or pin_count
+        if len(observed) > 1 or (pin_count and observed and pin_count not in observed):
+            return RoutedSheet(
+                source, scores, routed, {}, ["Target pin count conflicts with routed pages"], []
+            )
+        if observed:
+            confirmed_target = True
+            pin_count = next(iter(observed))
+        if pin_count and package_name in packages and packages[package_name] != pin_count:
+            return RoutedSheet(source, scores, routed, {}, ["Target pin count conflicts with datasheet"], [])
     if package_name and pin_count:
         if package_name in packages and packages[package_name] != pin_count:
             raise ValueError("Pin count conflicts with datasheet")
@@ -334,17 +407,33 @@ def extract_datasheet(
             hazards.append("Body packages absent from cover: " + ", ".join(sorted(missing)))
     if not packages:
         hazards.append("Unresolved package or pin count")
+    if ratings and not target_package and len(packages) != 1:
+        raise ValueError("Thermal overrides require one resolved package")
     specs = []
+    dimensions = {}
     for package, pins in packages.items():
         if package_name and package != package_name:
             continue
+        if expected_pin_count and expected_pin_count != pins:
+            hazards.append(f"{package}: conflicting pin count")
+            continue
         fields = {}
+        dims = set()
         conflicts = set()
         for num in routed:
             page = pages[num - 1]
             columns = _columns(page)
-            compact = _compact(page)
-            present = [p for p in packages if _compact(p) in compact]
+            present = [p for p in packages if _mentions(page, p)]
+            if present == [package] and len(packages) == 1 and target_package:
+                # Separate package headings and body-size lines are common
+                # in single-package module drawings.
+                for line in page.splitlines():
+                    if re.search(
+                        r"(?i)\b(?:physical dimensions?|body size|module dimensions?|package dimensions?)\b",
+                        line,
+                    ):
+                        dims.update(_dimensions(f"{package} {line}", package, packages))
+            dims.update(_dimensions(page, package, packages))
             if num in discovered and discovered[num][0] != package:
                 continue
             specific = len(packages) == 1 or present == [package]
@@ -367,6 +456,28 @@ def extract_datasheet(
                     if key in fields and fields[key] != values[key]:
                         conflicts.add(key)
                     fields[key] = values[key]
+        if len(dims) == 1:
+            dimensions[package] = size = dims.pop()
+            if len(size) == 3:
+                if "height_nm" in fields and fields["height_nm"] != size[2]:
+                    conflicts.add("height_nm")
+                fields["height_nm"] = size[2]
+        elif dims:
+            hazards.append(f"{package}: ambiguous package dimensions")
+        # Metadata may supplement a measurement, but cannot establish PDF evidence.
+        extracted_fields = bool(fields)
+        extracted_keys = set(fields)
+        method = "method_b2_hybrid_vision" if vision_extractor is not None else "structured_text_routed"
+        if set(ratings) - extracted_keys:
+            method = "manual_verified"
+        if ratings:
+            hazards.append(f"{package}: explicit thermal metadata for {sorted(ratings)}")
+        if confirmed_target and not extracted_fields and package not in dimensions:
+            hazards.append(f"{package}: routed evidence confirms package and pin count only")
+        for key, value in ratings.items():
+            if key in fields and fields[key] != value:
+                conflicts.add(key)
+            fields[key] = value
         for key in sorted(conflicts):
             fields.pop(key)
             hazards.append(f"{package}: conflicting {key}")
@@ -377,11 +488,15 @@ def extract_datasheet(
                 pin_count=pins,
                 pages_routed=routed,
                 total_pages=len(pages),
-                extraction_method="method_b2_hybrid_vision"
-                if vision_extractor is not None
-                else "structured_text_routed",
-                verdict=Verdict.VERIFIED if fields and not conflicts else Verdict.INCONCLUSIVE,
+                extraction_method=method,
+                verdict=Verdict.VERIFIED
+                if (extracted_fields or confirmed_target or (target_package and package in dimensions))
+                and not conflicts
+                and routed
+                else Verdict.INCONCLUSIVE,
                 **fields,
             )
         )
-    return RoutedSheet(source, scores, routed, packages, hazards, specs)
+    if target_package:
+        packages = {s.package_name: s.pin_count for s in specs}
+    return RoutedSheet(source, scores, routed, packages, hazards, specs, package_dimensions_nm=dimensions)

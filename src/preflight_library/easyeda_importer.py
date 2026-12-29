@@ -592,6 +592,8 @@ def import_easyeda_to_board_ir(
     explicit_voltage_mv: Mapping[str, int] | None = None,
     contract: SchematicAndTerminalContract | None = None,
     board_id: str | None = None,
+    fab_process_calibration: ir.FabProcessCalibration | None = None,
+    thermal_boundary: ir.ThermalBoundarySpec | None = None,
     library_zip: str | Path | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
     lib_path = Path(library_zip) if library_zip is not None else None
@@ -739,6 +741,8 @@ def import_easyeda_to_board_ir(
         "easyeda",
         edge,
         voltage_domains=voltage_domains,
+        fab_process_calibration=fab_process_calibration,
+        thermal_boundary=thermal_boundary,
         explicit_voltage_mv=explicit_voltage_mv,
         contract=contract,
     )

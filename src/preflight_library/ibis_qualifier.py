@@ -49,7 +49,7 @@ def _check(raw, source, filename):
     version = re.search(r"IBISCHK7 V[\d.]+", text)
     errors = re.search(r"Errors\s*:\s*(\d+)", text)
     warnings = re.search(r"Warnings\s*:\s*(\d+)", text)
-    if version and errors and ("File Passed" in text or "File Failed" in text):
+    if version and errors and (int(errors[1]) or "File Passed" in text or "File Failed" in text):
         result.update(
             ibischk_executed=True,
             ibischk_version=version[0],
@@ -162,7 +162,7 @@ def _load_line(table, vcc, up=False):
     return float(50 * drop / (vcc - drop)) if 0 < drop < vcc else None
 
 
-def _steady_voltage(tables, vcc, high, resistance, bias):
+def _steady_voltage(tables, vcc, high, resistance, bias, power_ref=None):
     """Find the DC intersection of the fixture, clamps and active driver."""
     driver = "pullup" if high else "pulldown"
     if driver not in tables or resistance <= 0:
@@ -175,7 +175,8 @@ def _steady_voltage(tables, vcc, high, resistance, bias):
             return None
         x, y = tables[key].T
         if key in ("pullup", "power clamp"):
-            x = vcc - x
+            rail = power_ref if key == "power clamp" and power_ref is not None else vcc
+            x = rail - x
         order = np.argsort(x)
         curves.append((x[order], y[order]))
     low = max(x[0] for x, _ in curves)
@@ -192,7 +193,7 @@ def _steady_voltage(tables, vcc, high, resistance, bias):
     return None
 
 
-def _timing(blocks, vcc, tables) -> bool | None:
+def _timing(blocks, vcc, tables, power_ref=None) -> bool | None:
     """None denotes missing evidence. False requires a measured contradiction."""
     slopes = set()
     incomplete = False
@@ -205,7 +206,9 @@ def _timing(blocks, vcc, tables) -> bool | None:
                     if len(tokens) < 2 or "NA" in tokens[1].upper().split("/"):
                         continue
                     dv, dt = map(_number, tokens[1].split("/"))
-                    if not (0 < dv <= 2 * vcc and dt > 0):
+                    # Ramp is a ratio. Vendors can normalize to e.g. 1 us,
+                    # making the numerator much larger than the actual swing.
+                    if not (dv > 0 and dt > 0 and 0 < dv / dt < math.inf):
                         return False
                     slopes.add(tag)
         if key in ("rising waveform", "falling waveform"):
@@ -232,12 +235,89 @@ def _timing(blocks, vcc, tables) -> bool | None:
             for high, measured in ((sign > 0, wave[-1, 1]), (sign < 0, wave[0, 1])):
                 if ("pullup" if high else "pulldown") not in tables:
                     continue
-                expected = _steady_voltage(tables, vcc, high, fixture["r_fixture"], fixture["v_fixture"])
+                expected = _steady_voltage(
+                    tables, vcc, high, fixture["r_fixture"], fixture["v_fixture"], power_ref
+                )
                 if expected is None:
                     incomplete = True
                 elif abs(expected - measured) > 0.1 * vcc:
                     return False
     return True if len(slopes) == 2 and not incomplete else None
+
+
+def _series(blocks, vcc, switched):
+    """Load a two-terminal path at midrail. Check off isolation separately."""
+    state = None if switched else "on"
+    resistance = {}
+    samples = []
+    for key, args, rows in blocks:
+        if key in ("on", "off"):
+            state = key
+        if key not in ("r series", "series mosfet", "series current"):
+            continue
+        if state is None:
+            return None, None
+        if key == "r series":
+            if not args or args[0].upper() == "NA":
+                return None, None
+            r = _number(args[0])
+            if r <= 0:
+                return False, None
+            resistance[state] = r
+            continue
+        table = _table(rows)
+        if len(table) < 2:
+            return None, None
+        x, y = table.T
+        if not (np.all(np.diff(x) > 0) or np.all(np.diff(x) < 0)):
+            return False, None
+        if x[0] > x[-1]:
+            x, y = x[::-1], y[::-1]
+        if key == "series current":
+            if not x[0] < 0 < x[-1]:
+                return None, None
+            if np.any(np.sign(x) * y < -_LEAKAGE_A):
+                return False, None
+            if state == "off":
+                leakage = float(np.max(abs(y)))
+                resistance[state] = min(-x[0], x[-1]) / max(leakage, 1e-30)
+            else:
+                resistance[state] = _load_line(table, vcc)
+        else:
+            # Each slice is I(common voltage) at a fixed Vds.
+            matches = re.search(r"(?i)\bvds\s*=\s*(\S+)", " ".join(rows[0]))
+            if state != "on" or not matches or not x[0] <= vcc / 2 <= x[-1]:
+                return None, None
+            drop = _number(matches[1])
+            if drop <= 0 or np.any(y <= 0):
+                return False, None
+            samples.append((drop, np.interp(vcc / 2, x, y)))
+    if samples:
+        curve = np.array([(0, 0), *sorted(samples)])
+        if np.any(np.diff(curve, axis=0) <= 0):
+            return False, None
+        resistance["on"] = _load_line(curve, vcc)
+    ron = resistance.get("on")
+    if not ron or (switched and not resistance.get("off")):
+        return None, None
+    if switched and resistance["off"] <= ron:
+        return False, None
+    return True, ron
+
+
+def _leakage_only(table, vcc):
+    # A tolerant port may have no conducting upper diode. Require a
+    # complete, correctly signed leakage curve across the full pin range.
+    x, y = table.T
+    pin = vcc - x
+    return (
+        len(x) >= 3
+        and len(np.unique(x)) == len(x)
+        and min(pin) <= 0
+        and max(pin) >= 2 * vcc
+        and min(abs(x)) <= 0.01 * vcc
+        and np.all((y >= 0) & (y < _LEAKAGE_A))
+    )
 
 
 def _electrical(blocks):
@@ -260,20 +340,30 @@ def _electrical(blocks):
     supplies = {
         k: a[0]
         for k, a, _ in blocks
-        if k in ("voltage range", "pullup reference") and a and a[0].upper() != "NA"
+        if k in ("voltage range", "pullup reference", "power clamp reference") and a and a[0].upper() != "NA"
     }
     if not supplies:
         raise ValueError("IBIS model requires a voltage range or pullup reference")
-    vcc = _number(supplies.get("voltage range") or supplies["pullup reference"])
+    vcc = _number(
+        supplies.get("pullup reference") or supplies.get("voltage range") or supplies["power clamp reference"]
+    )
+    power_ref = _number(supplies["power clamp reference"]) if "power clamp reference" in supplies else vcc
     cap = _number(attrs["c_comp"]) if attrs.get("c_comp", "NA").upper() != "NA" else None
     tables = {
         k: _table(rows) for k, _, rows in blocks if k in ("pulldown", "pullup", "power clamp", "gnd clamp")
     }
     clamps = {
-        label: _clamp(tables[label], vcc, label == "power clamp")
+        label: _clamp(tables[label], power_ref, label == "power clamp")
         for label in ("power clamp", "gnd clamp")
         if label in tables
     }
+    if (
+        clamps.get("gnd clamp") is True
+        and "power clamp" in tables
+        and clamps["power clamp"] is None
+        and _leakage_only(tables["power clamp"], power_ref)
+    ):
+        clamps["power clamp"] = True
     ron = None
     valid = bool(cap and cap > 1e-18) and all(clamps.values())
     failed = any(result is False for result in clamps.values())
@@ -281,15 +371,24 @@ def _electrical(blocks):
         down = _load_line(tables.get("pulldown", []), vcc)
         up = _load_line(tables.get("pullup", []), vcc, True)
         ron = down or up
-        timing = _timing(blocks, vcc, tables)
+        timing = _timing(blocks, vcc, tables, power_ref)
         failed |= timing is False
         valid = valid and ron is not None and timing is True
         if "open" not in kind:
             valid = valid and down is not None and up is not None
     elif direction == "series":
-        # Series MOSFET tables sweep common voltage at fixed Vds. They
-        # are not single-ended output curves. Hold for two-port analysis.
-        valid = False
+        result, ron = _series(blocks, vcc, kind == "series_switch")
+        failed |= result is False
+        valid = result is True and all(clamps.values())
+    elif direction == "terminator":
+        # A passive termination can specify Rgnd/Rpower instead of driver curves.
+        resistors = [
+            _number(a[0])
+            for k, a, _ in blocks
+            if k in ("rgnd", "rpower", "rac") and a and a[0].upper() != "NA"
+        ]
+        failed |= any(r <= 0 for r in resistors)
+        valid = (bool(resistors) or (valid and bool(clamps))) and all(clamps.values()) and not failed
     else:
         valid = valid and bool(clamps)
     return failed, dict(
@@ -313,6 +412,11 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
     selectors = {}
     pins = []
     models = {}
+    # Differential declarations refer to [Pin] rows. Keep the two pin
+    # identities, and never interpret the offset column as a model.
+    signal_pins = set()
+    differential = []
+    groups = set()
     for i, (key, args, rows) in enumerate(blocks):
         if key == "component":
             component = args[0]
@@ -321,7 +425,15 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
                 if row[2].lower() in ("power", "gnd", "nc", "na"):
                     continue
                 label = ":".join(row[:2]) if key == "pin" else "->".join(row[:2])
-                pins.append((component, label, row[2]))
+                if key == "pin":
+                    signal_pins.add((component, row[0]))
+                group = row[3] if key == "series pin mapping" and len(row) > 3 else None
+                pins.append((component, label, row[2], group))
+        elif key == "diff pin":
+            differential.extend((component, row[0], row[1]) for row in rows)
+        elif key == "series switch groups":
+            for row in rows:
+                groups.update((component, value) for value in row if value.isdigit())
         elif key == "model selector":
             selectors[args[0]] = [r[0] for r in rows]
         elif key == "model":
@@ -331,9 +443,19 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
             )
             models[args[0]] = _electrical(blocks[i:end])
     endpoints = []
-    for component, pin, selector in pins:
+    missing_peers = {
+        (part, pin)
+        for part, a, b in differential
+        for pin, peer in ((a, b), (b, a))
+        if (part, peer) not in signal_pins
+    }
+    for component, pin, selector, group in pins:
         for name in selectors.get(selector, [selector]):
             failed, electrical = models[name]
+            if (component, pin.split(":")[0]) in missing_peers or (
+                group and (component, group) not in groups
+            ):
+                electrical = {**electrical, "vi_vt_consistency_passed": False}
             verdict = Verdict.INCONCLUSIVE
             if check["ibischk_errors"] or failed:
                 verdict = Verdict.FAILED
