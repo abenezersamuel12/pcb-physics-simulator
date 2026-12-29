@@ -1,0 +1,737 @@
+"""Differential plane estimates and single-loop Palace static extraction."""
+
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import numpy as np
+import shapely as sh
+from shapely.ops import split
+from scipy.constants import epsilon_0, mu_0
+
+from field_extractor.roi_crop import (
+    check_geometry,
+    domain,
+    polygon,
+    sheets,
+    terminal,
+    sheet_stack,
+    validate_landings,
+)
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolation,
+    FidelityMode,
+    HypothesisId,
+    InfraViolation,
+    Verdict,
+)
+from schemas.field_model import ErrorDecomposition, PdnExtraction
+
+THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+OPTIONS = {
+    "General.NumThreads": 1,
+    "Mesh.RandomSeed": 1,
+    "Mesh.RandomFactor": 1e-9,
+    "Mesh.MshFileVersion": 2.2,
+    "General.Terminal": 0,
+}
+
+
+def _check(ok, why):
+    if not ok:
+        raise AssumptionViolation(HypothesisId.H10, why)
+
+
+def _budget(n):
+    if n > 6000:
+        raise CandidateViolation("CV-COMPLEXITY", f"{n} OCC vertices exceed 6000")
+
+
+def _plates(board, metal, nets, pads, layers):
+    """Adjacent parallel plates, accounting for dielectric layers in series."""
+    ordered = sorted(layers.values(), key=lambda layer: layer.z_bottom_nm)
+    cap = 0.0
+    paths = []
+    for lower, upper in zip(ordered, ordered[1:]):
+        a = lower.z_bottom_nm + lower.thickness_nm
+        b = upper.z_bottom_nm
+        for n, m in (nets, nets[::-1]):
+            first = metal.get((lower.layer_id, n))
+            second = metal.get((upper.layer_id, m))
+            if first is None or second is None:
+                continue
+            area = first.intersection(second).area
+            if not area:
+                continue
+            thickness = electrical = 0.0
+            for d in board.stackup.layers:
+                if d.kind != "dielectric":
+                    continue
+                h = max(0, min(d.z_bottom_nm + d.thickness_nm, b) - max(a, d.z_bottom_nm))
+                if h:
+                    _check(d.er_ppm, "Missing dielectric permittivity")
+                    thickness += h
+                    electrical += h / (d.er_ppm * 1e-6)
+            _check(thickness == b - a and electrical > 0, "Incomplete dielectric stack")
+            cap += epsilon_0 * area * 1e-9 / electrical
+            paths.append((area, b - a, lower, upper))
+    _check(paths, "No adjacent supply/return overlap for parallel plate model")
+    area, h, lower, upper = max(paths, key=lambda item: item[0])
+    p, q = [pad.center for pad in pads]
+    length = max(math.hypot(p.x_nm - q.x_nm, p.y_nm - q.y_nm), math.sqrt(area))
+    squares = length**2 / area
+    rho = board.stackup.default_copper_rho_pohm_m * 1e-12
+    resistance = (
+        sum(
+            (layer.copper_rho_pohm_m * 1e-12 if layer.copper_rho_pohm_m else rho)
+            / (layer.thickness_nm * 1e-9)
+            for layer in (lower, upper)
+        )
+        * squares
+    )
+    loop = mu_0 * h * 1e-9 * squares
+    vias = []
+    for net, pad in zip(nets, pads):
+        candidates = [v for v in board.drills if v.net_id == net and v.plating_thickness_nm > 0]
+        if candidates:
+            vias.append(
+                min(
+                    candidates,
+                    key=lambda v: (
+                        math.dist((v.center.x_nm, v.center.y_nm), (pad.center.x_nm, pad.center.y_nm)),
+                        v.drill_id,
+                    ),
+                )
+            )
+    if len(vias) == 2:
+        lengths = [
+            abs(layers[v.end_layer_id].z_bottom_nm - layers[v.start_layer_id].z_bottom_nm) * 1e-9
+            for v in vias
+        ]
+        radii = [v.drill_diameter_nm * 0.5e-9 for v in vias]
+        a, b = [v.center for v in vias]
+        spacing = math.hypot(a.x_nm - b.x_nm, a.y_nm - b.y_nm) * 1e-9
+        _check(spacing > sum(radii), "Overlapping PDN vias")
+
+        def partial(length, r):
+            return mu_0 / (2 * math.pi) * (length * math.asinh(length / r) - math.hypot(length, r) + r)
+
+        loop += sum(map(partial, lengths, radii)) - 2 * partial(min(lengths), spacing)
+        for length, r, v in zip(lengths, radii, vias):
+            resistance += (
+                rho * length / (math.pi * (r * r - max(0.0, r - v.plating_thickness_nm * 1e-9) ** 2))
+            )
+    return cap, loop, resistance
+
+
+def _vertical_clear(line, za, zb, z, metal):
+    low, high = sorted((za, zb))
+    return not any(line.intersects(shape) for (lid, _), shape in metal.items() if low < z[lid] < high)
+
+
+def _vertical(line, za, zb, z, metal):
+    _check(_vertical_clear(line, za, zb, z, metal), "Vertical bridge obstructed by inner copper")
+    return [
+        (*pt, level) for level, points in ((za, line.coords), (zb, list(line.coords)[::-1])) for pt in points
+    ]
+
+
+def _segments(g):
+    if g.geom_type == "LineString" and g.length:
+        yield g
+    elif hasattr(g, "geoms"):
+        for item in g.geoms:
+            yield from _segments(item)
+
+
+def _slice(shape, axis, value):
+    a, b = shape.bounds[1 - axis :: 2]
+    points = [(value, v) if axis == 0 else (v, value) for v in (a, b)]
+    return list(_segments(shape.intersection(sh.LineString(points))))
+
+
+def _rim_strip(left, right, axis):
+    """Trim a constant-width current strip to both faceted pad rims, excluding bore islands."""
+    transverse = 1 - axis
+    lo = max(left.bounds[transverse], right.bounds[transverse])
+    hi = min(left.bounds[transverse + 2], right.bounds[transverse + 2])
+    _check(lo < hi, "No transverse pad overlap")
+
+    def xy(u, v):
+        return (u, v) if axis == 0 else (v, u)
+
+    start, stop = left.bounds[axis + 2], right.bounds[axis]
+    middle = sh.Point(xy((start + stop) / 2, (lo + hi) / 2))
+
+    # Palace 0.20 requires the mean length (area / width) to agree with
+    # the axial extent to within 5%. Keep the widest compliant trial strip.
+    # Prefer shared facet vertices to avoid splitting a rim into tiny edges.
+    def levels(land):
+        return {p[transverse] for g in sh.get_parts(land) if g.area for p in g.exterior.coords}
+
+    shared = sorted(levels(left) & levels(right))
+    width = 0.6 * (hi - lo)
+    while width >= 1:
+        low, high = (lo + hi - width) / 2, (lo + hi + width) / 2
+        if shared:
+            u, v = (min(shared, key=lambda y: abs(y - bound)) for bound in (low, high))
+            if max(abs(u - low), abs(v - high)) < width / 8:
+                low, high = u, v
+        strip = sh.box(
+            *xy((left.bounds[axis] + start) / 2, low), *xy((stop + right.bounds[axis + 2]) / 2, high)
+        )
+        parts = strip.difference(left).difference(right)
+        gap = next((g for g in sh.get_parts(parts) if g.contains(middle)), None)
+        _check(gap is not None and gap.geom_type == "Polygon" and not gap.interiors, "Invalid trimmed port")
+        if gap.area >= 0.955 * gap.envelope.area:
+            break
+        width /= 2
+    else:
+        _check(False, "No uniform curved-rim current strip")
+    # Every edge carrying normal current must terminate on copper. Allow only
+    # floating point roundoff at intersections between a facet and the strip.
+    rims = left.boundary.union(right.boundary).buffer(1e-5)
+    for a, b in zip(gap.exterior.coords, list(gap.exterior.coords)[1:]):
+        if a[transverse] != b[transverse]:
+            _check(rims.covers(sh.LineString([a, b])), "Open side transverse to SurfaceCurrent")
+    return gap
+
+
+def _drive(pads, z, metal):
+    """Unit surface current from return to supply, with contacts on surviving metal."""
+    a, b = [polygon(p.polygon).intersection(metal[p.layer_ids[0], p.net_id]) for p in pads]
+    za, zb = [z[p.layer_ids[0]] for p in pads]
+    if za != zb:
+        overlap = a.intersection(b)
+        _check(overlap.area > 0, "Opposing pads require overlapping lands")
+        x = overlap.representative_point().x
+        section = max(_slice(overlap, 0, x), key=lambda g: g.length)
+        line = sh.LineString([section.interpolate(t, normalized=True) for t in (0.2, 0.8)])
+        _check(a.covers(line) and b.covers(line), "Vertical contact overhang")
+        return _vertical(line, za, zb, z, metal), [0, 0, 1 if za > zb else -1]
+    for axis in (0, 1):
+        left, right = sorted((a, b), key=lambda p: p.bounds[axis])
+        start, stop = left.bounds[axis + 2], right.bounds[axis]
+        if stop <= start:
+            continue
+        direction = [0, 0, 0]
+        direction[axis] = 1 if right is a else -1
+        left_edges = _slice(left, axis, start)
+        right_edges = _slice(right, axis, stop)
+        if not left_edges or not right_edges:
+            gap = _rim_strip(left, right, axis)
+            _check(
+                all(gap.intersection(g).area < 1e-3 for (lid, _), g in metal.items() if z[lid] == za),
+                "Bridge crosses copper",
+            )
+            return [(*pt, za) for pt in list(gap.exterior.coords)[:-1]], direction
+        for e in left_edges:
+            for f in right_edges:
+                i = 1 - axis
+                lo = max(e.bounds[i], f.bounds[i])
+                hi = min(e.bounds[i + 2], f.bounds[i + 2])
+                if hi <= lo:
+                    continue
+                contacts = []
+                for edge in (start, stop):
+                    pts = [lo + (hi - lo) * s for s in (0.2, 0.8)]
+                    contacts.append([(edge, v, za) if axis == 0 else (v, edge, za) for v in pts])
+                points = contacts[0] + contacts[1][::-1]
+                gap = sh.Polygon([pt[:2] for pt in points])
+                _check(
+                    all(not gap.intersection(g).area for (lid, _), g in metal.items() if z[lid] == za),
+                    "Bridge crosses copper",
+                )
+                return points, direction
+    _check(False, "No aligned, separated port edges")
+
+
+def _barrel_rim(via, z, metal):
+    """Use the cut boundary itself if only higher-resolution fab sheets are available."""
+    rim = sh.normalize(polygon(via.barrel_ring_polygon)).exterior
+    low, high = sorted((z[via.start_layer_id], z[via.end_layer_id]))
+    point = sh.Point(via.center.x_nm, via.center.y_nm)
+    for (lid, net), foil in metal.items():
+        if (
+            net != via.net_id
+            or not low <= z[lid] <= high
+            or foil.distance(point) > via.drill_diameter_nm / 2 + 1
+        ):
+            continue
+        if foil.intersection(rim).length:
+            continue
+        for part in sh.get_parts(foil):
+            if not part.area:
+                continue
+            for hole in part.interiors:
+                if sh.Polygon(hole).covers(point) and all(
+                    abs(math.hypot(x - point.x, y - point.y) - via.drill_diameter_nm / 2) <= 1
+                    for x, y in hole.coords
+                ):
+                    rim = sh.normalize(sh.Polygon(hole)).exterior
+                    break
+    return rim
+
+
+def _reachable(pad, z, metal, vias, contacts):
+    """Only return foil islands connected to the drive, including plated layer transitions."""
+    islands = [
+        (lid, g)
+        for (lid, net), shape in metal.items()
+        if net == pad.net_id
+        for g in sh.get_parts(shape)
+        if g.area
+    ]
+    active = {
+        i
+        for i, (lid, g) in enumerate(islands)
+        if lid == pad.layer_ids[0]
+        and any(
+            g.buffer(1e-5).covers(edge) and polygon(pad.polygon).buffer(1e-5).covers(edge)
+            for edge in contacts
+        )
+    }
+    _check(active, "Drive does not land on a connected solver foil")
+    links = []
+    for via in vias:
+        if via.net_id != pad.net_id:
+            continue
+        rim = _barrel_rim(via, z, metal)
+        low, high = sorted((z[via.start_layer_id], z[via.end_layer_id]))
+        links.append(
+            {i for i, (lid, g) in enumerate(islands) if low <= z[lid] <= high and g.intersection(rim).length}
+        )
+    while True:
+        n = len(active)
+        for link in links:
+            if active & link:
+                active.update(link)
+        if len(active) == n:
+            return [islands[i] for i in sorted(active)]
+
+
+def _port(pads, z, metal, *, exact=None, vias=()):
+    """Close the loop across a remote rail cross section, never across the driven lands."""
+    drive, direction = _drive(pads, z, metal if exact is None else exact)
+    # Curved contacts can span many edges, in either winding and starting at any vertex.
+    transverse = 1 if direction[0] else 0
+    contacts = [
+        sh.LineString([a[:2], b[:2]])
+        for a, b in zip(drive, drive[1:] + drive[:1])
+        if a[2] == b[2] and (direction[2] or a[transverse] != b[transverse])
+    ]
+    rails = [_reachable(p, z, metal, vias, contacts) for p in pads]
+    lands = sh.union_all([polygon(p.polygon) for p in pads])
+    candidates = []
+    for la, a in rails[0]:
+        for lb, b in rails[1]:
+            if la != lb:
+                # The farthest usable edge of the overlapping rail pair models a shorted load.
+                for part in sh.get_parts(a.intersection(b)):
+                    if not part.area:
+                        continue
+                    for axis in (0, 1):
+                        for value in part.bounds[axis::2]:
+                            for segment in _slice(part, axis, value):
+                                line = sh.LineString([segment.coords[0], segment.coords[-1]])
+                                if not a.covers(line) or not b.covers(line):
+                                    continue
+                                distance = line.distance(lands)
+                                if distance > 0 and _vertical_clear(line, z[la], z[lb], z, metal):
+                                    candidates.append((distance, line.length, la, lb, line))
+            elif direction[2] == 0:
+                # Parallel coplanar rails: close the gap at their remote common end.
+                axis = 0 if direction[0] else 1
+                along = 1 - axis
+                low = max(a.bounds[along], b.bounds[along])
+                high = min(a.bounds[along + 2], b.bounds[along + 2])
+                width = min(float(np.ptp([p[along] for p in drive])), (high - low) / 4)
+                if width <= 0:
+                    continue
+                for middle in (low + width / 2, high - width / 2):
+                    for u in _slice(a, along, middle):
+                        for v in _slice(b, along, middle):
+                            left, right = sorted((u, v), key=lambda g: g.bounds[axis])
+                            ends = left.bounds[axis + 2], right.bounds[axis]
+                            if ends[0] >= ends[1]:
+                                continue
+                            contacts = [
+                                sh.LineString(
+                                    [
+                                        (x, y) if axis == 0 else (y, x)
+                                        for y in (middle - width / 2, middle + width / 2)
+                                    ]
+                                )
+                                for x in ends
+                            ]
+                            if not all(a.covers(e) or b.covers(e) for e in contacts):
+                                continue
+                            gap = sh.Polygon([*contacts[0].coords, *list(contacts[1].coords)[::-1]])
+                            distance = gap.distance(lands)
+                            if distance > 0 and all(
+                                not g.intersection(gap).area for (lid, _), g in metal.items() if lid == la
+                            ):
+                                candidates.append((distance, width, la, lb, gap))
+    _check(candidates, "No remote supply/return termination on connected rails")
+    _, _, la, lb, shape = max(candidates, key=lambda item: item[:4])
+    if la == lb:
+        closure = [(*pt, z[la]) for pt in list(shape.exterior.coords)[:-1]]
+    else:
+        closure = _vertical(shape, z[la], z[lb], z, metal)
+    return closure, drive, direction
+
+
+def _foil_faces(shape, height, bridges):
+    """Make the vertical drive an explicit seam on perforated foils.
+
+    OCC can otherwise leave a duplicate face over the embedded drive edge.
+    The vertical drive from _drive lies at constant x on both contact planes.
+    """
+    drive = bridges[-1] if bridges else []
+    levels = {pt[2] for pt in drive}
+    for part in sh.get_parts(sh.normalize(shape)):
+        if not part.area:
+            continue
+        if len(levels) == 2 and height in levels and part.interiors:
+            contact = sh.LineString([pt[:2] for pt in drive if pt[2] == height])
+            if part.covers(contact):
+                x = drive[0][0]
+                _, lo, _, hi = part.bounds
+                yield from split(part, sh.LineString([(x, lo - 1), (x, hi + 1)])).geoms
+                continue
+        yield part
+
+
+def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *, domain_scale=1.0):
+    """Conformal sheet PEC model in mm. Attribute 2 encloses the surrounding air."""
+    model = gmsh.model
+    occ = model.occ
+
+    def curve(coords):
+        ids = [occ.addPoint(*(v * 1e-6 for v in xyz)) for xyz in coords]
+        return occ.addCurveLoop([occ.addLine(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
+
+    def face(poly, height):
+        return occ.addPlaneSurface(
+            [
+                curve([(x, y, height) for x, y in list(r.coords)[:-1]])
+                for r in (poly.exterior, *poly.interiors)
+            ]
+        )
+
+    gmsh.initialize()
+    try:
+        model.add("pdn")
+        for k, v in OPTIONS.items():
+            gmsh.option.setNumber(k, v)
+        x, y, X, Y = np.array(mask.bounds) * 1e-6
+        margin = max(X - x, Y - y)
+        air = occ.addBox(
+            x - margin,
+            y - margin,
+            min(z.values()) * 1e-6 - margin,
+            X - x + 2 * margin,
+            Y - y + 2 * margin,
+            (max(z.values()) - min(z.values())) * 1e-6 + 2 * margin,
+        )
+        tools = []
+        roles = []
+        materials = {1: 1.0}
+        for layer in sheet_stack(board)[1]:
+            _check(layer.er_ppm, "Missing Palace dielectric")
+            attr = 10 + layer.layer_id
+            materials[attr] = layer.er_ppm * 1e-6
+            for part in sh.get_parts(mask):
+                if not part.area:
+                    continue
+                base = face(part, layer.z_bottom_nm)
+                solids = occ.extrude([(2, base)], 0, 0, layer.thickness_nm * 1e-6)
+                tools.append(next(s for s in solids if s[0] == 3))
+                roles.append(attr)
+
+        def sheet(tag, net):
+            tools.append((2, tag))
+            roles.append(3 + nets.index(net) if net in nets else 7)
+
+        for (lid, net), shape in metal.items():
+            for part in _foil_faces(shape, z[lid], bridges):
+                sheet(face(part, z[lid]), net)
+        for via in canonical.solver_views.dc_view.via_barrels:
+            ring = sh.normalize(polygon(via.barrel_ring_polygon))
+            if not mask.intersects(ring):
+                continue
+            _check(mask.covers(ring), "ROI cuts via")
+            coords = list(_barrel_rim(via, z, metal).coords)
+            for a, b in zip(coords, coords[1:]):
+                sheet(
+                    occ.addPlaneSurface(
+                        [
+                            curve(
+                                [
+                                    (*p, z[lid])
+                                    for lid, pair in [
+                                        (via.start_layer_id, (a, b)),
+                                        (via.end_layer_id, (b, a)),
+                                    ]
+                                    for p in pair
+                                ]
+                            )
+                        ]
+                    ),
+                    via.net_id,
+                )
+        for i, bridge in enumerate(bridges):
+            tools.append((2, occ.addPlaneSurface([curve(bridge)])))
+            roles.append(5 + i)
+        _budget(len(occ.getEntities(0)))
+        _, mapping = occ.fragment([(3, air)], tools)
+        occ.synchronize()
+        _budget(len(model.getEntities(0)))
+        groups = {}
+        for attr, parts in zip(roles, mapping[1:], strict=True):
+            _check(parts, "Lost OCC region")
+            groups.setdefault(attr, set()).update(parts)
+        volumes = set(mapping[0])
+        outer = model.getBoundary(sorted(volumes), oriented=False)
+        groups[2] = set(outer)
+        groups[1] = volumes.difference(*(groups[a] for a in materials if a != 1))
+        for attr, parts in groups.items():
+            model.addPhysicalGroup(3 if attr in materials else 2, sorted(tag for _, tag in parts), attr)
+            if 3 <= attr <= 7:
+                model.mesh.setSize(model.getBoundary(sorted(parts), combined=False, recursive=True), size)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", margin / 3)
+        gmsh.option.setNumber("Mesh.MeshSizeFactor", domain_scale)
+        model.mesh.generate(3)
+        # Meshing may split a port, but cannot change its total current-carrying area.
+        for role, vertices in enumerate(bridges, 5):
+            points = np.array(vertices) * 1e-6
+            # Vector area of a planar polygon, independent of orientation and vertex count.
+            points -= points[0]
+            expected = 0.5 * np.linalg.norm(np.cross(points, np.roll(points, -1, axis=0)).sum(axis=0))
+            actual = sum(occ.getMass(2, tag) for _, tag in groups[role])
+            _check(expected > 0 and math.isclose(actual, expected, rel_tol=1e-7), "Invalid fragmented port")
+        gmsh.write(str(folder / "case.msh"))
+        return materials, 7 in groups
+    finally:
+        gmsh.finalize()
+
+
+def _matrix(folder, key, n):
+    file = folder / "postpro" / f"terminal-{key}.csv"
+    unit = "H" if key == "M" else "F"
+    _check(file.exists(), f"Missing {file}")
+    lines = file.read_text().splitlines()
+    _check(len(lines) >= n + 1, f"Truncated {file}")
+    header = lines[0].replace(" ", "")
+    _check(
+        header == "i," + ",".join(f"{key}[i][{i}]({unit})" for i in range(1, n + 1)), "Wrong units or indices"
+    )
+    try:
+        raw = np.loadtxt(file, delimiter=",", skiprows=1, ndmin=2)
+    except ValueError as exc:
+        raise AssumptionViolation(HypothesisId.H10, f"Malformed {file}") from exc
+    _check(raw.shape == (n, n + 1) and np.array_equal(raw[:, 0], np.arange(1, n + 1)), "Wrong matrix rows")
+    mat = raw[:, 1:]
+    _check(
+        np.isfinite(mat).all()
+        and np.allclose(mat, mat.T, rtol=1e-6, atol=0)
+        and np.linalg.eigvalsh(mat).min() > 0,
+        "Nonreciprocal or indefinite Palace matrix",
+    )
+    if key == "M":
+        return float(mat[0, 0])
+    _check(mat[0, 1] <= 0 and min(mat.sum(axis=1)) >= -1e-9 * max(mat.diagonal()), "Invalid Maxwell matrix")
+    d = np.array([1.0, -1.0])
+    return float(1 / (d @ np.linalg.solve(mat, d)))
+
+
+def _run(binary, folder, materials, other, direction, magnetic, order):
+    kind = "Magnetostatic" if magnetic else "Electrostatic"
+    ground = [2] + ([7] if other else [])
+    if magnetic:
+        bc = dict(
+            PEC=dict(Attributes=ground + [3, 4, 5]),
+            SurfaceCurrent=[dict(Index=1, Attributes=[6], Direction=direction)],
+        )
+    else:
+        bc = dict(
+            Ground=dict(Attributes=ground), Terminal=[dict(Index=i, Attributes=[2 + i]) for i in (1, 2)]
+        )
+    prop = "Permeability" if magnetic else "Permittivity"
+    config = dict(
+        Problem=dict(Type=kind, Output="postpro", Verbose=2),
+        Model=dict(Mesh="case.msh", L0=0.001),
+        Domains=dict(
+            Materials=[{"Attributes": [k], prop: 1.0 if magnetic else v} for k, v in materials.items()]
+        ),
+        Boundaries=bc,
+        Solver=dict(
+            Order=order,
+            Device="CPU",
+            Linear=dict(Type="AMS" if magnetic else "BoomerAMG", KSPType="CG", Tol=1e-9, MaxIts=500),
+            **{kind: dict(InactivePorts="Open") if magnetic else {}},
+        ),
+    )
+    (folder / "case.json").write_text(json.dumps(config, sort_keys=True))
+    proc = subprocess.run(
+        [str(binary), "case.json"],
+        cwd=folder,
+        env={**os.environ, **THREADS},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    (folder / "palace.log").write_text(proc.stdout)
+    count = 1 if magnetic else 2
+    _check(
+        proc.returncode == 0
+        and proc.stdout.count("PCG solver converged in ") >= count
+        and "failed to converge" not in proc.stdout.lower(),
+        f"Palace convergence failure in {folder}",
+    )
+    return _matrix(folder, "M" if magnetic else "C", count)
+
+
+def _extract(board, canonical, port, mode):
+    mode = FidelityMode(mode)
+    nets = (port.supply_net_id, port.return_net_id)
+    _check(nets[0] != nets[1], "Identical PDN rails")
+    pads = [terminal(canonical, t, n) for t, n in zip((port.pos_terminal, port.neg_terminal), nets)]
+    metal = sheets(canonical)
+    layers = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
+    # The current sheet contacts only the driven foil. Other PTH layers
+    # connect through the barrel, not through a copy of the drive footprint.
+    landings = pads
+    if mode != FidelityMode.TWO_D_ONLY:
+        landings = [pad.model_copy(update={"layer_ids": pad.layer_ids[:1]}) for pad in pads]
+    validate_landings(board, canonical, landings, metal)
+    crop = None
+    delta = 0.0
+    notes = ["Estimated errors in percent."]
+    if mode == FidelityMode.TWO_D_ONLY:
+        cap, loop, resistance = _plates(board, metal, nets, pads, layers)
+        backend = "Parallel plates and partial via inductance"
+        notes.append("Equivalent plane squares, nearest supply and return vias, no fringing.")
+    else:
+        check_geometry(board, canonical)
+        z, _ = sheet_stack(board)
+        crop, mask = domain(board, pads, mode, "PDN " + port.port_id, 5 * (max(z.values()) - min(z.values())))
+        exact = {k: g.intersection(mask) for k, g in metal.items() if g.intersects(mask)}
+        metal = {
+            k: g.intersection(mask)
+            for k, g in sheets(canonical, match_barrels=True).items()
+            if g.intersects(mask)
+        }
+        _budget(
+            sum(
+                sum(
+                    len(r.coords) - 1
+                    for part in sh.get_parts(g)
+                    if part.area
+                    for r in (part.exterior, *part.interiors)
+                )
+                for g in metal.values()
+            )
+        )
+        closure, drive, direction = _port(
+            pads, z, metal, exact=exact, vias=canonical.solver_views.dc_view.via_barrels
+        )
+        try:
+            import palace_solver
+            import gmsh
+
+            binary = Path(palace_solver.binary_path()).absolute()
+            if not os.access(binary, os.X_OK):
+                raise FileNotFoundError(binary)
+        except (ImportError, OSError, RuntimeError) as exc:
+            raise InfraViolation("IV-OUTAGE", f"Missing Palace/Gmsh: {exc}") from exc
+        root = Path(tempfile.mkdtemp(prefix="palace-"))
+        notes.extend(
+            [
+                f"Raw Palace inputs and outputs: {root}",
+                f"Remote PEC load closure at {closure} nm. Other conductors grounded. PEC sheets omit DC loss.",
+            ]
+        )
+        backend = "Palace 0.20"
+        resistance = None
+        size = min(math.sqrt(polygon(p.polygon).area) for p in pads) * 1e-6 / 4
+        if not direction[2]:
+            # A curved rim can limit the current strip to a small fraction
+            # of the pad diameter. Resolve the strip on the first mesh.
+            size = min(size, min(np.ptp(np.asarray(drive)[:, :2], axis=0)) * 1e-6)
+        previous = None
+        # First raise polynomial order, then refine the conductor mesh. If
+        # either observable still drifts, halve the spacing throughout the
+        # dielectric and air as well, then refine the conductors once more.
+        # Effective conductor size factors are 1, 1, .65, .5 and .325.
+        refinements = (
+            (1, 1.0, 1.0),
+            (2, 1.0, 1.0),
+            (2, 0.65, 1.0),
+            (2, 1.0, 0.5),
+            (2, 0.65, 0.5),
+        )
+        for step, (order, scale, domain_scale) in enumerate(refinements):
+            values = []
+            for magnetic in (False, True):
+                folder = root / f"{step}-{'M' if magnetic else 'C'}"
+                folder.mkdir()
+                materials, other = _mesh(
+                    gmsh,
+                    folder,
+                    board,
+                    mask,
+                    metal,
+                    z,
+                    nets,
+                    [closure, drive] if magnetic else [],
+                    size * scale,
+                    canonical,
+                    domain_scale=domain_scale,
+                )
+                values.append(_run(binary, folder, materials, other, direction, magnetic, order))
+            cap, loop = values
+            if previous:
+                delta = 100 * max(abs(a / b - 1) for a, b in zip(previous, values))
+                if delta < 1:
+                    break
+            previous = values
+        _check(delta < 1, f"Palace refinement shift {delta:.4g}% in {root}")
+        notes.append(f"Maximum capacitance/inductance shift {delta:.6g}% across final refinements.")
+    dim = 50.0 if crop is None else 5.0
+    num = delta if crop else 5.0
+    return PdnExtraction(
+        port_id=port.port_id,
+        observable_key=f"pdn:{port.port_id}",
+        supply_net_id=nets[0],
+        return_net_id=nets[1],
+        verdict=Verdict.VERIFIED if crop else Verdict.INCONCLUSIVE,
+        fidelity_mode=mode,
+        solver_backend=backend,
+        l_loop_h=loop,
+        c_diff_f=cap,
+        r_dc_ohm=resistance,
+        ports_clipped_div_js_zero=bool(crop),
+        mpi_threads_per_rank=1,
+        convergence_delta_pct=delta,
+        crop_box=crop,
+        notes=notes,
+        impedance_error_bounds=ErrorDecomposition(
+            e_numerical=num,
+            e_model=10.0,
+            e_dimensional=dim,
+            e_input=5.0,
+            e_total=math.hypot(num, 10, dim, 5),
+            unit="%",
+        ),
+    )
+
+
+def extract_pdn_ports(
+    board, canonical, *, fidelity_mode=FidelityMode.TWO_D_PLUS_3D_ROI
+) -> list[PdnExtraction]:
+    return [_extract(board, canonical, p, fidelity_mode) for p in board.contract.pdn_ports]
