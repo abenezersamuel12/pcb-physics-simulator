@@ -1,12 +1,12 @@
-"""KiCad S-expressions, Gerber/Excellon artwork and padne Kelvin contracts."""
+"""KiCad S-expressions and Gerber/Excellon artwork."""
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import warnings
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from itertools import groupby
 from math import dist, isclose
 from pathlib import Path
@@ -22,9 +22,7 @@ from schemas.tokens import PreFlightBoardToken
 from .preflight_audit import (
     MM,
     Assembly,
-    Terminals,
     audit,
-    certify,
     circular,
     complete_layers,
     fail,
@@ -377,6 +375,7 @@ def import_kicad_pcb_to_board_ir(
     path: str | Path,
     *,
     voltage_domains: VoltageDomainMap | None = None,
+    explicit_voltage_mv: Mapping[str, int] | None = None,
     contract: SchematicAndTerminalContract | None = None,
     board_id: str | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
@@ -466,140 +465,14 @@ def import_kicad_pcb_to_board_ir(
                     continue
                 _polygon_metal(a, "pour", layers[target], net(n), sid, Polygon(list(map(xy, _points(fill)))))
     _infer_nets(a, infer)
-    return a.finish(board_id or path.stem, "kicad", outline(paths, log, arcs), voltage_domains, contract)
-
-
-# Positive probe designators per selector. Calibration and comparison mappings
-# follow the pilot protocol. Via rows follow the layout and chains the J4 nets.
-_PORTS = {
-    2: [61],
-    3: [63],
-    4: [65],
-    5: [67],
-    6: [34, 36],
-    7: [30, 32],
-    8: [26, 28],
-    9: [22, 24],
-    10: [18, 20],
-    11: [14, 16],
-    12: [10, 12],
-    13: [4, 3, 8, 6],
-    14: [38, 41, 40, 42],
-    16: [44, 45],
-    17: [47, 59],
-    18: [48, 58],
-    19: [51],
-    20: [50, 57],
-    21: [54, 56],
-}
-
-
-def parse_padne_readings(readings_path: str | Path) -> dict[str, list[dict[str, object]]]:
-    """Read only literal Measurement arguments. Never execute the replay file."""
-    tree = ast.parse(Path(readings_path).read_text(encoding="utf8"))
-    sets = next(
-        n.value
-        for n in tree.body
-        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == "TEST_SETS"
+    return a.finish(
+        board_id or path.stem,
+        "kicad",
+        outline(paths, log, arcs),
+        voltage_domains=voltage_domains,
+        explicit_voltage_mv=explicit_voltage_mv,
+        contract=contract,
     )
-    ports = {f"TP{tp}": port for port, probes in _PORTS.items() for tp in probes}
-    result = {}
-    for key, ts in zip(sets.keys, sets.values):
-        fab = ast.literal_eval(key).removeprefix("test_set_1_")
-        rows = []
-        for field in ts.keywords:
-            if field.arg not in ("cal_traces", "measurements"):
-                continue
-            for row in field.value.elts:
-                call = row.args[0] if field.arg == "cal_traces" else row
-                if not isinstance(call, ast.Call) or getattr(call.func, "id", None) != "M":
-                    fail("Malformed measurement")
-                pos, neg = map(ast.literal_eval, call.args[:2])
-                kw = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
-                rows.append(
-                    dict(
-                        port=ports[pos],
-                        tp_pos=pos,
-                        tp_neg=neg,
-                        measured_v=kw["measured_v"],
-                        via_cal=kw.get("via_cal", False),
-                        is_resistor_chain=ports[pos] >= 17,
-                    )
-                )
-        if Counter(r["tp_pos"] for r in rows) != Counter(ports.keys()):
-            fail(f"Incomplete or duplicate readings for {fab}")
-        result[fab] = rows
-    if set(result) != {"aisler", "eurocircuits"}:
-        fail("Missing or unexpected fabricator")
-    return result
-
-
-def build_atx_padne_board_ir(
-    padne_dir: str | Path,
-    *,
-    fabricator: str = "aisler",
-    port: int | None = None,
-    include_all_ports: bool = False,
-    include_resistor_chains: bool = False,
-) -> tuple[BoardIR, PreFlightBoardToken]:
-    base = Path(padne_dir)
-    if (base / "pilot").is_dir():
-        base = base / "pilot"
-    protocol = json.loads((base / "protocol/padne-v1.json").read_text())
-    data = parse_padne_readings(base / "replay/readings.txt")
-    if fabricator not in data:
-        raise ValueError(f"Unknown fabricator {fabricator}")
-    if port is not None and include_all_ports:
-        raise ValueError("Choose one port or all ports")
-    available = [p for p in _PORTS if include_resistor_chains or p < 17]
-    selected = available if include_all_ports else [protocol["native_port"] if port is None else port]
-    if port in _PORTS and port not in available:
-        raise ValueError("Resistor ports require include_resistor_chains=True")
-    if any(p not in _PORTS for p in selected):
-        raise ValueError(f"Unmeasured port {port}")
-    board, _ = import_kicad_pcb_to_board_ir(
-        base / "design/test_set_1/test_set_1.kicad_pcb", board_id=f"atx_padne_{fabricator}"
-    )
-    ports = Terminals(board)
-    for p in selected:
-        src = ports.bind(f"J4.{p}", "source")
-        # Current-driven two-terminal measurement: J1.2 is both sink and return.
-        sink = ports.bind("J1.2", "load")
-        ret = ports.bind("J1.2", "return")
-        if p < 17 and src.net_id != ret.net_id:
-            fail(f"J4.{p} and J1.2 must share the return net")
-        pairs = []
-        for row in data[fabricator]:
-            if row["port"] != p:
-                continue
-            pos, neg = row["tp_pos"], row["tp_neg"]
-            pairs.append(
-                ir.SensePairSpec(
-                    label=f"{pos}-{neg}",
-                    pos_terminal_group_id=ports.bind(f"{pos}.1", "sense_pos").terminal_group_id,
-                    neg_terminal_group_id=ports.bind(f"{neg}.1", "sense_neg").terminal_group_id,
-                )
-            )
-        ports.contract.dc_rails.append(
-            ir.DcRailContract(
-                rail_id=f"J4.{p}",
-                supply_net_id=src.net_id,
-                return_net_id=ret.net_id,
-                source_terminals=[src.terminal_group_id],
-                load_terminals=[sink.terminal_group_id],
-                return_terminals=[ret.terminal_group_id],
-                sense_pairs=pairs,
-                load_current_ua=round(protocol["current_A"] * 1e6),
-                source_voltage_mv=0,
-            )
-        )
-    if any(p >= 17 for p in selected):
-        audit(
-            board.preflight_audit,
-            "RESISTOR_CHAINS",
-            "J4.17 through J4.21 require external resistor models for physical interpretation",
-        )
-    return certify(board.model_copy(update={"contract": ports.contract}))
 
 
 def _artwork(path):
@@ -744,7 +617,12 @@ def _alignment(centers, flashes, edge, log, *, require_flash=True):
 
 
 def import_gerber_dir_to_board_ir(
-    gerber_dir: str | Path, *, stackup: StackupSpec | None = None, board_id: str | None = None
+    gerber_dir: str | Path,
+    *,
+    stackup: StackupSpec | None = None,
+    voltage_domains: VoltageDomainMap | None = None,
+    explicit_voltage_mv: Mapping[str, int] | None = None,
+    board_id: str | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
     from gerbonara import graphic_primitives as gp
     from gerbonara.graphic_objects import Flash
@@ -891,4 +769,10 @@ def import_gerber_dir_to_board_ir(
                 )
         a.drill(kind, center, d, diameter, 0, sid, slot_outline=ring)
     audit(log, "ARTWORK_ONLY", "No authoritative netlist in Gerber. Objects retain net_id 0")
-    return a.finish(board_id or path.stem, "gerber", edge)
+    return a.finish(
+        board_id or path.stem,
+        "gerber",
+        edge,
+        voltage_domains=voltage_domains,
+        explicit_voltage_mv=explicit_voltage_mv,
+    )

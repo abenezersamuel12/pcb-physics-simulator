@@ -1,5 +1,6 @@
 """Offline regression checks on the original CAD, fab artwork and bench data."""
 
+import ast
 import csv
 import json
 import subprocess
@@ -19,7 +20,6 @@ from shapely import LineString, Point, Polygon, box
 import schemas.board_ir as ir
 from preflight_library.easyeda_importer import (
     _layers,
-    build_l2_50_contract,
     export_board_ir_to_easyeda,
     import_easyeda_to_board_ir,
 )
@@ -28,13 +28,12 @@ from preflight_library.kicad_gerber_importer import (
     _compose,
     _role,
     _shape,
-    build_atx_padne_board_ir,
     import_gerber_dir_to_board_ir,
     import_kicad_pcb_to_board_ir,
-    parse_padne_readings,
 )
-from preflight_library.preflight_audit import MM, outline, point, stack, xy
+from preflight_library.preflight_audit import MM, Terminals, audit, certify, fail, outline, point, stack, xy
 from schemas.errors import AssumptionViolation
+from schemas.tokens import PreFlightBoardToken
 
 DATA = (
     Path(
@@ -53,6 +52,168 @@ RING = RF / "hwu-ring/Resonator_Design/Ring_Resonator_with_solder_mask.kicad_pcb
 IFA = RF / "kicad2ant/examples/ti_ifa/ifa.kicad_pcb"
 PROJECTS = DATA / "boards/corpus_152_en/Projects"
 CASES = {"L1-20": 4, "L3-52": 6, "L3-56": 4, "L3-66": 6, "L3-94": 2}
+
+
+def build_l2_50_contract(board: ir.BoardIR) -> ir.BoardIR:
+    ports = Terminals(board)
+    nets = {n.name: n.net_id for n in board.nets}
+    for rail, mv, pins in [
+        ("VCC5V", 5000, ("H3.7", "U1.1", "H3.8", "U1.3")),
+        ("VCC_12_4", 12000, ("H1.1", "U29.7", "H1.2", "U29.6")),
+    ]:
+        source, load, r1, r2 = [
+            ports.bind(n, r) for n, r in zip(pins, ("source", "load", "return", "return"))
+        ]
+        if not (source.net_id == load.net_id == nets[rail] and r1.net_id == r2.net_id != source.net_id):
+            fail(f"Incorrect terminal net for {rail}")
+        ports.contract.dc_rails.append(
+            ir.DcRailContract(
+                rail_id=rail,
+                supply_net_id=source.net_id,
+                return_net_id=r1.net_id,
+                source_terminals=[source.terminal_group_id],
+                load_terminals=[load.terminal_group_id],
+                return_terminals=[r1.terminal_group_id, r2.terminal_group_id],
+                load_current_ua=1000000,
+                source_voltage_mv=mv,
+            )
+        )
+    return board.model_copy(update={"contract": ports.contract})
+
+
+# Positive probe designators per selector. Calibration and comparison mappings
+# follow the pilot protocol. Via rows follow the layout and chains the J4 nets.
+_PORTS = {
+    2: [61],
+    3: [63],
+    4: [65],
+    5: [67],
+    6: [34, 36],
+    7: [30, 32],
+    8: [26, 28],
+    9: [22, 24],
+    10: [18, 20],
+    11: [14, 16],
+    12: [10, 12],
+    13: [4, 3, 8, 6],
+    14: [38, 41, 40, 42],
+    16: [44, 45],
+    17: [47, 59],
+    18: [48, 58],
+    19: [51],
+    20: [50, 57],
+    21: [54, 56],
+}
+
+
+def parse_padne_readings(readings_path: str | Path) -> dict[str, list[dict[str, object]]]:
+    """Read only literal Measurement arguments. Never execute the replay file."""
+    tree = ast.parse(Path(readings_path).read_text(encoding="utf8"))
+    sets = next(
+        n.value
+        for n in tree.body
+        if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", None) == "TEST_SETS"
+    )
+    ports = {f"TP{tp}": port for port, probes in _PORTS.items() for tp in probes}
+    result = {}
+    for key, ts in zip(sets.keys, sets.values):
+        fab = ast.literal_eval(key).removeprefix("test_set_1_")
+        rows = []
+        for field in ts.keywords:
+            if field.arg not in ("cal_traces", "measurements"):
+                continue
+            for row in field.value.elts:
+                call = row.args[0] if field.arg == "cal_traces" else row
+                if not isinstance(call, ast.Call) or getattr(call.func, "id", None) != "M":
+                    fail("Malformed measurement")
+                pos, neg = map(ast.literal_eval, call.args[:2])
+                kw = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+                rows.append(
+                    dict(
+                        port=ports[pos],
+                        tp_pos=pos,
+                        tp_neg=neg,
+                        measured_v=kw["measured_v"],
+                        via_cal=kw.get("via_cal", False),
+                        is_resistor_chain=ports[pos] >= 17,
+                    )
+                )
+        if Counter(r["tp_pos"] for r in rows) != Counter(ports.keys()):
+            fail(f"Incomplete or duplicate readings for {fab}")
+        result[fab] = rows
+    if set(result) != {"aisler", "eurocircuits"}:
+        fail("Missing or unexpected fabricator")
+    return result
+
+
+def build_atx_padne_board_ir(
+    padne_dir: str | Path,
+    *,
+    fabricator: str = "aisler",
+    port: int | None = None,
+    include_all_ports: bool = False,
+    include_resistor_chains: bool = False,
+) -> tuple[ir.BoardIR, PreFlightBoardToken]:
+    base = Path(padne_dir)
+    if (base / "pilot").is_dir():
+        base = base / "pilot"
+    protocol = json.loads((base / "protocol/padne-v1.json").read_text())
+    data = parse_padne_readings(base / "replay/readings.txt")
+    if fabricator not in data:
+        raise ValueError(f"Unknown fabricator {fabricator}")
+    if port is not None and include_all_ports:
+        raise ValueError("Choose one port or all ports")
+    available = [p for p in _PORTS if include_resistor_chains or p < 17]
+    selected = available if include_all_ports else [protocol["native_port"] if port is None else port]
+    if port in _PORTS and port not in available:
+        raise ValueError("Resistor ports require include_resistor_chains=True")
+    if any(p not in _PORTS for p in selected):
+        raise ValueError(f"Unmeasured port {port}")
+    board, _ = import_kicad_pcb_to_board_ir(
+        base / "design/test_set_1/test_set_1.kicad_pcb",
+        board_id=f"atx_padne_{fabricator}",
+        explicit_voltage_mv={"GND": 0},
+    )
+    ports = Terminals(board)
+    for p in selected:
+        src = ports.bind(f"J4.{p}", "source")
+        # Current-driven two-terminal measurement: J1.2 is both sink and return.
+        sink = ports.bind("J1.2", "load")
+        ret = ports.bind("J1.2", "return")
+        if p < 17 and src.net_id != ret.net_id:
+            fail(f"J4.{p} and J1.2 must share the return net")
+        pairs = []
+        for row in data[fabricator]:
+            if row["port"] != p:
+                continue
+            pos, neg = row["tp_pos"], row["tp_neg"]
+            pairs.append(
+                ir.SensePairSpec(
+                    label=f"{pos}-{neg}",
+                    pos_terminal_group_id=ports.bind(f"{pos}.1", "sense_pos").terminal_group_id,
+                    neg_terminal_group_id=ports.bind(f"{neg}.1", "sense_neg").terminal_group_id,
+                )
+            )
+        ports.contract.dc_rails.append(
+            ir.DcRailContract(
+                rail_id=f"J4.{p}",
+                supply_net_id=src.net_id,
+                return_net_id=ret.net_id,
+                source_terminals=[src.terminal_group_id],
+                load_terminals=[sink.terminal_group_id],
+                return_terminals=[ret.terminal_group_id],
+                sense_pairs=pairs,
+                load_current_ua=round(protocol["current_A"] * 1e6),
+                source_voltage_mv=0,
+            )
+        )
+    if any(p >= 17 for p in selected):
+        audit(
+            board.preflight_audit,
+            "RESISTOR_CHAINS",
+            "J4.17 through J4.21 require external resistor models for physical interpretation",
+        )
+    return certify(board.model_copy(update={"contract": ports.contract}))
 
 
 def project(name):
@@ -92,6 +253,155 @@ def l2():
     board, token = import_easyeda_to_board_ir(BOARDS / "l2_50.epro2")
     check(board, token)
     return board
+
+
+def test_no_benchmark_dependencies_in_production():
+    root = Path(__file__).resolve().parents[2] / "src/preflight_library"
+    forbidden = (
+        "+12V",
+        "+5V",
+        "+3V3",
+        "GND",
+        "VCC5V",
+        "VCC_12_4",
+        "Main_Board_4",
+        "orig_faithful",
+        "build_l2_50",
+        "atx_padne",
+        "parse_padne",
+        "_PORTS",
+    )
+    for source in root.rglob("*.py"):
+        text = source.read_text()
+        assert not [name for name in forbidden if name in text], source
+
+
+def test_l2_unrated_by_default(l2):
+    assert {"VCC5V", "VCC_12_4", "GND"} <= {net.name for net in l2.nets}
+    (domain,) = l2.voltage_domains.domains
+    assert domain.name == "UNRATED"
+    assert domain.min_voltage_mv == domain.max_voltage_mv == domain.nominal_voltage_mv == 0
+    assert domain.net_ids == [net.net_id for net in l2.nets]
+    assert all(not net.is_ground and not net.is_power for net in l2.nets)
+    (entry,) = [e for e in l2.preflight_audit if e.code == "UNRATED"]
+    assert entry.affected_ids == domain.net_ids
+    assert "explicit voltage declarations" in entry.detail.lower() and "safety/HV" in entry.detail
+
+
+def test_l2_explicit_ratings(l2):
+    ratings = {"GND": 0, "VCC5V": 5000, "VCC_12_4": 12000}
+    board, token = import_easyeda_to_board_ir(BOARDS / "l2_50.epro2", explicit_voltage_mv=ratings)
+    check(board, token)
+    assert board.copper == l2.copper and board.drills == l2.drills
+    assert len(board.voltage_domains.domains) == 4
+    unrated = [n.net_id for n in board.nets if n.name not in ratings]
+    assert [e.affected_ids for e in board.preflight_audit if e.code == "UNRATED"] == [unrated]
+    for domain in board.voltage_domains.domains:
+        for nid in domain.net_ids:
+            net = board.nets[nid - 1]
+            mv = ratings.get(net.name)
+            assert (domain.name == "UNRATED") == (mv is None)
+            assert domain.nominal_voltage_mv == domain.min_voltage_mv == domain.max_voltage_mv == (mv or 0)
+            assert net.is_ground == (mv == 0)
+            assert net.is_power == bool(mv)
+    assert build_l2_50_contract(board).voltage_domains == board.voltage_domains
+
+
+def test_kicad_ratings_group_by_value_and_preserve_explicit_zero(tmp_path):
+    path = tmp_path / "ratings.kicad_pcb"
+    names = ["GND", "VCC5V", "VCC_12_4", "+12V", "+5V", "+3V3", "ref", "signal"]
+    declarations = "".join(f'(net {i} "{name}")' for i, name in enumerate(names, 1))
+    path.write_text(f'(kicad_pcb {declarations}(gr_rect(start 0 0)(end 10 10)(layer "Edge.Cuts")))')
+    unknown, _ = import_kicad_pcb_to_board_ir(path)
+    assert [d.name for d in unknown.voltage_domains.domains] == ["UNRATED"]
+    ratings = {"GND": -500, "VCC5V": -500, "ref": 0, "signal": 50}
+    board, _ = import_kicad_pcb_to_board_ir(path, explicit_voltage_mv=ratings)
+    assert {d.name: d.net_ids for d in board.voltage_domains.domains} == {
+        "-500 mV": [1, 2],
+        "UNRATED": [3, 4, 5, 6],
+        "0 mV": [7],
+        "50 mV": [8],
+    }
+    assert [net.name for net in board.nets if net.is_ground] == ["ref"]
+    assert [net.name for net in board.nets if net.is_power] == ["GND", "VCC5V", "signal"]
+    assert [e.affected_ids for e in board.preflight_audit if e.code == "UNRATED"] == [[3, 4, 5, 6]]
+    rated, _ = import_kicad_pcb_to_board_ir(path, explicit_voltage_mv=dict.fromkeys(names, 0))
+    assert not any(e.code == "UNRATED" for e in rated.preflight_audit)
+    override, _ = import_kicad_pcb_to_board_ir(path, voltage_domains=rated.voltage_domains)
+    assert override == rated
+    with pytest.raises(ValueError, match="integer millivolts"):
+        import_kicad_pcb_to_board_ir(path, explicit_voltage_mv={"GND": False})
+    with pytest.raises(ValueError, match="only one"):
+        import_kicad_pcb_to_board_ir(path, voltage_domains=rated.voltage_domains, explicit_voltage_mv={})
+
+
+@pytest.mark.parametrize(
+    "ratings, message",
+    [
+        ([("GND", 0)], "mapping"),
+        ({"": 0}, "non-empty net name"),
+        ({1: 0}, "non-empty net name"),
+        ({"unknown": 1.5}, "integer millivolts"),
+        ({"GND": 0, "VCC_5V": 5000}, "VCC_5V"),
+    ],
+)
+def test_invalid_voltage_declarations(tmp_path, ratings, message):
+    path = tmp_path / "nets.kicad_pcb"
+    path.write_text('(kicad_pcb(net 1 "GND")(net 2 "VCC5V")(gr_rect(start 0 0)(end 1 1)(layer "Edge.Cuts")))')
+    with pytest.raises(ValueError, match=message):
+        import_kicad_pcb_to_board_ir(path, explicit_voltage_mv=ratings)
+
+
+def test_gerber_voltage_options_do_not_create_nets(tmp_path):
+    header = "%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,0.6*%\nD10*\n"
+    (tmp_path / "board.gtl").write_text(header + "X100000Y100000D03*\nM02*\n")
+    (tmp_path / "board.gko").write_text(
+        header + "X0Y0D02*\nX200000Y0D01*\nX200000Y200000D01*\nX0Y200000D01*\nX0Y0D01*\nM02*\n"
+    )
+    empty = ir.VoltageDomainMap()
+    with pytest.raises(ValueError, match="Unknown net names.*GND"):
+        import_gerber_dir_to_board_ir(tmp_path, explicit_voltage_mv={"GND": 0})
+    default, _ = import_gerber_dir_to_board_ir(tmp_path, explicit_voltage_mv=None)
+    by_name, _ = import_gerber_dir_to_board_ir(tmp_path, explicit_voltage_mv={})
+    by_id, _ = import_gerber_dir_to_board_ir(tmp_path, voltage_domains=empty)
+    assert default == by_name == by_id and by_id.voltage_domains == empty
+    assert not by_id.nets and all(c.net_id == 0 for c in by_id.copper)
+    with pytest.raises(ValueError, match="only one"):
+        import_gerber_dir_to_board_ir(tmp_path, voltage_domains=empty, explicit_voltage_mv={})
+
+
+def test_invalid_library_path_on_complete_board(tmp_path):
+    for path in ("", tmp_path, tmp_path / "absent.zip"):
+        with pytest.raises(AssumptionViolation, match="Missing footprint library archive:"):
+            import_easyeda_to_board_ir(BOARDS / "l2_50.epro2", library_zip=path)
+
+
+@pytest.mark.parametrize("payload", [b"not a zip", b"\xff", b"[invalid json"])
+def test_corrupt_footprint_library(tmp_path, payload):
+    library = tmp_path / "bad.zip"
+    if payload == b"not a zip":
+        library.write_bytes(payload)
+    else:
+        with ZipFile(library, "w") as archive:
+            archive.writestr("data.epru", payload)
+    with pytest.raises(AssumptionViolation, match="Invalid footprint library archive:.*bad.zip"):
+        import_easyeda_to_board_ir(BOARDS / "mainboard4/Main_Board_4.epcb", library_zip=library)
+
+
+def test_missing_footprints_require_explicit_library(tmp_path):
+    source = BOARDS / "mainboard4/Main_Board_4.epcb"
+    # The real companion file exists alongside the source. It must not be auto-discovered.
+    with pytest.raises(AssumptionViolation, match="Missing footprint"):
+        import_easyeda_to_board_ir(source)
+    renamed = tmp_path / "layout.epcb"
+    renamed.write_bytes(source.read_bytes())
+    library = tmp_path / "library.zip"
+    library.write_bytes((source.parent / "orig_faithful.zip").read_bytes())
+    board, token = import_easyeda_to_board_ir(renamed, library_zip=str(library))
+    check(board, token)
+    assert sum(e.code == "LIBRARY_FOOTPRINT" for e in board.preflight_audit) == 114
+    (entry,) = [e for e in board.preflight_audit if e.code == "EXTERNAL_FOOTPRINTS"]
+    assert library.name in entry.detail and sha256(library.read_bytes()).hexdigest() in entry.detail
 
 
 def test_l2_contract_and_source_ids(l2):
@@ -173,7 +483,8 @@ def test_l2_geometry_against_fab(l2):
     ],
 )
 def test_corpus(file, vias, pads):
-    b, t = import_easyeda_to_board_ir(BOARDS / file)
+    library = BOARDS / "mainboard4/orig_faithful.zip" if file == "mainboard4/Main_Board_4.epcb" else None
+    b, t = import_easyeda_to_board_ir(BOARDS / file, library_zip=library)
     check(b, t)
     assert sum(d.kind == "via" for d in b.drills) == vias
     assert sum(len(c.pads) for c in b.components) == pads

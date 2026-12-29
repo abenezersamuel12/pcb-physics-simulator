@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from io import BytesIO
 from math import atan2, degrees, dist, radians, tan
 from pathlib import Path
@@ -19,7 +20,6 @@ from schemas.tokens import PreFlightBoardToken
 
 from .preflight_audit import (
     Assembly,
-    Terminals,
     audit,
     circular,
     complete_layers,
@@ -499,7 +499,11 @@ def _library(path, log):
         "EXTERNAL_FOOTPRINTS",
         f"Missing legacy footprint definitions only from {path.name} sha256={hashlib.sha256(raw).hexdigest()}. Original placements and nets retained",
     )
-    return {v["Designator"]: (fps[v["Footprint"]], nets[k]) for k, v in attrs.items() if "Designator" in v}
+    return {
+        v["Designator"]: (fps[v["Footprint"]], nets[k])
+        for k, v in attrs.items()
+        if "Designator" in v and v.get("Footprint") in fps
+    }
 
 
 def _profile(edges, rows, log):
@@ -585,16 +589,21 @@ def import_easyeda_to_board_ir(
     path: str | Path,
     *,
     voltage_domains: VoltageDomainMap | None = None,
+    explicit_voltage_mv: Mapping[str, int] | None = None,
     contract: SchematicAndTerminalContract | None = None,
     board_id: str | None = None,
+    library_zip: str | Path | None = None,
 ) -> tuple[BoardIR, PreFlightBoardToken]:
+    lib_path = Path(library_zip) if library_zip is not None else None
+    if lib_path is not None and not lib_path.is_file():
+        fail(f"Missing footprint library archive: {lib_path}")
     path = Path(path)
     rows, fps, devices = _documents(_unpack(path.read_bytes()))
     log = []
     physical, ids = _layers(rows, log)
     a = Assembly(physical, log)
     layers = dict(zip(ids, a.layers, strict=True))
-    library = {}
+    library = None
     attrs = defaultdict(dict)
     pins = {}
     pin_keys = defaultdict(list)
@@ -656,11 +665,17 @@ def import_easyeda_to_board_ir(
             body = []
             parts = [(t, s, b, 0)] if loose else fps.get(fp)
             if parts is None:
-                companion = path.with_name("orig_faithful.zip")
-                if path.name != "Main_Board_4.epcb" or not companion.is_file():
+                if library is None:
+                    if lib_path is None:
+                        fail(f"Missing footprint {fp} for {ref}")
+                    try:
+                        library = _library(lib_path, log)
+                    except AssumptionViolation:
+                        raise
+                    except Exception as exc:
+                        fail(f"Invalid footprint library archive: {lib_path}: {exc}")
+                if ref not in library:
                     fail(f"Missing footprint {fp} for {ref}")
-                if not library:
-                    library = _library(companion, log)
                 parts, other = library[ref]
                 own = defaultdict(list)
                 for (parent, num, pid), net in pins.items():
@@ -669,6 +684,8 @@ def import_easyeda_to_board_ir(
                 remapped = []
                 for kind, pid, obj, ver in parts:
                     if kind == "PAD":
+                        if pid not in other:
+                            fail(f"Missing footprint pin binding for {ref}.{obj['num']}")
                         matches = own[str(obj["num"]), other[pid]]
                         if not matches:
                             fail(f"Footprint pin mismatch for {ref}.{obj['num']}")
@@ -717,34 +734,14 @@ def import_easyeda_to_board_ir(
             fail(f"Unresolved PAD_NET {key} with unbound physical pad")
         audit(log, "STALE_PAD_NET", f"Quarantined orphan PAD_NET {key} net={pins[key]!r}")
     _pours(a, rows, layers, edge)
-    return a.finish(board_id or path.stem, "easyeda", edge, voltage_domains, contract)
-
-
-def build_l2_50_contract(board: BoardIR) -> BoardIR:
-    ports = Terminals(board)
-    nets = {n.name: n.net_id for n in board.nets}
-    for rail, mv, pins in [
-        ("VCC5V", 5000, ("H3.7", "U1.1", "H3.8", "U1.3")),
-        ("VCC_12_4", 12000, ("H1.1", "U29.7", "H1.2", "U29.6")),
-    ]:
-        source, load, r1, r2 = [
-            ports.bind(n, r) for n, r in zip(pins, ("source", "load", "return", "return"))
-        ]
-        if not (source.net_id == load.net_id == nets[rail] and r1.net_id == r2.net_id != source.net_id):
-            fail(f"Incorrect terminal net for {rail}")
-        ports.contract.dc_rails.append(
-            ir.DcRailContract(
-                rail_id=rail,
-                supply_net_id=source.net_id,
-                return_net_id=r1.net_id,
-                source_terminals=[source.terminal_group_id],
-                load_terminals=[load.terminal_group_id],
-                return_terminals=[r1.terminal_group_id, r2.terminal_group_id],
-                load_current_ua=1000000,
-                source_voltage_mv=mv,
-            )
-        )
-    return board.model_copy(update={"contract": ports.contract})
+    return a.finish(
+        board_id or path.stem,
+        "easyeda",
+        edge,
+        voltage_domains=voltage_domains,
+        explicit_voltage_mv=explicit_voltage_mv,
+        contract=contract,
+    )
 
 
 def export_board_ir_to_easyeda(board: BoardIR) -> str:

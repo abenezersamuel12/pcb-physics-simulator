@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from math import atan2, ceil, cos, dist, radians, sin, tau
 
 from shapely import LineString, Polygon, get_parts, polygonize_full, unary_union
@@ -169,31 +170,44 @@ def stack(log, layers=None):
     return ir.StackupSpec(layers=specs, provenance=ProvenanceTier.BOUNDED_FAMILY_PRIOR)
 
 
-# Explicit project declarations only. Unknowns must not be treated as safety evidence.
-MV = {"GND": 0, "VCC5V": 5000, "VCC_12_4": 12000, "+12V": 12000, "+5V": 5000, "+3V3": 3300}
-
-
-def domains(nets, log):
-    groups = defaultdict(list)
-    for n in nets:
-        groups[MV.get(n.name)].append(n.net_id)
+def domains(
+    nets: list[ir.NetSpec],
+    log: list[ir.PreFlightAuditEntry],
+    explicit_voltage_mv: Mapping[str, int] | None = None,
+) -> ir.VoltageDomainMap:
+    """Group exact caller declarations. A declared zero is distinct from an unknown rating."""
+    if explicit_voltage_mv is not None and not isinstance(explicit_voltage_mv, Mapping):
+        raise ValueError("explicit_voltage_mv must be a mapping of net names to integer millivolts")
+    ratings = dict(explicit_voltage_mv) if explicit_voltage_mv is not None else {}
+    for name, mv in ratings.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"Expected a non-empty net name, got {name!r}")
+        if type(mv) is not int:
+            raise ValueError(f"Expected integer millivolts for {name!r}")
+    unknown = set(ratings) - {net.name for net in nets}
+    if unknown:
+        raise ValueError(f"Unknown net names in explicit_voltage_mv: {sorted(unknown)}")
+    groups: dict[int | None, list[int]] = defaultdict(list)
+    for net in nets:
+        groups[ratings.get(net.name)].append(net.net_id)
     result = []
-    for i, (v, ids) in enumerate(groups.items(), 1):
-        if v is None:
+    for i, (rating, ids) in enumerate(groups.items(), 1):
+        if rating is None:
             audit(
                 log,
                 "UNRATED",
-                "Unknown voltage. Placeholder 0 mV, explicit override needed for safety evaluation",
+                "0 mV is a placeholder. Explicit voltage declarations are required before safety/HV evaluation.",
                 *ids,
             )
+        mv = 0 if rating is None else rating
         result.append(
             ir.VoltageDomainSpec(
                 domain_id=i,
-                name="UNRATED" if v is None else f"{v} mV",
+                name="UNRATED" if rating is None else f"{mv} mV",
                 net_ids=ids,
-                min_voltage_mv=v or 0,
-                max_voltage_mv=v or 0,
-                nominal_voltage_mv=v or 0,
+                min_voltage_mv=mv,
+                max_voltage_mv=mv,
+                nominal_voltage_mv=mv,
             )
         )
     return ir.VoltageDomainMap(domains=result)
@@ -341,9 +355,22 @@ class Assembly:
             )
         )
 
-    def finish(self, bid, fmt, edge, override=None, contract=None):
+    def finish(
+        self,
+        bid,
+        fmt,
+        edge,
+        *,
+        voltage_domains: ir.VoltageDomainMap | None = None,
+        explicit_voltage_mv: Mapping[str, int] | None = None,
+        contract=None,
+    ):
+        if voltage_domains is not None and explicit_voltage_mv is not None:
+            raise ValueError("Specify only one of voltage_domains or explicit_voltage_mv")
         nets = [ir.NetSpec(net_id=i, name=n) for n, i in self.names.items()]
-        mapping = override if override is not None else domains(nets, self.log)
+        mapping = (
+            voltage_domains if voltage_domains is not None else domains(nets, self.log, explicit_voltage_mv)
+        )
         flags = {
             nid: dict(
                 is_ground=domain.name != "UNRATED"
