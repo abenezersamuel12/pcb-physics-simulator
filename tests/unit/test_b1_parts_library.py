@@ -26,6 +26,11 @@ from preflight_library.parts_query_cli import main
 
 DATA = Path(os.environ.get("PCB_DATA_DIR", Path(sys.prefix).parent / "pcb-data"))
 RAW = DATA / "raw_models"
+PINNED_SPICE = bool(
+    shutil.which("ngspice")
+    and re.search(rb"ngspice-44\.2\s", subprocess.check_output(["ngspice", "--version"]))
+)
+live_spice = pytest.mark.skipif(not PINNED_SPICE, reason="requires ngspice 44.2")
 
 
 @pytest.fixture(scope="module")
@@ -94,7 +99,7 @@ def test_unsupported_and_missing_tool_are_held(tmp_path, monkeypatch):
         extract_datasheet(p)
 
 
-@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
+@live_spice
 def test_transitive_closure_and_wrong_polarity(tmp_path):
     p = tmp_path / "root.cir"
     p.write_text(".include inner.lib\n.subckt dut a b\nX1 a b helper\n.ends\n")
@@ -110,7 +115,7 @@ def test_transitive_closure_and_wrong_polarity(tmp_path):
 def test_live_spice(bundles):
     specs = [s for b in bundles for s in b.spice_models]
     assert len(specs) == 74
-    if not shutil.which("ngspice"):
+    if not PINNED_SPICE:
         assert all(s.verdict == Verdict.INCONCLUSIVE for s in specs)
         return
     version = re.search(r"ngspice-[\w.+-]+", subprocess.check_output(["ngspice", "--version"], text=True))[0]
@@ -145,6 +150,7 @@ def test_live_spice(bundles):
             category=s.behavioral_fixture,
             entry_symbol=s.subckt_name,
             expected_voltage_v=target,
+            vin_v=9,
         )
         assert result.verdict == Verdict.VERIFIED
         assert result.behavioral_measurements["vout_v"] == pytest.approx(target, rel=0.02)
@@ -191,8 +197,11 @@ def test_live_ibis(bundles):
         assert len({e.model_name for e in groups[mpn] if e.direction == "io"}) >= 3
     leakage = [e for e in groups["SN74AXC1T45DCKR"] if e.model_name in {"io_0p7", "io_1p8"}]
     assert len(leakage) == 20
-    assert all(e.verdict == Verdict.INCONCLUSIVE for e in leakage)
+    assert all(e.power_clamp_vcc_minus_vpin_verified and e.load_line_r_on_ohm for e in leakage)
     if ibis.find_ibischk():
+        for name in ("FSUSB74UMX", "TS3USB221RSER", "SN74AXC1T45DCKR", "MAX232ESE+T"):
+            assert all(e.verdict == Verdict.VERIFIED for e in groups[name])
+        assert all(e.load_line_r_on_ohm for e in eps if e.direction == "series")
         assert all(
             e.ibischk_executed and e.ibischk_version.startswith("IBISCHK7 V") and e.ibischk_errors == 0
             for e in eps
@@ -528,27 +537,30 @@ def test_malformed_pdf_and_datasheet_filter(tmp_path, monkeypatch, capsys):
 )
 def test_regulator_requires_declared_target(suffix, volts):
     assert spice._fixture("LDO" + suffix, "X", 3, "ldo_reg", "") is None
-    _, _, accept = spice._fixture("LDO" + suffix, "X", 3, "ldo_reg", "", expected_voltage_v=volts)
+    _, _, accept = spice._fixture(
+        "LDO" + suffix, "X", 3, "ldo_reg", "", expected_voltage_v=volts, vin_v=volts + 3
+    )
     assert accept({"vout_v": volts, "vout_high_v": volts})
     assert not accept({"vout_v": volts, "vout_high_v": volts + 0.5})
     assert spice._fixture("ADJ", "X", 3, "ldo_reg", "") is None
 
 
-@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
+@live_spice
 def test_live_regulator_target_and_pmos(tmp_path):
     p = tmp_path / "fixture.lib"
     p.write_text(".subckt LDO3V3 in gnd out\nVout out gnd 3.3\n.ends\n")
     held = qualify_spice(p, category="ldo_reg", expected_voltage_v=None)
     assert held.qualification_status == "syntax_only_held" and held.verdict == Verdict.INCONCLUSIVE
-    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=3.3).verdict == Verdict.VERIFIED
-    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=5).verdict == Verdict.FAILED
+    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=3.3, vin_v=8).verdict == Verdict.VERIFIED
+    assert qualify_spice(p, category="ldo_reg", expected_voltage_v=5, vin_v=8).verdict == Verdict.FAILED
     p.write_text(".subckt dut d g s\nM1 d g s s p W=1m L=1u\n.model p PMOS(VTO=-1 KP=1m)\n.ends\n")
     result = qualify_spice(p)
     assert result.verdict == Verdict.VERIFIED
     assert result.behavioral_measurements["on_v"] < 0
     mixed = p.read_text() + ".model n NMOS\n"
     deck, _, _ = spice._fixture("dut", "X", 3, "mosfet", mixed)
-    assert "Vg g 0 10" in deck
+    # An unused global model cannot override the selected wrapper.
+    assert "Vg g 0 -10" in deck
 
 
 @pytest.mark.parametrize("text,value", [("50OHM", 50), ("50ohms", 50), ("3.3volts", 3.3), ("1.1pF", 1.1e-12)])
@@ -777,7 +789,7 @@ def test_thermal_data_is_not_a_header(symbol):
 )
 def test_ldo_ignores_lookalike_voltage_codes(name, volts):
     assert spice._fixture(name, "X", 3, "ldo_reg", "") is None
-    _, _, accept = spice._fixture(name, "X", 3, "ldo_reg", "", expected_voltage_v=volts)
+    _, _, accept = spice._fixture(name, "X", 3, "ldo_reg", "", expected_voltage_v=volts, vin_v=volts + 3)
     assert accept({"vout_v": volts, "vout_high_v": volts})
     assert not accept({"vout_v": volts / 10, "vout_high_v": volts / 10})
 
@@ -824,8 +836,10 @@ def test_subcircuit_names_cannot_select_a_fixture(tmp_path, name, pins):
 _BUFFER = ".subckt TL072 plus minus p n out\nEamp out 0 plus minus 1e5\n.ends\n"
 
 
-@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
-@pytest.mark.parametrize("kwargs,vpos,vneg", [({}, 5, 0), ({"supply_rails_v": (15.0, -15.0)}, 15, -15)])
+@live_spice
+@pytest.mark.parametrize(
+    "kwargs,vpos,vneg", [({"supply_rails_v": (5, 0)}, 5, 0), ({"supply_rails_v": (15.0, -15.0)}, 15, -15)]
+)
 def test_buffer_rails_in_executed_deck(tmp_path, monkeypatch, kwargs, vpos, vneg):
     monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path))
     p = tmp_path / "buffer.lib"
@@ -836,7 +850,7 @@ def test_buffer_rails_in_executed_deck(tmp_path, monkeypatch, kwargs, vpos, vneg
     assert result.verdict == Verdict.VERIFIED
 
 
-@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice unavailable")
+@live_spice
 def test_index_requires_and_forwards_fixture_metadata(tmp_path, monkeypatch):
     root = tmp_path / "raw_models" / "new" / "arbitrary"
     root.mkdir(parents=True)
@@ -858,6 +872,7 @@ def test_index_requires_and_forwards_fixture_metadata(tmp_path, monkeypatch):
     assert not list((tmp_path / "audit").rglob("bench.cir"))
     rows[0]["supply_rails_v"] = [12.0, -9.0]
     rows[1]["expected_voltage_v"] = 3.3
+    rows[1]["vin_v"] = 8
     index.write_text(json.dumps(rows))
     second = build_verified_parts_library(tmp_path, out_dir=out)
     assert second.verified_parts == 2 and second.inconclusive_parts == 1
@@ -1036,3 +1051,224 @@ def test_invalid_datasheet_index_metadata_fails_loud(tmp_path, row):
     with pytest.raises(ValueError, match="package_name|pin_count"):
         build_verified_parts_library(tmp_path)
 
+
+@live_spice
+def test_metadata_drives_behavioral_checks_and_bad_controls(tmp_path, monkeypatch):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path / "receipts"))
+    (raw / "gain.lib").write_text(_BUFFER)
+    (raw / "reg.lib").write_text(".subckt reg in g out\nV1 out g 3.3\n.ends\n")
+    (raw / "mos.lib").write_text(".model sw PMOS(VTO=-1 KP=1)\n")
+    (raw / "clamp.lib").write_text(".model clamp D(BV=110 IBV=1m)\n")
+    (raw / "ref.lib").write_text(".subckt ref k a r\nV1 k a 2.5\n.ends\n")
+    metadata = {
+        "spice_gain": dict(category="opamp", supply_rails_v=[5, 0]),
+        "raw_models/reg.lib": dict(category="ldo_reg", expected_voltage_v=3.3, vin_v=6),
+        "spice_mos": dict(category="mosfet", mosfet_channel="pmos"),
+        "clamp.lib": dict(category="zener_tvs", breakdown_sweep_v=150),
+        "spice_ref": dict(category="shunt_ref", expected_voltage_v=2.5),
+    }
+    (raw / "parts_metadata.json").write_text(json.dumps(metadata))
+    out = tmp_path / "out"
+    assert build_verified_parts_library(tmp_path, out_dir=out).verified_parts == 5
+
+    def readings(name):
+        s = get_part_bundle(out, "spice_" + name).spice_models[0]
+        assert s.qualification_status == "pass_behavioral" and s.ngspice_version == "ngspice-44.2"
+        return s.behavioral_measurements
+
+    assert readings("gain")["inverting0_v"] == pytest.approx(3.5, abs=0.01)
+    assert {"step_v", "recovery_v"} <= readings("reg").keys()
+    assert readings("mos")["threshold_v"] < 0 and readings("mos")["gate_v"] < 0
+    assert readings("clamp")["reverse_v"] < -100
+    assert readings("ref")["vout_high_v"] == pytest.approx(2.5)
+    # A buffer with no feedback response fails the inverting fixture.
+    (raw / "gain.lib").write_text(_BUFFER.replace("plus minus 1e5", "plus 0 1"))
+    metadata["spice_mos"]["mosfet_channel"] = "nmos"
+    metadata["clamp.lib"]["breakdown_sweep_v"] = 25
+    metadata["spice_ref"]["expected_voltage_v"] = 3.3
+    del metadata["raw_models/reg.lib"]["vin_v"]
+    result = build_verified_parts_library(tmp_path, out_dir=out, parts_metadata=metadata)
+    assert (result.failed_parts, result.inconclusive_parts, result.verified_parts) == (4, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"r_theta_ja_k_per_w": 23},
+        {"sha256": "fake"},
+        {"mosfet_channel": "p"},
+        {"vin_v": True},
+        {"supply_rails_v": [0, 0]},
+        {"tj_max_k": float("nan")},
+        {"breakdown_sweep_v": -1},
+        {"expected_pin_count": False},
+    ],
+)
+def test_metadata_rejects_invalid_inputs(tmp_path, bad):
+    with pytest.raises(ValueError):
+        pipeline.load_parts_metadata(tmp_path, {"part": bad})
+
+
+def test_metadata_package_target_requires_routed_evidence(tmp_path, monkeypatch):
+    root = tmp_path / "raw_models"
+    root.mkdir()
+    pdf = root / "device.pdf"
+    pdf.write_bytes(b"fixture")
+    text = """THERMAL METRIC   MSOP10   DFN10
+RθJB 20 30
+RθJC(bot) 5 6
+RθJA 70 90
+DFN-10 (3 mm x 4 mm x 0.9 mm)
+MSOP10 6 x 8 x 1.2 mm
+\fAbsolute Maximum Ratings
+Maximum Junction Temperature 150 °C
+\f\f\f\f\f\f"""
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text.encode(), b"")
+    )
+    metadata = {
+        "datasheet_device": {
+            "target_package": "DFN10",
+            "expected_pin_count": 10,
+            "mpn": "selected",
+            "category": "ic",
+            "r_theta_jb_k_per_w": 30,
+        }
+    }
+    build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    b = get_part_bundle(tmp_path / "parts_library", "datasheet_device")
+    assert (b.mpn, b.category, b.package_name) == ("selected", "ic", "DFN10")
+    (spec,) = b.datasheets
+    assert spec.verdict == Verdict.VERIFIED and spec.pin_count == 10
+    assert (spec.r_theta_jb_k_per_w, spec.r_theta_jc_bot_k_per_w, spec.tj_max_k, spec.height_nm) == (
+        30,
+        6,
+        423.15,
+        900000,
+    )
+    assert json.loads(b.notes[-1])["package_dimensions_nm"] == {"DFN10": [3000000, 4000000, 900000]}
+    assert extract_datasheet(pdf, target_package="DFN1", expected_pin_count=1).verdict == Verdict.INCONCLUSIVE
+    assert (
+        extract_datasheet(pdf, target_package="DFN10", expected_pin_count=9).verdict == Verdict.INCONCLUSIVE
+    )
+    assert (
+        extract_datasheet(pdf, target_package="DFN10", thermal_ratings={"r_theta_jb_k_per_w": 20}).verdict
+        == Verdict.INCONCLUSIVE
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            [], 0, text.encode(), b"Syntax Error: missing xref table"
+        ),
+    )
+    assert extract_datasheet(pdf, target_package="DFN10").verdict == Verdict.FAILED
+
+
+def test_series_switch_isolation_and_reversed_conduction():
+    def evaluate(on, off):
+        return ibis._electrical(
+            ibis._sections(f"""[Model] pass
+Model_type Series_switch
+C_comp 0
+[Voltage Range] 3
+[On]
+[Series MOSFET]
+Vds = 0.5
+0 {on}
+3 {on}
+[Off]
+[R Series] {off}
+""")
+        )
+
+    failed, data = evaluate(".1", "10M")
+    assert not failed and data["vi_vt_consistency_passed"] and data["load_line_r_on_ohm"] == pytest.approx(5)
+    for on, off in (("-.1", "10M"), (".1", "1")):
+        failed, data = evaluate(on, off)
+        assert failed and not data["vi_vt_consistency_passed"]
+
+
+def test_wrong_spice_version_is_held(tmp_path, monkeypatch):
+    p = tmp_path / "device.lib"
+    p.write_text(".model test D")
+    monkeypatch.setattr(shutil, "which", lambda _: "ngspice")
+
+    def run(argv, **kwargs):
+        assert "--version" in argv
+        return subprocess.CompletedProcess(argv, 0, b"ngspice-47", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert qualify_spice(p).verdict == Verdict.INCONCLUSIVE
+
+
+def test_differential_terminator_and_switch_mapping(tmp_path, monkeypatch):
+    path = tmp_path / "switch.ibs"
+    text = """[IBIS Ver] 5.1
+[Component] example
+[Pin] signal_name model_name
+1 p termination
+2 n termination
+[Diff Pin] inv_pin vdiff tdelay_typ
+1 2 0.1 0
+[Series Switch Groups]
+On 1 /
+Off 1 /
+[Series Pin Mapping] pin_2 model_name function_table_group
+1 2 sw 1
+[Model] termination
+Model_type Terminator
+[Voltage Range] 3.3
+[Rgnd] 50
+[Model] sw
+Model_type Series_switch
+[Voltage Range] 3.3
+[On]
+[R Series] 5
+[Off]
+[R Series] 1M
+[End]"""
+    monkeypatch.setattr(
+        ibis,
+        "_check",
+        lambda *_: dict(
+            ibischk_executed=True, ibischk_version="IBISCHK7 V7.2.1", ibischk_errors=0, ibischk_warnings=1
+        ),
+    )
+    path.write_text(text)
+    a, b, s = ibis.qualify_ibis(path)
+    assert all(e.verdict == Verdict.VERIFIED for e in (a, b, s))
+    assert a.load_line_r_on_ohm is b.load_line_r_on_ohm is None
+    assert s.pin_name == "1->2" and s.load_line_r_on_ohm == 5
+    path.write_text(text.replace("1 2 sw 1", "1 2 sw 3").replace("1 2 0.1", "1 4 0.1"))
+    a, b, s = ibis.qualify_ibis(path)
+    assert a.verdict == s.verdict == Verdict.INCONCLUSIVE
+
+
+def test_metadata_duplicate_or_unknown_key(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / "parts_metadata.json").write_text('{"item":{},"item":{}}')
+    with pytest.raises(ValueError, match="Duplicate metadata"):
+        pipeline.load_parts_metadata(tmp_path)
+    with pytest.raises(ValueError, match="Unknown metadata"):
+        build_verified_parts_library(tmp_path, parts_metadata={"typo": {}})
+
+
+def test_live_high_voltage_and_pmos_measurements(bundles):
+    if not PINNED_SPICE:
+        pytest.skip("requires ngspice 44.2")
+    devices = {b.mpn: b.spice_models[0] for b in bundles if b.spice_models}
+    for name, lower, upper in (("SMBJ33A", 33, 45), ("SMBJ100CA", 100, 140)):
+        spec = devices[name]
+        assert spec.verdict == Verdict.VERIFIED
+        m = spec.behavioral_measurements
+        assert lower < -m["knee_v"] <= -m["reverse_v"] < upper
+    part = devices["AOD4185"]
+    assert part.verdict == Verdict.VERIFIED
+    m = part.behavioral_measurements
+    assert m["gate_v"] < m["threshold_v"] < 0 and m["on_v"] < 0
+    assert abs(m["off_a"]) < 1e-5 and 0 < m["rds_on_ohm"] < 20

@@ -1127,3 +1127,105 @@ def test_slot_only_registration_export(tmp_path):
             )
             < 2
         )
+
+
+def test_kicad10_inline_nets_forward_refs_and_domains(tmp_path):
+    path = tmp_path / "inline.kicad_pcb"
+    items = [
+        '(segment(start 1 1)(end 2 1)(width 0.2)(layer "F.Cu")(net 7))',
+        '(via(at 2 1)(size .6)(drill .3)(layers "F.Cu" "B.Cu")(net "Z"))',
+        '(arc(start 1 2)(mid 2 3)(end 3 2)(width .3)(layer "F.Cu")(net "7"))',
+        '(gr_arc(start 2 2)(mid 3 3)(end 4 2)(stroke(width .2))(layer "F.Cu")(net "Z"))',
+        """(footprint "test"(layer "F.Cu")(at 4 4)
+        (pad "1" smd rect(at 0 0)(size 1 1)(layers "F.Cu")(net 7 "Z"))
+        (pad "" smd rect(at 0 0)(size 1 1)(layers "F.Paste"))
+        (fp_poly(pts(xy 0 0)(xy 1 0)(xy 1 1))(fill solid)(layer "F.Cu")(net "Z")))""",
+        """(zone(layer "B.Cu")(net "A")(polygon(pts(xy 1 1)(xy 8 1)(xy 8 8)))
+        (filled_polygon(layer "B.Cu")(pts(xy 1 1)(xy 7 1)(xy 7 7))))""",
+    ]
+    for rows in (items, items[::-1], ['(net 7 "Z")', *items]):
+        path.write_text(
+            '(kicad_pcb(version 20260206)(gr_rect(start 0 0)(end 10 10)(layer "Edge.Cuts"))'
+            + "".join(rows)
+            + ")"
+        )
+        b, t = import_kicad_pcb_to_board_ir(path, explicit_voltage_mv={"A": 0, "Z": 3300})
+        assert [(n.name, n.net_id) for n in b.nets] == [("7", 1), ("A", 2), ("Z", 3)]
+        assert b.nets[2].is_power and b.nets[1].is_ground
+        assert b.drills[0].net_id == b.components[0].pads[0].net_id == 3
+        assert Counter((p.kind, p.net_id) for p in b.copper) == Counter(
+            [("track", 3), ("arc", 1), ("arc", 3), ("region", 3), ("pour", 2)]
+        )
+        assert any(e.code == "STENCIL_APERTURE" for e in b.preflight_audit)
+    with pytest.raises(AssumptionViolation, match="VoltageDomainMap"):
+        import_kicad_pcb_to_board_ir(path, voltage_domains=ir.VoltageDomainMap(domains=[]))
+
+
+def test_kicad10_bridged_holes_and_custom_anchor(tmp_path):
+    b = kicad(
+        tmp_path,
+        """(footprint "X"(at 3 3)(layer "F.Cu")
+    (pad "1" smd custom(at 0 0)(size 2 2)(layers "F.Cu")(net "A")
+    (options(anchor rect))(primitives
+    (gr_rect(start 1 0)(end 2 1)(fill yes))
+    (gr_poly(pts(xy -1 0)(xy -2 0)(xy -2 1)(xy -1 1))(fill yes)))))
+    (zone(layer "B.Cu")(net "A")(filled_polygon(pts
+    (xy 0 0)(xy 1 1)(xy 2 1)(xy 2 2)(xy 1 2)(xy 1 1)(xy 0 0)
+    (xy 10 0)(xy 8 1)(xy 9 1)(xy 9 2)(xy 8 2)(xy 8 1)(xy 10 0)
+    (xy 10 10)(xy 0 10))))""",
+    )
+    assert len(b.copper[0].holes) == 2 and poly(b.copper[0]).area == 98 * MM**2
+    assert Polygon([xy(p) for p in b.components[0].pads[0].polygon]).area == 6 * MM**2
+
+
+def test_aux_origin_full_population_and_outlier(tmp_path):
+    from schemas.errors import CandidateViolation
+
+    header = "%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,0.6*%\nD10*\n"
+    (tmp_path / "board.gtl").write_text(
+        header + "".join(f"X{x * 100000}Y2100000D03*\n" for x in range(11, 15)) + "M02*\n"
+    )
+    (tmp_path / "board.gko").write_text(
+        header
+        + "X1000000Y2000000D02*\nX2000000Y2000000D01*\nX2000000Y3000000D01*\nX1000000Y3000000D01*\nX1000000Y2000000D01*\nM02*\n"
+    )
+    file = tmp_path / "board-PTH.drl"
+    text = (
+        "M48\nMETRIC,LZ,000.000\nT01C0.3\n%\nT01\n" + "".join(f"X{x}.0Y1.0\n" for x in range(1, 6)) + "M30\n"
+    )
+    file.write_text(text)
+    options = dict(
+        fab_process_calibration=ir.FabProcessCalibration(trace_overetch_per_edge_nm=123),
+        thermal_boundary=ir.ThermalBoundarySpec(ambient_temp_mk=312000),
+    )
+    b, t = import_gerber_dir_to_board_ir(tmp_path, **options)
+    assert [xy(d.center) for d in b.drills] == [(x * MM, 21 * MM) for x in range(11, 16)]
+    assert [e.code for e in b.preflight_audit if e.category == "out_of_magnitude_fixed"] == [
+        "EXCELLON_AUX_ORIGIN_ALIGNED"
+    ]
+    for importer, path in (
+        (import_gerber_dir_to_board_ir, tmp_path),
+        (import_easyeda_to_board_ir, BOARDS / "l2_50.epro2"),
+        (import_kicad_pcb_to_board_ir, IFA),
+    ):
+        base, original = importer(path)
+        calibrated, token = importer(path, **options)
+        assert base.model_copy(update=options) == calibrated
+        assert original.board_ir_sha256 != token.board_ir_sha256
+    for wrong in (text.replace("X5.0", "X11.0"), text.replace("X4.0", "X6.0")):
+        file.write_text(wrong)
+        with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
+            import_gerber_dir_to_board_ir(tmp_path)
+
+
+@pytest.mark.parametrize("name,count", [("stub_short", 1), ("filter", 99)])
+def test_real_aux_origin_stacks(name, count):
+    fab = DATA / "hardware_benchmarks" / "gerber2ems" / "examples" / name / "fab"
+    if not fab.is_dir():
+        pytest.skip("Gerber fixture not mounted")
+    b, t = import_gerber_dir_to_board_ir(fab)
+    assert len(b.drills) == count and t.out_of_magnitude_fixes_applied == 1
+    assert all(d.pad_diameter_nm >= d.drill_diameter_nm for d in b.drills)
+    assert [e.code for e in b.preflight_audit if e.category == "out_of_magnitude_fixed"] == [
+        "EXCELLON_AUX_ORIGIN_ALIGNED"
+    ]

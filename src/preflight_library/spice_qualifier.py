@@ -1,4 +1,4 @@
-"""Finite DC fixtures for scanned, self-contained SPICE libraries."""
+"""Behavioral DC and transient fixtures for scanned, self-contained SPICE libraries."""
 
 from pathlib import Path
 import math
@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from typing import Literal
 
 from schemas.errors import Verdict
 from schemas.part_bundle import SpiceModelSpec, SourceProvenance
@@ -113,13 +114,25 @@ def _mos_models(text, name, kind):
     return [
         models[token]
         for device in instances
+        if len(device) > 4 and device[1] != device[3]  # Exclude shorted D/S capacitance helpers.
         for index, token in enumerate(device[4:6], 4)
         if token in models and (models[token][0] == "vdmos") == (index == 4)
     ]
 
 
 def _fixture(
-    name, kind, n, category, text, expected_voltage_v=None, supply_rails_v=None, *, bidirectional=False
+    name,
+    kind,
+    n,
+    category,
+    text,
+    expected_voltage_v=None,
+    supply_rails_v=None,
+    *,
+    bidirectional=False,
+    mosfet_channel=None,
+    vin_v=None,
+    breakdown_sweep_v=None,
 ):
     """Return deck, named observables and acceptance predicate, or hold."""
 
@@ -134,34 +147,69 @@ def _fixture(
                 {"vf_v": "v(f)", "reverse_a": "i(vr)"},
                 lambda m: 0.025 < m["vf_v"] < 3.5 and abs(m["reverse_a"]) < 1e-3,
             )
-        deck += "If 0 f 5m\nIr r 0 5m\nIl l 0 1m\n" + instance("l", "l 0", "D")
+        # A 1k ballast limits reverse current. Measure the knee and
+        # clamp along one continuous branch instead of two independent OPs.
+        deck += "If 0 f 5m\nVs drive 0 0\nRs drive r 1k"
 
         def breakdown(m):
             v = -m["reverse_v"]
             return (
-                1.2 < v < 400
-                and 0.55 * v <= -m["knee_v"] <= v
+                1.2 < v <= (breakdown_sweep_v or 200)
+                and 0.55 * v <= -m["knee_v"] <= v + 1e-4
                 and (0.8 * v < m["vf_v"] < 1.2 * v if bidirectional else 0.05 < m["vf_v"] < 1.8)
             )
 
-        return deck, {"vf_v": "v(f)", "reverse_v": "v(r)", "knee_v": "v(l)"}, breakdown
-    if category == "mosfet" and (kind in ("NMOS", "PMOS", "VDMOS") or (kind, n) == ("X", 3)):
-        polarities = {s.upper() for s in re.findall(r"(?im)^\.model\s+\S+\s+([np]mos)\b", text)}
-        pchan = any(
-            device == "vdmos" and re.search(r"\bpchan\b", params)
-            for device, params in _mos_models(text, name, kind)
+        return (
+            deck,
+            {
+                "vf_v": "find v(f) at=0",
+                "reverse_v": "find v(r) when i(vs)=5m",
+                "knee_v": "find v(r) when i(vs)=1m",
+            },
+            breakdown,
         )
-        pmos = kind == "PMOS" or (kind == "X" and polarities == {"PMOS"}) or pchan
+    if category == "mosfet" and (kind in ("NMOS", "PMOS", "VDMOS") or (kind, n) == ("X", 3)):
+        models = _mos_models(text, name, kind)
+        polarities = {
+            device == "pmos" or (device == "vdmos" and bool(re.search(r"\bpchan\b", params)))
+            for device, params in models
+        }
+        if mosfet_channel is None and len(polarities) > 1:
+            return None
+        pmos = mosfet_channel == "pmos" if mosfet_channel else (kind == "PMOS" or polarities == {True})
         sign = -1 if pmos else 1
+        # VDMOS computes exp((Vgs - Vto)/Ksubthres). Stay inside
+        # floating-point range without altering any model parameter.
+        drive = 10
+        for device, params in models:
+            if device == "vdmos":
+                values = {
+                    k: float(v)
+                    for k, v in re.findall(
+                        r"\b(vto|ksubthres)\s*=\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?=\s|\)|$)", params
+                    )
+                }
+                if "vto" in values and values.get("ksubthres", 0) > 0:
+                    drive = min(drive, abs(values["vto"]) + 600 * values["ksubthres"])
+        gate = sign * drive
         bulk = " 0" if kind in ("NMOS", "PMOS") else ""
         deck = instance("on", "d g 0" + bulk, "M") + instance("off", "o 0 0" + bulk, "M")
-        deck += f"Vg g 0 {10 * sign}\nVdd dd 0 {sign}\nRon dd d 100\nVo o 0 {sign}"
+        deck += f"Vg g 0 {gate:g}\nVdd dd 0 {sign}\nRon dd d 100\nVo o 0 {sign}"
 
         def switch(m):
+            m["gate_v"] = gate
             m["rds_on_ohm"] = m["on_v"] * 100 / (sign - m["on_v"]) if m["on_v"] != sign else 0
-            return 0 < m["rds_on_ohm"] < 20 and abs(m["off_a"]) < 1e-5
+            return 0 < sign * m["threshold_v"] < drive and 0 < m["rds_on_ohm"] < 20 and abs(m["off_a"]) < 1e-5
 
-        return deck, {"on_v": "v(d)", "off_a": "i(vo)"}, switch
+        return (
+            deck,
+            {
+                "on_v": f"find v(d) at={gate:g}",
+                "off_a": "find i(vo) at=0",
+                "threshold_v": f"find v(g) when v(d)={0.9 * sign}",
+            },
+            switch,
+        )
     if category == "bjt" and kind in ("NPN", "PNP"):
         sign = 1 if kind == "NPN" else -1
         deck = instance("dut", "c b 0", "Q") + f"Ib 0 b {sign * 100}u\nVc c 0 {sign * 5}"
@@ -176,31 +224,51 @@ def _fixture(
         target = expected_voltage_v
         if type(target) not in (int, float) or not math.isfinite(target) or target <= 0:
             return None
+        if not shunt and vin_v is None:
+            return None
+        low = vin_v if vin_v is not None else max(8, target + 3)
+        if low <= target:
+            raise ValueError("vin_v must exceed expected_voltage_v")
         deck = ""
-        for i, vin in enumerate((max(8, target + 3), max(12, target + 7))):
+        probes = {"vout_v": "v(out0)", "vout_high_v": "v(out1)"}
+        # Vary line and load independently to avoid cancelling errors.
+        for i, vin in enumerate((low, low * 1.1) if shunt else (low, low * 1.1, low)):
             out = f"out{i}"
             pins = f"{out} 0 {out}" if shunt else f"in{i} 0 {out}"
             deck += instance(str(i), pins, "X") + f"V{i} in{i} 0 {vin}\n"
-            deck += f"R{i} in{i} {out} 1k\n" if shunt else f"R{i} {out} 0 500\n"
-        return (
-            deck,
-            {"vout_v": "v(out0)", "vout_high_v": "v(out1)"},
-            lambda m: all(abs(v - target) < 0.05 * target for v in m.values()),
-        )
+            if shunt:
+                deck += f"R{i} in{i} {out} {1000 if not i else 470}\n"
+            else:
+                deck += f"R{i} {out} 0 {target / (0.01 if i == 2 else 0.001)}\nC{i} {out} 0 1u\n"
+        if not shunt:
+            deck += "Istep out0 0 PULSE(0 9m 100u 1u 1u 200u 500u)\n"
+            probes.update(load_v="v(out2)", step_v="find v(out0) at=290u", recovery_v="find v(out0) at=490u")
+        return deck, probes, lambda m: all(abs(v - target) <= 0.05 * target for v in m.values())
+
     if category == "opamp" and (kind, n) == ("X", 5):
-        rails = (5.0, 0.0) if supply_rails_v is None else supply_rails_v
-        if not isinstance(rails, (tuple, list)) or len(rails) != 2:
+        if supply_rails_v is None:
             return None
-        if not all(type(v) in (int, float) and math.isfinite(v) for v in rails) or rails[0] <= rails[1]:
-            return None
-        vpos, vneg = rails
-        deck = f"Vp p 0 {vpos:g}\nVn n 0 {vneg:g}\n"
-        for i in (1, 2):
-            deck += instance(str(i), f"in{i} o{i} p n o{i}", "X") + f"Vin{i} in{i} 0 {i}\nR{i} o{i} 0 10k\n"
+        vpos, vneg = supply_rails_v
+        mid = (vpos + vneg) / 2
+        delta = (vpos - vneg) / 10
+        deck = f"Vp p 0 {vpos:g}\nVn n 0 {vneg:g}\nVref ref 0 {mid}\n"
+        probes = {"positive_supply_a": "i(vp)", "negative_supply_a": "i(vn)"}
+        targets = {}
+        for i, x in enumerate((mid - delta, mid + delta)):
+            deck += f"Vin{i} in{i} 0 {x}\n"
+            deck += instance(f"u{i}", f"in{i} o{i} p n o{i}", "X")
+            deck += instance(f"i{i}", f"ref fb{i} p n inv{i}", "X")
+            deck += f"Rin{i} in{i} fb{i} 10k\nRf{i} fb{i} inv{i} 20k\nRl{i} o{i} ref 10k\n"
+            probes[f"follower{i}_v"] = f"v(o{i})"
+            probes[f"inverting{i}_v"] = f"v(inv{i})"
+            targets[f"follower{i}_v"] = x
+            targets[f"inverting{i}_v"] = mid - 2 * (x - mid)
         return (
             deck,
-            {"v1": "v(o1)", "v2": "v(o2)"},
-            lambda m: abs(m["v1"] - 1) < 0.05 and abs(m["v2"] - 2) < 0.05,
+            probes,
+            lambda m: all(
+                vneg < m[k] < vpos and abs(m[k] - v) <= min(0.05, delta * 0.1) for k, v in targets.items()
+            ),
         )
     return None
 
@@ -215,15 +283,26 @@ def qualify_spice(
     supply_rails_v: tuple[float, float] | list[float] | None = None,
     require_explicit_rails: bool = False,
     bidirectional: bool = False,
+    mosfet_channel: Literal["nmos", "pmos"] | None = None,
+    vin_v: float | None = None,
+    breakdown_sweep_v: float | None = None,
     timeout_s: float = 15,
 ) -> SpiceModelSpec:
     """Qualify a declared fixture or a structurally recognized device.
 
-    Direct buffer checks default to +5 V and ground. Indexed qualification
-    requires documented rails. Regulation checks always need an explicit target.
+    All opamp checks require documented rails. Regulators require an explicit
+    target and input voltage. Only the pinned solver can promote a model.
     """
     if not isinstance(category, str) or (category != "" and category not in _VALID_CATEGORIES):
         raise ValueError("Invalid SPICE category")
+    if mosfet_channel not in (None, "nmos", "pmos"):
+        raise ValueError("Invalid mosfet_channel")
+    if vin_v is not None and (not _finite(vin_v) or vin_v <= 0):
+        raise ValueError("Invalid vin_v")
+    if breakdown_sweep_v is not None and (
+        not _finite(breakdown_sweep_v) or not 1.2 < breakdown_sweep_v <= 200
+    ):
+        raise ValueError("Invalid breakdown_sweep_v (maximum reverse voltage in volts)")
     if type(bidirectional) is not bool:
         raise ValueError("bidirectional must be a bool")
     if type(require_explicit_rails) is not bool:
@@ -279,11 +358,20 @@ def qualify_spice(
         version = "not executed"
         return result("quarantined", Verdict.FAILED)
     binary = shutil.which("ngspice")
-    fixture = None
-    if not (category == "opamp" and require_explicit_rails and supply_rails_v is None):
-        fixture = _fixture(
-            name, kind, n, category, text, expected_voltage_v, supply_rails_v, bidirectional=bidirectional
-        )
+    # require_explicit_rails remains accepted for M1 callers. M2 always requires it.
+    fixture = _fixture(
+        name,
+        kind,
+        n,
+        category,
+        text,
+        expected_voltage_v,
+        supply_rails_v,
+        bidirectional=bidirectional,
+        mosfet_channel=mosfet_channel,
+        vin_v=vin_v,
+        breakdown_sweep_v=breakdown_sweep_v,
+    )
     if not binary:
         return result("syntax_only_held", Verdict.INCONCLUSIVE)
     try:
@@ -293,13 +381,27 @@ def qualify_spice(
         if not match or info.returncode:
             return result("syntax_only_held", Verdict.INCONCLUSIVE)
         version = match[0].decode()
-        if not fixture:
+        if version != "ngspice-44.2" or not fixture:
             return result("syntax_only_held", Verdict.INCONCLUSIVE)
         circuit, probes, check = fixture
-        prints = "\n".join("print " + v for v in probes.values())
-        deck = f"B1 {category}\n{text}\n{circuit}\n.control\nop\n{prints}\nquit\n.endc\n.end\n".encode(
-            "latin1"
-        )
+        if category == "mosfet":
+            # Sweep one extra step so rounding cannot exclude the last sample.
+            gate = float(probes["on_v"].split("at=")[1])
+            commands = [f"dc Vg 0 {gate * 1.002} {gate / 500}"]
+        elif category == "zener_tvs":
+            commands = [f"dc Vs 0 -{(breakdown_sweep_v or 200) + 5} -0.1"]
+        else:
+            commands = ["op", *("print " + v for v in probes.values() if not v.startswith("find "))]
+        if category == "opamp":
+            # Allow dynamic macromodels to settle after the initial OP.
+            commands = ["tran 2u 2m"]
+            probes = {k: f"find {v} at=1.99m" for k, v in probes.items()}
+        if category == "ldo_reg":
+            commands.append("tran 1u 500u")
+        analysis = "tran" if category in ("ldo_reg", "opamp") else "dc"
+        commands.extend(f"meas {analysis} {k} {v}" for k, v in probes.items() if v.startswith("find "))
+        control = "\n".join(commands)
+        deck = f"B1 {category}\n{text}\n{circuit}\n.control\n{control}\nquit\n.endc\n.end\n".encode("latin1")
         receipt(source, "bench.cir", deck)
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "bench.cir").write_bytes(deck)
@@ -316,12 +418,17 @@ def qualify_spice(
     receipt(source, "ngspice.log", run.stdout)
     output = run.stdout.decode("latin1")
     for key, expr in probes.items():
-        match = re.search(r"(?im)^" + re.escape(expr) + r"\s*=\s*([+\d.e-]+)\s*$", output)
+        match = re.search(
+            r"(?im)^"
+            + re.escape(key if expr.startswith("find ") else expr)
+            + r"\s*=\s*([+\d.e-]+)(?:\s+at=.*)?\s*$",
+            output,
+        )
         if match and math.isfinite(value := float(match[1])):
             measurements[key] = value
     if (
         run.returncode
-        or re.search(r"(?im)^\s*(?:fatal|error)\b|simulation aborted", output)
+        or re.search(r"(?im)^\s*(?:fatal|error)\b|simulation(?:\(s\))? aborted", output)
         or len(measurements) != len(probes)
     ):
         return result("failed", Verdict.FAILED)

@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.errors import InfraViolation, InfraViolationCode, ProvenanceTier, Verdict
 from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest, SourceProvenance
@@ -20,6 +23,64 @@ _GROUPS = (
     ("touchstone", "touchstones", {".s1p", ".s2p", ".s3p", ".s4p"}),
     ("datasheet", "datasheets", {".pdf"}),
 )
+
+
+class _PartMetadata(BaseModel):
+    """Only fixture inputs may be overridden. Provenance and results stay immutable."""
+
+    model_config = ConfigDict(
+        extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True, str_min_length=1
+    )
+    mpn: str | None = None
+    category: str | None = None
+    target_package: str | None = None
+    expected_pin_count: int | None = Field(None, gt=0)
+    r_theta_jc_bot_k_per_w: float | None = Field(None, gt=0)
+    r_theta_jb_k_per_w: float | None = Field(None, gt=0)
+    tj_max_k: float | None = Field(None, gt=273.15, lt=600)
+    supply_rails_v: list[float] | tuple[float, float] | None = None
+    expected_voltage_v: float | None = Field(None, gt=0)
+    vin_v: float | None = Field(None, gt=0)
+    mosfet_channel: Literal["nmos", "pmos"] | None = None
+    breakdown_sweep_v: float | None = Field(None, gt=1.2, le=200)
+    bidirectional: bool | None = None
+    entry_symbol: str | None = None
+
+    @model_validator(mode="after")
+    def validate_specs(self):
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("Omit unspecified metadata instead of null")
+        rails = self.supply_rails_v
+        if rails is not None and (len(rails) != 2 or rails[0] <= rails[1]):
+            raise ValueError("supply_rails_v must be [positive rail, negative rail]")
+        if self.vin_v and self.expected_voltage_v and self.vin_v <= self.expected_voltage_v:
+            raise ValueError("vin_v must exceed expected_voltage_v")
+        return self
+
+
+def _unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError(f"Duplicate metadata key {key}")
+        result[key] = value
+    return result
+
+
+def load_parts_metadata(pcb_data_dir: str | Path, parts_metadata: dict | None = None) -> dict:
+    """Read a flat part_id or raw_models/... source path mapping, or an explicit replacement."""
+    path = Path(pcb_data_dir) / "raw_models" / "parts_metadata.json"
+    if parts_metadata is None:
+        if not path.exists():
+            return {}
+        parts_metadata = json.loads(path.read_bytes(), object_pairs_hook=_unique_keys)
+    if not isinstance(parts_metadata, dict) or any(
+        not isinstance(k, str) or not k.strip() for k in parts_metadata
+    ):
+        raise ValueError("Expected metadata keyed by part_id or source_relpath")
+    return {
+        k: _PartMetadata.model_validate(v).model_dump(exclude_none=True) for k, v in parts_metadata.items()
+    }
 
 
 def _manifest_sources(path):
@@ -146,6 +207,8 @@ def _bundle(kind, field, path, row):
     category = row.get("category") or kind
     maker = row.get("manufacturer") or "unknown"
     notes = []
+    if "_metadata" in row:
+        notes.append("Explicit metadata " + json.dumps(row["_metadata"], sort_keys=True))
     groups = {}
     if kind == "spice":
         rails = row.get("supply_rails_v")
@@ -157,6 +220,9 @@ def _bundle(kind, field, path, row):
             entry_symbol=row.get("entry_symbol"),
             expected_voltage_v=row.get("expected_voltage_v"),
             supply_rails_v=rails,
+            mosfet_channel=row.get("mosfet_channel"),
+            breakdown_sweep_v=row.get("breakdown_sweep_v"),
+            vin_v=row.get("vin_v"),
             require_explicit_rails=True,
             bidirectional="bidir" in bench if row.get("bidirectional") is None else row["bidirectional"],
         )
@@ -167,6 +233,10 @@ def _bundle(kind, field, path, row):
             notes.append("Missing supply_rails_v")
         if category in {"ldo_reg", "shunt_ref"} and row.get("expected_voltage_v") is None:
             notes.append("Missing expected_voltage_v")
+        if category == "ldo_reg" and row.get("vin_v") is None:
+            notes.append("Missing vin_v")
+        if spec.ngspice_version not in ("ngspice-44.2", "not executed"):
+            notes.append("Qualification requires ngspice-44.2")
         if category == "unknown":
             notes.append("No identified device category")
         specs = [spec]
@@ -187,6 +257,11 @@ def _bundle(kind, field, path, row):
             source,
             package_name=row["package_name"] if row.get("package_name") is not None else row.get("package"),
             pin_count=row.get("pin_count"),
+            target_package=row.get("target_package"),
+            expected_pin_count=row.get("expected_pin_count"),
+            thermal_ratings={
+                k: row[k] for k in ("r_theta_jc_bot_k_per_w", "r_theta_jb_k_per_w", "tj_max_k") if k in row
+            },
         )
         specs = sheet.specs
         package = ", ".join(sorted(sheet.packages)) or "unknown"
@@ -196,6 +271,7 @@ def _bundle(kind, field, path, row):
                 dict(
                     reader="pdftotext -layout -enc UTF-8",
                     scores=sheet.scores,
+                    package_dimensions_nm=sheet.package_dimensions_nm,
                     pages_routed=sheet.pages_routed,
                     source=source.model_dump(),
                 ),
@@ -254,7 +330,7 @@ def _prune_stale(folder: Path, entries: list[PartCatalogEntry]) -> None:
 
 
 def build_verified_parts_library(
-    pcb_data_dir: str | Path, *, out_dir: str | Path | None = None
+    pcb_data_dir: str | Path, *, out_dir: str | Path | None = None, parts_metadata: dict | None = None
 ) -> PartCatalogManifest:
     root = Path(pcb_data_dir) / "raw_models"
     out = Path(out_dir) if out_dir is not None else root.parent / "parts_library"
@@ -263,13 +339,25 @@ def build_verified_parts_library(
     if not root.is_dir():
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, str(root))
     bundles = {}
-    for args in _inputs(root):
-        b = _bundle(*args)
+    metadata = load_parts_metadata(pcb_data_dir, parts_metadata)
+    used = set()
+    for kind, field, path, row in _inputs(root):
+        part_id = row.get("part_id") or f"{kind}_{path.stem}"
+        keys = {part_id, row["relpath"], path.relative_to(root).as_posix()} & metadata.keys()
+        if len(keys) > 1 or keys & used:
+            raise ValueError(f"Ambiguous metadata for {part_id}")
+        if keys:
+            used.update(keys)
+            overrides = metadata[next(iter(keys))]
+            row = {**row, **overrides, "_metadata": overrides}
+        b = _bundle(kind, field, path, row)
         if not re.fullmatch(r"[\w.+-]+", b.part_id) or b.part_id.casefold() in bundles:
             raise InfraViolation(
                 InfraViolationCode.IV_ACCOUNTING, f"Invalid or duplicate part_id {b.part_id}"
             )
         bundles[b.part_id.casefold()] = b
+    if unused := metadata.keys() - used:
+        raise ValueError(f"Unknown metadata keys: {sorted(unused)}")
     if not bundles:
         raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, "No recognized raw models")
     folder = out / "bundles"
