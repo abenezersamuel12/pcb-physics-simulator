@@ -92,6 +92,35 @@ def _disposable(request, control):
     return json.loads(output)
 
 
+_FAST_REJECT_B64_LIMIT = 350_000
+
+
+def _try_fast_reject(request):
+    """Reject small malformed BoardIR inputs in pure Python without spawning native solvers."""
+    config = request.get("config") or {}
+    raw_b64 = request.get("raw")
+    if (
+        config.get("fault_injection", "none") != "none"
+        or not isinstance(raw_b64, str)
+        or len(raw_b64) > _FAST_REJECT_B64_LIMIT
+    ):
+        return None
+    try:
+        from geometry_compiler.compiler import decode_board_ir
+        from schemas.errors import AssumptionViolation, CandidateViolation
+    except ImportError:
+        return None
+    try:
+        raw = base64.b64decode(raw_b64, validate=True)
+    except ValueError:
+        return None
+    try:
+        decode_board_ir(raw, require_canonical_bytes=bool(config.get("require_canonical_bytes", False)))
+    except (CandidateViolation, AssumptionViolation):
+        return _solve(request)
+    return None
+
+
 def _dispatch(request, control):
     if request["op"] == "ping":
         return {"op": "pong"}
@@ -101,6 +130,9 @@ def _dispatch(request, control):
     workspace.mkdir(mode=0o700)
     try:
         request["workspace"] = str(workspace)
+        rejected = _try_fast_reject(request)
+        if rejected is not None:
+            return rejected
         return _disposable(request, control)
     finally:
         shutil.rmtree(workspace)

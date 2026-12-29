@@ -9,11 +9,6 @@ from schemas.canonical_board import CanonicalBoard, SolverGeometryViews
 from schemas.errors import AssumptionViolation, CandidateViolation, CandidateViolationCode, HypothesisId
 from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken
 
-from .clipper2_bridge import geometry_session
-from .lowerer import lower_board
-from .renderer import render_board_views
-from .topology_witness import reconstruct
-
 
 def decode_board_ir(
     raw: bytes | str,
@@ -61,6 +56,10 @@ def compile_board(
 
 
 def _compile_verified(board, token, via_polygon_sides, render_out_dir):
+    from .clipper2_bridge import geometry_session
+    from .lowerer import lower_board
+    from .topology_witness import reconstruct
+
     digest = token.canonical_sha256
     with geometry_session():
         sources = {}
@@ -77,6 +76,8 @@ def _compile_verified(board, token, via_polygon_sides, render_out_dir):
         solver_views=SolverGeometryViews(dc_view=dc),
     )
     if render_out_dir is not None:
+        from .renderer import render_board_views
+
         paths = render_board_views(board, canonical, render_out_dir)
         canonical = canonical.model_copy(update={"render_artifacts": paths})
     return canonical

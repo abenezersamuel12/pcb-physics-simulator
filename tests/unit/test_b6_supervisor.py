@@ -1037,3 +1037,43 @@ def test_cli_options(monkeypatch, tmp_path):
     )
     assert calls[0]["docker_host"] == "unix:///fixture" and calls[0]["config"].require_canonical_bytes
     assert FactsBundle.model_validate_json(out.read_bytes()).overall_verdict == Verdict.VERIFIED
+
+
+def test_warm_worker_fast_rejects_malformed_inputs_without_native_imports():
+    """C5 regression: warm worker rejects small malformed BoardIR <= 200 ms without native geometry libs."""
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, geometry_compiler.compiler; "
+                "assert not ({'shapely', 'PIL', 'gmsh', 'scipy', 'numpy'} & set(sys.modules))"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.returncode == 0
+
+    cfg = SimulationRequestConfig(require_canonical_bytes=True, timeout_s=5.0)
+    bad_inputs = [
+        b'{"board_id":"dup","board_id":"dup2"}',
+        b'{"schema_version":"board_ir.v1","unexpected":1}',
+    ]
+    with WarmWorkerPool(mode="subprocess") as pool:
+        pool.ping()
+        # First rejected call warms pure-Python schemas/compiler once in the persistent worker.
+        b0, _ = pool.solve(bad_inputs[0], cfg, "test")
+        assert b0.overall_verdict == Verdict.FAILED
+        assert any(v["code"] == "CV-SCHEMA" for v in b0.candidate_violations)
+        for payload in bad_inputs:
+            t0 = time.perf_counter()
+            bundle, _ = pool.solve(payload, cfg, "test")
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            assert bundle.overall_verdict == Verdict.FAILED
+            assert any(v["code"] == "CV-SCHEMA" for v in bundle.candidate_violations)
+            assert elapsed_ms <= 200.0, f"Malformed reject took {elapsed_ms:.1f} ms"
+            inproc, _ = simulate_board_bytes(payload, config=cfg, execution_mode="inprocess")
+            assert bundle.candidate_violations == inproc.candidate_violations
+            assert bundle.receipt.config_sha256 == inproc.receipt.config_sha256
