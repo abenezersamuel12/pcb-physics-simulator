@@ -1,0 +1,192 @@
+"""Public, stateless B5 entry point. B6 owns the outer field/temperature loop."""
+
+from schemas.board_ir import BoardIR
+from schemas.canonical_board import CanonicalBoard
+from schemas.coupled_state import CoupledIterationState, PhysicsMetric, PhysicsMetrics
+from schemas.errors import HypothesisId, ProvenanceTier, Verdict
+from schemas.field_model import FieldModel
+from schemas.part_bundle import PartBundle
+
+from ._common import NUMERIC_ONLY, bounds, require
+from .circuit_cosim import circuit_case_id, evaluate_operating_points
+from .pdn_skrf import evaluate_pdn_impedances
+from .thermal_coupling import evaluate_thermal_coupling
+
+
+def _overall(verdicts):
+    if not verdicts or set(verdicts) == {Verdict.SKIPPED}:
+        return Verdict.SKIPPED
+    if Verdict.FAILED in verdicts:
+        return Verdict.FAILED
+    if any(v != Verdict.VERIFIED for v in verdicts):
+        return Verdict.INCONCLUSIVE
+    return Verdict.VERIFIED
+
+
+def simulate_operating_point(
+    board: BoardIR,
+    canonical: CanonicalBoard,
+    field_model: FieldModel,
+    *,
+    parts: dict[str, PartBundle] | None = None,
+    prior_state: CoupledIterationState | None = None,
+    max_iterations: int = 12,
+    damping_alpha: float = 0.6,
+    tol_k: float = 1e-3,
+) -> PhysicsMetrics:
+    require(
+        board.board_id == canonical.board_id == field_model.board_id
+        and canonical.board_ir_sha256 == field_model.board_ir_sha256,
+        "Board and field identity mismatch",
+        HypothesisId.H04,
+    )
+    metrics = []
+    verdicts = []
+    by_id = {c.component_id: c for c in board.components}
+
+    def provenance(*components):
+        # A successful behavioral test must never promote an unofficial
+        # part to the vendor-verified tier.
+        tiers = [board.stackup.provenance]
+        for c in components:
+            part = (parts or {}).get(c.part_id)
+            tiers.append(part.provenance_tier if part else ProvenanceTier.DATASHEET_EXTRACTED)
+        return max(tiers, key=list(ProvenanceTier).index)
+
+    def metric(
+        key, domain, value, unit, result, method, *, mode=None, tier=ProvenanceTier.DATASHEET_EXTRACTED
+    ):
+        verdicts.append(result.verdict)
+        if value is None:
+            return
+        require(result.error_bounds is not None, f"Missing error bounds for {key}", HypothesisId.H03)
+        metrics.append(
+            PhysicsMetric(
+                key=key,
+                domain=domain,
+                value=value,
+                unit=unit,
+                verdict=result.verdict,
+                method=method,
+                error_bounds=result.error_bounds,
+                notes=result.notes,
+                fidelity_mode=mode or field_model.fidelity_mode,
+                provenance_tier=tier,
+            )
+        )
+
+    thermal = field_model.thermal_field
+    devices, violations = [], []
+    state = token = None
+    if thermal or board.contract.thermal or prior_state:
+        if thermal and thermal.verdict != Verdict.VERIFIED:
+            verdicts.append(thermal.verdict)
+        else:
+            devices, state, violations, token = evaluate_thermal_coupling(
+                board,
+                canonical,
+                field_model,
+                parts=parts,
+                prior_state=prior_state,
+                max_iterations=max_iterations,
+                damping_alpha=damping_alpha,
+                tol_k=tol_k,
+            )
+            if violations:
+                verdicts.append(Verdict.FAILED)
+            if not state.converged:
+                verdicts.append(Verdict.INCONCLUSIVE)
+            if thermal.max_board_temp_k is not None:
+                peak = thermal.max_board_temp_k
+                exceeded = board.contract.thermal and peak > board.contract.thermal.max_board_temp_mk / 1000
+                verdict = Verdict.FAILED if exceeded else thermal.verdict
+                verdicts.append(verdict)
+                metrics.append(
+                    PhysicsMetric(
+                        key=thermal.observable_key,
+                        domain="thermal",
+                        value=peak,
+                        unit="K",
+                        verdict=verdict,
+                        method=thermal.solver_backend,
+                        fidelity_mode=thermal.fidelity_mode,
+                        provenance_tier=board.stackup.provenance,
+                        error_bounds=bounds("K", peak, thermal.temp_error_bounds),
+                        notes=thermal.notes if thermal.temp_error_bounds else [*thermal.notes, NUMERIC_ONLY],
+                    )
+                )
+            for d in devices:
+                metric(
+                    f"thermal:{d.refdes}:tj",
+                    "thermal",
+                    d.t_junction_k,
+                    "K",
+                    d,
+                    "JEDEC 2R Picard",
+                    mode=thermal.fidelity_mode,
+                    tier=provenance(by_id[d.component_id]),
+                )
+                if d.margin_k is not None:
+                    metric(
+                        f"thermal:{d.refdes}:margin",
+                        "thermal",
+                        d.margin_k,
+                        "K",
+                        d,
+                        "Tj limit minus Tj",
+                        mode=thermal.fidelity_mode,
+                        tier=provenance(by_id[d.component_id]),
+                    )
+    pdn = []
+    if field_model.pdn_ports or board.contract.pdn_ports:
+        pdn = evaluate_pdn_impedances(board, canonical, field_model, parts=parts)
+        for port, e in zip(pdn, field_model.pdn_ports, strict=True):
+            metric(
+                port.observable_key,
+                "pi",
+                port.z_peak_ohm,
+                "ohm",
+                port,
+                "Direct differential PDN",
+                mode=e.fidelity_mode,
+                tier=provenance(*(by_id[cid] for cid in port.attached_decap_ids)),
+            )
+    cases = []
+    owners = {}
+    for component in board.components:
+        part = (parts or {}).get(component.part_id)
+        if part:
+            if part.spice_models:
+                owners[circuit_case_id(component)] = component
+            for endpoint in part.ibis_endpoints:
+                owners[circuit_case_id(component, endpoint)] = component
+    if field_model.dc_rails or board.contract.dc_rails or owners:
+        cases = evaluate_operating_points(board, field_model, parts=parts)
+        for case in cases:
+            owner = owners.get(case.case_id)
+            ibis = owner is not None and case.case_id.startswith("ibis:")
+            tier = provenance(owner) if owner else board.stackup.provenance
+            method = "IBIS 50 ohm load line" if ibis else "ngspice DC" if owner else "Signed DC rail"
+            for node, v in case.node_voltages_v.items():
+                metric(
+                    f"{case.case_id}:{node}",
+                    "si" if ibis else "dc",
+                    v,
+                    "V",
+                    case,
+                    method,
+                    tier=tier,
+                )
+    return PhysicsMetrics(
+        board_id=board.board_id,
+        board_ir_sha256=field_model.board_ir_sha256,
+        thermal_token=token,
+        metrics=metrics,
+        device_thermals=devices,
+        pdn_impedances=pdn,
+        operating_points=cases,
+        final_coupled_state=state,
+        thermal_runaway_detected=bool(violations),
+        candidate_violations=violations,
+        overall_verdict=_overall(verdicts),
+    )
