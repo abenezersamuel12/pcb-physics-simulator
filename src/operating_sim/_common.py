@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import os
 from pathlib import Path
 
 from schemas.errors import AssumptionViolation, HypothesisId, ProvenanceTier, Verdict
@@ -22,14 +23,42 @@ def verified(part, part_id):
     )
 
 
+def _contained(root: Path, rel: Path) -> Path:
+    try:
+        base = root.resolve()
+        candidate = (base / rel).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise AssumptionViolation(HypothesisId.H02, f"Cannot resolve data path {rel}") from exc
+    require(candidate.is_relative_to(base), f"Data path escapes root: {rel}")
+    return candidate
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError as exc:
+        raise AssumptionViolation(HypothesisId.H02, f"Cannot access {path}") from exc
+
+
 def data_path(relative):
     """B1 stores paths relative to pcb-data. Workers may run outside the repository."""
     path = Path(relative)
     if path.is_absolute():
         return path
-    if path.parts[:1] != ("pcb-data",):
-        path = Path("pcb-data") / path
-    return path if path.is_file() else Path(__file__).resolve().parents[2] / path
+    stripped = Path(*path.parts[1:]) if path.parts[:1] == ("pcb-data",) else path
+    require(".." not in stripped.parts, f"Relative traversal rejected in data path: {relative}")
+    env_root = os.environ.get("PCB_DATA_DIR")
+    if env_root:
+        return _contained(Path(env_root), stripped)
+    docker_root = Path("/parts_data")
+    if docker_root.is_dir():
+        candidate = _contained(docker_root, stripped)
+        if _safe_is_file(candidate):
+            return candidate
+    cwd_candidate = _contained(Path("pcb-data"), stripped)
+    if _safe_is_file(cwd_candidate):
+        return cwd_candidate
+    return _contained(Path(__file__).resolve().parents[2] / "pcb-data", stripped)
 
 
 def source_path(source):
@@ -37,11 +66,11 @@ def source_path(source):
 
 
 def source_bytes(source):
-    path = source_path(source)
     try:
+        path = source_path(source)
         data = path.read_bytes()
     except OSError as exc:
-        raise AssumptionViolation(HypothesisId.H02, f"Cannot read {path}") from exc
+        raise AssumptionViolation(HypothesisId.H02, f"Cannot read {source.source_path}") from exc
     require(hashlib.sha256(data).hexdigest() == source.sha256, f"Model digest mismatch: {path}")
     return data
 

@@ -15,6 +15,7 @@ import selectors
 import platform
 import posixpath
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,83 @@ class _CatalogMount(NamedTuple):
     manifest_sha256: str
     device: int
     inode: int
+    raw_models_path: str | None = None
+    raw_models_fingerprint: str | None = None
+
+
+def _scan_raw_models(raw_dir: Path, stage_to: Path | None = None) -> tuple[str, str]:
+    """Validate regular-file containment (zero symlinks/FIFOs) and optionally stage 0o755/0o644."""
+    try:
+        root_stat = os.lstat(raw_dir)
+    except OSError as exc:
+        raise AssumptionViolation("H-02", "Host raw_models directory unavailable") from exc
+    if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+        raise AssumptionViolation("H-02", "raw_models must be a regular directory, not a symlink")
+    try:
+        root = raw_dir.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise AssumptionViolation("H-02", "Host raw_models directory unresolvable") from exc
+    if "," in str(root):
+        raise AssumptionViolation("H-02", "Invalid Docker raw_models mount path")
+    digest = hashlib.sha256()
+    digest.update(f"root:{root_stat.st_dev}:{root_stat.st_ino}\n".encode())
+    if stage_to is not None:
+        stage_to.mkdir(mode=0o755, parents=True, exist_ok=True)
+        stage_to.chmod(0o755)
+
+    def _on_walk_err(exc: OSError) -> None:
+        raise AssumptionViolation("H-02", f"Cannot traverse raw_models: {exc.filename}") from exc
+
+    for cur, dirs, files in os.walk(root, topdown=True, onerror=_on_walk_err, followlinks=False):
+        dirs.sort()
+        files.sort()
+        cur_path = Path(cur)
+        rel_dir = cur_path.relative_to(root)
+        for name in dirs:
+            dpath = cur_path / name
+            try:
+                st = os.lstat(dpath)
+            except OSError as exc:
+                raise AssumptionViolation("H-02", f"Cannot inspect raw_models dir: {name}") from exc
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise AssumptionViolation("H-02", f"Symlink or non-directory rejected in raw_models: {name}")
+            try:
+                resolved = dpath.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise AssumptionViolation("H-02", f"Cannot resolve raw_models dir: {name}") from exc
+            if not resolved.is_relative_to(root):
+                raise AssumptionViolation("H-02", f"raw_models directory escapes root: {name}")
+            rel = (rel_dir / name).as_posix()
+            digest.update(f"D:{rel}:{st.st_dev}:{st.st_ino}\n".encode())
+            if stage_to is not None:
+                dest_dir = stage_to / rel_dir / name
+                dest_dir.mkdir(mode=0o755, exist_ok=True)
+                dest_dir.chmod(0o755)
+        for name in files:
+            fpath = cur_path / name
+            try:
+                st = os.lstat(fpath)
+            except OSError as exc:
+                raise AssumptionViolation("H-02", f"Cannot inspect raw_models file: {name}") from exc
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise AssumptionViolation("H-02", f"Symlink or special file rejected in raw_models: {name}")
+            try:
+                resolved = fpath.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise AssumptionViolation("H-02", f"Cannot resolve raw_models file: {name}") from exc
+            if not resolved.is_relative_to(root):
+                raise AssumptionViolation("H-02", f"raw_models file escapes root: {name}")
+            rel = (rel_dir / name).as_posix()
+            digest.update(f"F:{rel}:{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+            if stage_to is not None:
+                try:
+                    payload = fpath.read_bytes()
+                except OSError as exc:
+                    raise AssumptionViolation("H-02", f"Cannot read raw_models file: {name}") from exc
+                dest = stage_to / rel_dir / name
+                dest.write_bytes(payload)
+                dest.chmod(0o644)
+    return str(root), digest.hexdigest()
 
 
 class WarmWorkerPool:
@@ -273,6 +351,7 @@ class WarmWorkerPool:
             ).strip()
             self._name = "pcb-" + path_key(uuid.uuid4().hex)
             mount = self._mount.path if self._mount else None
+            raw_models = Path(self._mount.raw_models_path) if (self._mount and self._mount.raw_models_path) else None
             cache_dir = Path.home() / "Library/Caches/colima"
             if mount and "/.colima/" in self.env.get("DOCKER_HOST", "") and cache_dir.is_dir():
                 # Restricted Colima profiles expose the cache but not the Mac home.
@@ -286,6 +365,16 @@ class WarmWorkerPool:
                 if staged_sha != self._mount.manifest_sha256:
                     raise InfraViolation("IV-REPLAY-DRIFT", "Catalog changed during staging")
                 mount = snapshot
+                if raw_models is not None:
+                    raw_snap = Path(self._catalog_stage.name) / "raw_models"
+                    _, staged_raw_fp = _scan_raw_models(raw_models, stage_to=raw_snap)
+                    if staged_raw_fp != self._mount.raw_models_fingerprint:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "raw_models changed during staging")
+                    raw_models = raw_snap
+            if mount and "," in str(mount):
+                raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
+            if raw_models and "," in str(raw_models):
+                raise AssumptionViolation("H-02", "Invalid Docker raw_models mount path")
             cmd = [
                 "docker",
                 "run",
@@ -309,6 +398,16 @@ class WarmWorkerPool:
                 "-i",
                 "--rm",
                 *(["--mount", f"type=bind,src={mount},dst=/parts_catalog,readonly"] if mount else []),
+                *(
+                    [
+                        "--mount",
+                        f"type=bind,src={raw_models},dst=/parts_data/raw_models,readonly",
+                        "-e",
+                        "PCB_DATA_DIR=/parts_data",
+                    ]
+                    if raw_models
+                    else []
+                ),
                 self.container_digest,
                 "python3",
                 *args,
@@ -412,7 +511,11 @@ class WarmWorkerPool:
                 except (OSError, RuntimeError) as exc:
                     raise AssumptionViolation("H-02", "Host parts catalog unavailable") from exc
                 # A bind mount pins the old directory even for a byte-identical replacement.
-                mount = _CatalogMount(str(root), manifest_sha, info.st_dev, info.st_ino)
+                raw_path = raw_fp = None
+                sibling_raw = root.parent / "raw_models"
+                if sibling_raw.exists() or sibling_raw.is_symlink():
+                    raw_path, raw_fp = _scan_raw_models(sibling_raw)
+                mount = _CatalogMount(str(root), manifest_sha, info.st_dev, info.st_ino, raw_path, raw_fp)
                 if "," in mount.path:
                     raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
                 config["parts_catalog_dir"] = "/parts_catalog"
