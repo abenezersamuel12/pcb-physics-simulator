@@ -13,12 +13,17 @@ import os
 from pathlib import Path
 import selectors
 import platform
+import posixpath
 import signal
 import subprocess
 import sys
+import tempfile
 from threading import Lock
 import time
+from typing import NamedTuple
 import uuid
+
+from schemas.errors import AssumptionViolation, InfraViolation
 
 
 def path_key(key: str) -> str:
@@ -30,8 +35,32 @@ def execution_config(config):
     return dict(values, render_enabled=bool(config.render_out_dir))
 
 
+def _image_catalog(catalog):
+    norm = posixpath.normpath(catalog)
+    if norm == "/work" or norm.startswith("/work/"):
+        return norm
+    if catalog.startswith("/work/"):
+        raise AssumptionViolation("H-02", "Catalog path escapes /work")
+    return None
+
+
 def config_sha256(config):
-    payload = json.dumps(execution_config(config), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    values = execution_config(config)
+    catalog = config.parts_catalog_dir
+    # Image-internal catalogs are pinned by path and container digest. Bind mounts
+    # and local catalogs are pinned by content, independently of the mount point.
+    if catalog:
+        try:
+            identity = _image_catalog(catalog)
+            if identity is None:
+                root = Path(catalog).resolve(strict=True)
+                manifest = (root / "catalog_manifest.json").resolve(strict=True)
+                if manifest.is_relative_to(root) and manifest.is_file():
+                    identity = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            values["parts_catalog_dir"] = identity or "unavailable"
+        except (AssumptionViolation, OSError, ValueError, RuntimeError):
+            values["parts_catalog_dir"] = "unavailable"  # Keep failures sealable.
+    payload = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -184,6 +213,13 @@ def _publish(directory, files):
         dest.write_bytes(base64.b64decode(encoded, validate=True))
 
 
+class _CatalogMount(NamedTuple):
+    path: str
+    manifest_sha256: str
+    device: int
+    inode: int
+
+
 class WarmWorkerPool:
     """One serial reusable slot per transport. Failed requests retire the whole slot."""
 
@@ -192,6 +228,8 @@ class WarmWorkerPool:
             raise ValueError("unsupported worker mode")
         self.mode = mode
         self.image = docker_image
+        self._mount = self._catalog_stage = None
+        self._memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "6g"
         parents = Path(__file__).resolve().parents
         paths = [str(parents[2]), str(parents[1]), os.environ.get("PYTHONPATH", "")]
         self.env = dict(
@@ -234,6 +272,20 @@ class WarmWorkerPool:
                 text=True,
             ).strip()
             self._name = "pcb-" + path_key(uuid.uuid4().hex)
+            mount = self._mount.path if self._mount else None
+            cache_dir = Path.home() / "Library/Caches/colima"
+            if mount and "/.colima/" in self.env.get("DOCKER_HOST", "") and cache_dir.is_dir():
+                # Restricted Colima profiles expose the cache but not the Mac home.
+                from supervisor.multiphysics import _read_catalog
+
+                self._catalog_stage = tempfile.TemporaryDirectory(dir=cache_dir)
+                snapshot = Path(self._catalog_stage.name) / "catalog"
+                snapshot.mkdir()
+                snapshot.chmod(0o755)
+                _, staged_sha = _read_catalog(mount, snapshot)
+                if staged_sha != self._mount.manifest_sha256:
+                    raise InfraViolation("IV-REPLAY-DRIFT", "Catalog changed during staging")
+                mount = snapshot
             cmd = [
                 "docker",
                 "run",
@@ -246,9 +298,9 @@ class WarmWorkerPool:
                 "--security-opt",
                 "no-new-privileges",
                 "--memory",
-                "3g",
+                self._memory,
                 "--memory-swap",
-                "3g",
+                self._memory,
                 "--cpus",
                 "2",
                 "--pids-limit",
@@ -256,6 +308,7 @@ class WarmWorkerPool:
                 "--init",
                 "-i",
                 "--rm",
+                *(["--mount", f"type=bind,src={mount},dst=/parts_catalog,readonly"] if mount else []),
                 self.container_digest,
                 "python3",
                 *args,
@@ -324,6 +377,10 @@ class WarmWorkerPool:
                 return clean and gone, zombies
             return clean, 0
         finally:
+            self._mount = None
+            if self._catalog_stage:
+                self._catalog_stage.cleanup()
+                self._catalog_stage = None
             if proc:
                 proc.stdin.close()
                 proc.stdout.close()
@@ -335,14 +392,46 @@ class WarmWorkerPool:
         with self._lock:
             return self._stop()
 
+    def _docker_solve(self, request):
+        # Recreate a ping-only M1 slot or one holding a different immutable mount.
+        config = dict(request["config"])
+        catalog = config.get("parts_catalog_dir")
+        mount = None
+        if catalog is not None:
+            internal = _image_catalog(catalog)
+            if internal:
+                config["parts_catalog_dir"] = internal
+            else:
+                from supervisor.multiphysics import _read_catalog
+
+                # Validate on the host before launch, even for an existing Colima snapshot.
+                _, manifest_sha = _read_catalog(catalog)
+                try:
+                    root = Path(catalog).resolve(strict=True)
+                    info = root.stat()
+                except (OSError, RuntimeError) as exc:
+                    raise AssumptionViolation("H-02", "Host parts catalog unavailable") from exc
+                # A bind mount pins the old directory even for a byte-identical replacement.
+                mount = _CatalogMount(str(root), manifest_sha, info.st_dev, info.st_ino)
+                if "," in mount.path:
+                    raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
+                config["parts_catalog_dir"] = "/parts_catalog"
+        if self._proc and (self._memory != "6g" or self._mount != mount):
+            if not self._stop()[0]:
+                raise RuntimeError("Failed to retire previous Docker worker")
+        self._memory, self._mount = "6g", mount
+        return dict(request, config=config)
+
     def request(self, request, *, timeout_s=120.0):
-        if not math.isfinite(timeout_s) or timeout_s <= 0:
-            raise ValueError("finite positive timeout required")
+        if not 0 < timeout_s <= 1200.0:
+            raise ValueError("timeout must be positive and at most 1200 seconds")
         deadline = time.monotonic() + timeout_s
         if not self._lock.acquire(timeout=timeout_s):
             raise WorkerFailure("worker queue deadline exceeded")
         responded = False
         try:
+            if self.mode == "docker" and request["op"] == "solve":
+                request = self._docker_solve(request)
             if self._proc is None:
                 self._start(deadline)
             frame = dict(request, timeout_s=_remaining(deadline), container_digest=self.container_digest)
@@ -362,7 +451,7 @@ class WarmWorkerPool:
             return reply
         except BaseException as exc:
             clean, zombies = self._stop(responded=responded)
-            if not isinstance(exc, Exception):
+            if not isinstance(exc, Exception) or isinstance(exc, (AssumptionViolation, InfraViolation)):
                 raise
             reason = "worker deadline exceeded" if isinstance(exc, TimeoutError) else str(exc)
             raise WorkerFailure(reason, clean, zombies) from exc
@@ -384,13 +473,14 @@ class WarmWorkerPool:
             config=execution_config(config),
             git_commit_sha=commit,
         )
+        expected_config = config_sha256(config)
         reply = self.request(request, timeout_s=config.timeout_s)
         try:
             bundle = FactsBundle.model_validate(reply["bundle"])
             if (
                 bundle.sealed_token != seal_facts_bundle(bundle)[0].sealed_token
                 or bundle.receipt.board_ir_sha256 != hashlib.sha256(raw).hexdigest()
-                or bundle.receipt.config_sha256 != config_sha256(config)
+                or bundle.receipt.config_sha256 != expected_config
                 or bundle.receipt.container_digest != self.container_digest
                 or bundle.receipt.git_commit_sha != commit
                 or bundle.receipt.fidelity_mode != config.fidelity_mode

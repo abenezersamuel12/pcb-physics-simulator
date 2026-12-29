@@ -29,16 +29,28 @@ def _probe(code, *args):
         return False
 
 
-def doctor():
+def doctor(include_m2=False):
     lib = os.getenv("CLIPPER2_LIB_PATH", "/opt/clipper2/libclipper2_nm.so")
     checks = {
         "clipper2": _probe("import ctypes,sys; ctypes.CDLL(sys.argv[1]).clipper2_boolean_polytree64", lib),
         "ngspice": bool(shutil.which("ngspice")),
         "ibischk7": bool(shutil.which(os.getenv("IBISCHK_BIN", "ibischk7"))),
     }
-    for module in ("gmsh", "skfem", "skrf", "shapely", "pydantic", "PIL"):
+    modules = ["gmsh", "skfem", "skrf", "shapely", "pydantic", "PIL"]
+    if include_m2:
+        for key, binary in (("elmer", "ElmerSolver"), ("openems", "openEMS"), ("nf2ff", "nf2ff")):
+            checks[key] = bool(shutil.which(binary))
+        modules.extend(["palace_solver", "h5py"])
+    for module in modules:
         checks[module] = _probe("import importlib,sys; importlib.import_module(sys.argv[1])", module)
     return checks
+
+
+def _domain_mode(value):
+    domain, _, mode = value.partition("=")
+    if domain not in {"thermal", "si", "pi", "rf", "dc"} or mode not in FidelityMode:
+        raise argparse.ArgumentTypeError("expected domain=mode, for example thermal=2d_only")
+    return domain, FidelityMode(mode)
 
 
 def _parser():
@@ -50,6 +62,11 @@ def _parser():
     simulate.add_argument("--telemetry", type=Path)
     simulate.add_argument("--render-dir")
     simulate.add_argument("--fidelity", choices=list(FidelityMode), default=FidelityMode.TWO_D_ONLY)
+    simulate.add_argument(
+        "--domain-fidelity", action="append", type=_domain_mode, default=[], metavar="DOMAIN=MODE"
+    )
+    simulate.add_argument("--parts-catalog")
+    simulate.add_argument("--max-electrothermal-iters", type=int, default=12)
     simulate.add_argument("--mode", choices=("inprocess", "subprocess", "docker"), default="subprocess")
     simulate.add_argument("--docker-image", default="blank-slate-pcb-sim:m1")
     simulate.add_argument("--docker-host")
@@ -62,13 +79,15 @@ def _parser():
     render.add_argument("board", type=Path)
     render.add_argument("--require-canonical", action="store_true")
     render.add_argument("--out-dir", required=True, type=Path)
-    commands.add_parser("doctor").add_argument("--json", action="store_true")
+    doctor_cmd = commands.add_parser("doctor")
+    doctor_cmd.add_argument("--json", action="store_true")
+    doctor_cmd.add_argument("--include-m2", action="store_true")
     return parser
 
 
 def _run(args):
     if args.command == "doctor":
-        checks = doctor()
+        checks = doctor(include_m2=args.include_m2)
         if args.json:
             print(json.dumps(checks, sort_keys=True))
         else:
@@ -77,7 +96,12 @@ def _run(args):
         return int(not all(checks.values()))
     raw = args.board.read_bytes()
     if args.command == "simulate":
+        if not 0 < args.timeout <= 1200.0:
+            raise ValueError("timeout must be positive and at most 1200 seconds")
         config = SimulationRequestConfig(
+            domain_fidelity=dict(args.domain_fidelity),
+            parts_catalog_dir=args.parts_catalog,
+            max_electrothermal_iters=args.max_electrothermal_iters,
             fidelity_mode=args.fidelity,
             render_out_dir=args.render_dir,
             timeout_s=args.timeout,

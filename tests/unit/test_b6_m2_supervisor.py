@@ -1,0 +1,933 @@
+"""B6 protocol witnesses and cold replay of a modeled, synthetic heater board."""
+
+import base64
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from operating_sim import simulator
+from schemas.board_ir import dumps_canonical_board_ir, loads_strict_board_ir
+from schemas.coupled_state import PhysicsMetrics
+from schemas.errors import AssumptionViolation, InfraViolation, SkipReason, Verdict
+from schemas.facts_bundle import dumps_canonical_facts_bundle, seal_facts_bundle
+from schemas.field_model import FieldModel
+from schemas.interfaces import SimulationRequestConfig
+from supervisor import cli, runner, worker_entry, worker_pool
+from supervisor.multiphysics import load_parts_catalog
+from supervisor.worker_pool import WarmWorkerPool, config_sha256
+from test_b6_supervisor import board_input, bounds, check_fixture, compile_fixture, decode, extract_fixture
+
+
+def study(*, active=False, mixed=False):
+    data = json.loads(board_input())
+    contract = data["contract"]
+    contract["thermal"] = dict(study_id="t", couple_dc_joule_heat=True)
+    if active:
+        data["components"][0].update(
+            dissipation_uw=100000,
+            r_theta_jb_mk_per_w=10000,
+            r_theta_jc_bot_mk_per_w=5000,
+            tj_max_mk=400000,
+            power_temp_coeff_ppm_per_k=1000,
+        )
+    if mixed:
+        contract.update(
+            si_routes=[
+                dict(
+                    route_id="s",
+                    net_id=3,
+                    companion_net_id=2,
+                    layer_id=1,
+                    trace_width_nm=50000,
+                    length_nm=100000,
+                )
+            ],
+            pdn_ports=[dict(port_id="p", supply_net_id=2, return_net_id=1, pos_terminal=4, neg_terminal=1)],
+            rf_ports=[dict(port_id="r", feed_net_id=2, return_net_id=1, feed_terminal=4, return_terminal=1)],
+        )
+    return data
+
+
+def run(data, *, transform=None, operate=None, config=None, severed=()):
+    def compile_board(*args, **kwargs):
+        c = compile_fixture(*args, **kwargs)
+        c.board_id = args[0].board_id
+        c.topology = SimpleNamespace(components=[], component_attachments=[])
+        return c
+
+    def extract(board, canonical, build, *, coupled_state=None, domain_fidelity=None, **kwargs):
+        facts = extract_fixture(board, canonical, build, **kwargs).model_dump()
+        if board.contract.thermal:
+            facts["thermal_field"] = dict(
+                study_id="t",
+                observable_key="thermal:t",
+                solver_backend="fixture",
+                verdict="VERIFIED",
+                ambient_temp_k=298.15,
+                mean_board_temp_k=300.0,
+                max_board_temp_k=305.0,
+                temp_error_bounds=bounds("K"),
+                pad_temperatures_k={board.components[0].refdes: 303.0},
+            )
+        if transform:
+            transform(facts, coupled_state, domain_fidelity)
+        return FieldModel.model_validate(facts)
+
+    b = runner.run_pipeline_stages(
+        json.dumps(data).encode(),
+        config or SimulationRequestConfig(),
+        platform_arch="fixture",
+        container_digest="local",
+        git_commit_sha="fixture",
+        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_board),
+        buildability_mod=SimpleNamespace(check_buildability=lambda *a: check_fixture(*a, severed=severed)),
+        extractor_mod=SimpleNamespace(extract_fields=extract),
+        operating_mod=SimpleNamespace(simulate_operating_point=operate) if operate else None,
+    )
+    assert seal_facts_bundle(b)[0] == b
+    ledger = b.accounting
+    assert Counter(ledger.expected_ids) == Counter(
+        ledger.verified_ids + ledger.failed_ids + ledger.held_ids + ledger.contract_excluded_ids
+    )
+    return b
+
+
+@pytest.mark.parametrize("ref", ["J1", "board:mean", "layer:1"])
+def test_damped_picard_external_feedback(ref):
+    feedback, priors, controls = [], [], []
+
+    def observe(facts, state, modes):
+        feedback.append(state)
+
+    def step(*args, **kw):
+        priors.append(kw["prior_state"])
+        controls.append((kw["max_iterations"], kw["damping_alpha"], kw["tol_k"]))
+        return simulator.simulate_operating_point(*args, **kw)
+
+    data = study(active=True)
+    data["components"][0]["refdes"] = ref
+    config = SimulationRequestConfig(
+        max_electrothermal_iters=15, damping_alpha=0.4, electrothermal_tol_k=0.002
+    )
+    b = run(data, transform=observe, operate=step, config=config)
+    assert b.overall_verdict == Verdict.VERIFIED
+    state = b.physics_metrics.final_coupled_state
+    assert state.converged and state.iteration_idx == len(priors) == len(feedback) > 1
+    assert set(controls) == {(15, 0.4, 0.002)}
+    assert feedback[0] is priors[0] is None
+    assert priors[1].temperature_field_k == {ref: 304.0}
+    assert feedback[1].temperature_field_k == {"board:mean": 300.0}
+    assert feedback[1].device_power_map_w == priors[1].device_power_map_w
+    assert feedback[1].device_power_map_w[ref] == pytest.approx(0.1 * (1 + 0.4 * 0.001 * (304 - 298.15)))
+    assert {"thermal:t:max_board_temp_k", f"thermal:{ref}:tj", f"thermal:{ref}:margin"} <= {
+        m.key for m in b.metrics if m.error_bounds
+    }
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_copper_self_heating_and_peak_residual(limit):
+    calls = []
+
+    def copper(facts, state, modes):
+        calls.append(state)
+        if state:
+            facts["thermal_field"]["max_board_temp_k"] = 306.0
+
+    b = run(study(), transform=copper, config=SimulationRequestConfig(max_electrothermal_iters=limit))
+    assert len(calls) == limit
+    assert all(s.temperature_field_k == {"board:mean": 300.0} and not s.device_power_map_w for s in calls[1:])
+    assert b.physics_metrics.final_coupled_state.converged == (limit == 3)
+    if limit == 3:
+        assert b.overall_verdict == Verdict.VERIFIED
+    else:
+        assert b.overall_verdict == Verdict.INCONCLUSIVE
+        assert b.accounting.held_ids == ["thermal:t"]
+        assert all(m.verdict != Verdict.VERIFIED for m in b.metrics if m.domain == "thermal")
+
+
+def test_device_residual_and_device_failure():
+    b = run(study(active=True), config=SimulationRequestConfig(max_electrothermal_iters=1))
+    assert b.overall_verdict == Verdict.INCONCLUSIVE and b.accounting.held_ids == ["thermal:t"]
+    data = study(active=True)
+    data["components"][0]["tj_max_mk"] = 300000
+    b = run(data)
+    assert b.overall_verdict == Verdict.FAILED and b.accounting.failed_ids == ["thermal:t"]
+    assert not b.physics_metrics.thermal_runaway_detected
+
+
+@pytest.mark.parametrize("state_only", [True, False])
+def test_runaway_immediate(state_only):
+    calls = []
+
+    def hot(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"]["max_board_temp_k"] = 501.0
+
+    def step(*args, **kwargs):
+        physics = simulator.simulate_operating_point(*args, **kwargs)
+        return physics.model_copy(
+            update=dict(
+                thermal_runaway_detected=not state_only,
+                candidate_violations=[] if state_only else physics.candidate_violations * 2,
+            )
+        )
+
+    b = run(study(), transform=hot, operate=step)
+    assert calls == [None]
+    assert b.overall_verdict == Verdict.FAILED and b.accounting.failed_ids == ["thermal:t"]
+    assert [v["code"] for v in b.candidate_violations] == ["CV-THERMAL-RUNAWAY"]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_thermal_skipped(missing):
+    calls = []
+
+    def skip(facts, state, modes):
+        calls.append(state)
+        if missing:
+            facts["thermal_field"] = None
+        else:
+            facts["thermal_field"].update(verdict="SKIPPED", skip_reason="FIDELITY_MODE_EXCLUDED")
+
+    b = run(study(), transform=skip)
+    assert calls == [None] and not b.infra_events
+    assert b.overall_verdict == Verdict.INCONCLUSIVE
+    assert b.accounting.skip_reasons == {
+        "thermal:t": SkipReason.INFRA_OUTAGE if missing else SkipReason.FIDELITY_MODE_EXCLUDED
+    }
+
+
+def mixed_fields(facts, state, modes):
+    base = dict(solver_backend="fixture", verdict="VERIFIED")
+    facts.update(
+        si_lines=[
+            dict(
+                **base,
+                route_id="s",
+                observable_key="si:s",
+                net_id=3,
+                companion_net_id=2,
+                z0_ohm=50.0,
+                z_diff_ohm=98.0,
+                z0_error_bounds=bounds("ohm"),
+            )
+        ],
+        pdn_ports=[
+            dict(
+                **base,
+                port_id="p",
+                observable_key="pdn:p",
+                supply_net_id=2,
+                return_net_id=1,
+                fidelity_mode=modes["pi"],
+                l_loop_h=1e-9,
+                c_diff_f=1e-10,
+                r_dc_ohm=0.01,
+                impedance_error_bounds=bounds("ohm"),
+            )
+        ],
+        rf_ports=[
+            dict(
+                **base,
+                port_id="r",
+                observable_key="rf:r",
+                fidelity_mode=modes["rf"],
+                f_res_ghz=2.0,
+                s11_min_db=-18.0,
+                realized_gain_dbi=2.5,
+                kurokawa_max_sv=1.02,
+                rf_error_bounds=bounds("|S|"),
+            )
+        ],
+    )
+
+
+ROI = SimulationRequestConfig(domain_fidelity={"pi": "2d_plus_3d_roi", "rf": "2d_plus_3d_roi"})
+
+
+def test_mixed_complete_and_metric_merge():
+    def step(*args, **kw):
+        p = simulator.simulate_operating_point(*args, **kw)
+        op = p.metrics[0].model_copy(update={"key": "op:signal"})
+        duplicate = op.model_copy(update={"key": "dc:V_OUT+:voltage_drop_v", "value": 999.0})
+        return p.model_copy(update={"metrics": [*p.metrics, op, duplicate]})
+
+    b = run(study(mixed=True), transform=mixed_fields, operate=step, config=ROI)
+    assert b.overall_verdict == Verdict.VERIFIED, (b.infra_events, b.assumption_violations)
+    assert b.accounting.verified_ids[-4:] == ["thermal:t", "si:s", "pi:p", "rf:r"]
+    by_key = {m.key: m for m in b.metrics}
+    assert [m.key for m in b.metrics] == sorted(by_key)
+    assert by_key["dc:V_OUT+:voltage_drop_v"].value == 0.001
+    for key in [
+        "si:s:z0_ohm",
+        "si:s:z_diff_ohm",
+        "pi:p:l_loop_h",
+        "pi:p:c_diff_f",
+        "pi:p:z_peak_ohm",
+        "rf:r:f_res_ghz",
+        "rf:r:s11_min_db",
+        "rf:r:realized_gain_dbi",
+        "op:signal",
+    ]:
+        assert by_key[key].error_bounds and by_key[key].value is not None
+
+
+def test_mixed_skips():
+    def skip(facts, state, modes):
+        mixed_fields(facts, state, dict(pi="2d_only", rf="2d_only"))
+        for field, reason in (
+            ("si_lines", "SKIPPED_BY_CONNECTIVITY_FAILURE"),
+            ("pdn_ports", "FIDELITY_MODE_EXCLUDED"),
+            ("rf_ports", "CONTRACT_EXCLUDED"),
+        ):
+            facts[field][0].update(verdict="SKIPPED", skip_reason=reason)
+
+    b = run(study(mixed=True), transform=skip, severed=("V_OUT-",))
+    assert b.accounting.failed_ids == ["build:connectivity"]
+    assert b.accounting.held_ids == ["dc:V_OUT-", "si:s", "pi:p"]
+    assert b.accounting.contract_excluded_ids == ["rf:r"]
+    assert b.accounting.skip_reasons == {
+        "dc:V_OUT-": "SKIPPED_BY_CONNECTIVITY_FAILURE",
+        "si:s": "SKIPPED_BY_CONNECTIVITY_FAILURE",
+        "pi:p": "FIDELITY_MODE_EXCLUDED",
+        "rf:r": "CONTRACT_EXCLUDED",
+    }
+
+
+@pytest.mark.parametrize("verdict", ["FAILED", "SKIPPED"])
+def test_impedance_overrules_field(verdict):
+    def step(*args, **kw):
+        p = simulator.simulate_operating_point(*args, **kw)
+        port = p.pdn_impedances[0].model_copy(
+            update=dict(verdict=Verdict(verdict), skip_reason=SkipReason.INFRA_OUTAGE)
+        )
+        return p.model_copy(update={"pdn_impedances": [port]})
+
+    b = run(study(mixed=True), transform=mixed_fields, operate=step, config=ROI)
+    if verdict == "FAILED":
+        assert b.accounting.failed_ids == ["pi:p"] and b.overall_verdict == Verdict.FAILED
+    else:
+        assert not any(m.domain == "pi" for m in b.metrics)
+        assert (
+            b.accounting.skip_reasons == {"pi:p": "INFRA_OUTAGE"}
+            and b.overall_verdict == Verdict.INCONCLUSIVE
+        )
+
+
+@pytest.mark.parametrize(
+    "field,change,key",
+    [
+        ("si_lines", {"z0_error_bounds": None}, "si:s"),
+        ("si_lines", {"z_diff_ohm": None}, "si:s"),
+        ("pdn_ports", {"impedance_error_bounds": None}, "pi:p"),
+        ("rf_ports", {"kurokawa_max_sv": 1.021}, "rf:r"),
+        ("rf_ports", {"observable_key": "rf:stale"}, "rf:r"),
+        ("rf_ports", {"s11_min_db": float("inf")}, "rf:r"),
+        ("si_lines", None, "si:s"),
+        ("rf_ports", {}, "rf:r"),
+    ],
+)
+def test_bad_mixed_result(field, change, key):
+    def bad(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        if change is None:
+            facts[field].clear()
+        elif not change:
+            facts[field] *= 2
+        else:
+            facts[field][0].update(change)
+
+    b = run(study(mixed=True), transform=bad, config=ROI)
+    assert b.overall_verdict == Verdict.FAILED and b.infra_events[0].code == "IV-ACCOUNTING"
+    assert key in b.accounting.held_ids
+
+
+@pytest.mark.parametrize("field", ["si_routes", "pdn_ports", "rf_ports"])
+def test_duplicate_contract(field):
+    data = study(mixed=True)
+    data["contract"][field] *= 2
+    b = run(data)
+    assert b.candidate_violations[0]["code"] == "CV-SCHEMA"
+    assert b.accounting.failed_ids == ["decode:board_ir"]
+
+
+def write_catalog(path, pairs=(("part", "mpn"),), spice=False):
+    path.mkdir(exist_ok=True)
+    entries = []
+    for part_id, mpn in pairs:
+        common = dict(
+            part_id=part_id,
+            mpn=mpn,
+            manufacturer="lab",
+            category="heater",
+            package_name="flat",
+            provenance_tier="explicit_hold",
+            overall_verdict="INCONCLUSIVE",
+        )
+        bundle = dict(common)
+        if spice:
+            source = dict(
+                source_kind="internal_authored",
+                source_name="test",
+                source_path="test",
+                sha256="0" * 64,
+                rights_tag="redistributable",
+            )
+            bundle.update(
+                spice_models=[
+                    dict(
+                        model_provenance=source,
+                        subckt_name="test",
+                        security_scan_passed=True,
+                        ngspice_version="44",
+                        behavioral_fixture="test",
+                        qualification_status="syntax_only_held",
+                        verdict="INCONCLUSIVE",
+                    )
+                ]
+            )
+        raw = json.dumps(bundle).encode()
+        name = part_id + ".json"
+        (path / name).write_bytes(raw)
+        entries.append(
+            dict(
+                **common,
+                bundle_relpath=name,
+                bundle_sha256=hashlib.sha256(raw).hexdigest(),
+                has_datasheet=False,
+                has_verified_ibis=False,
+                has_verified_touchstone=False,
+                has_behavioral_spice=False,
+            )
+        )
+    manifest = dict(
+        total_parts=len(pairs),
+        verified_parts=0,
+        inconclusive_parts=len(pairs),
+        failed_parts=0,
+        entries=entries,
+    )
+    (path / "catalog_manifest.json").write_text(json.dumps(manifest))
+    return manifest
+
+
+def test_catalog_aliases_and_receipt(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    pairs = [("one", "A"), ("two", "shared"), ("three", "shared"), ("four", "one")]
+    write_catalog(a, pairs)
+    write_catalog(b, pairs)
+    parts = load_parts_catalog(a)
+    assert set(parts) == {"one", "two", "three", "four", "A"}
+    assert parts["one"] is parts["A"]
+
+    def digest(path):
+        return config_sha256(SimulationRequestConfig(parts_catalog_dir=str(path)))
+
+    assert digest(a) == digest(b)
+    write_catalog(b)
+    assert digest(a) != digest(b)
+
+
+@pytest.mark.parametrize("fault", ["missing", "corrupt", "tamper", "escape", "symlink", "identity"])
+def test_broken_catalog(tmp_path, fault):
+    path = tmp_path / "catalog"
+    if fault != "missing":
+        manifest = write_catalog(path)
+        entry = manifest["entries"][0]
+        file = path / "part.json"
+        if fault == "corrupt":
+            manifest = {}
+        elif fault == "tamper":
+            file.write_bytes(file.read_bytes() + b" ")
+        elif fault == "identity":
+            entry["part_id"] = "wrong"
+        else:
+            file.rename(tmp_path / "outside")
+            if fault == "escape":
+                entry["bundle_relpath"] = "../outside"
+            else:
+                file.symlink_to(tmp_path / "outside")
+        (path / "catalog_manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises((AssumptionViolation, InfraViolation)):
+        load_parts_catalog(path)
+    b = run(json.loads(board_input()), config=SimulationRequestConfig(parts_catalog_dir=str(path)))
+    assert b.overall_verdict == Verdict.FAILED and (b.assumption_violations or b.infra_events)
+
+
+def test_operating_triggers_and_m1(monkeypatch, tmp_path):
+    calls = []
+
+    def step(board, canonical, fields, **kw):
+        calls.append(kw["parts"])
+        return PhysicsMetrics(
+            board_id=board.board_id, board_ir_sha256=fields.board_ir_sha256, overall_verdict="VERIFIED"
+        )
+
+    monkeypatch.setattr(simulator, "simulate_operating_point", step)
+    data = json.loads(board_input())
+    assert run(data).physics_metrics is None
+    assert run(data, operate=step).physics_metrics
+    config = SimulationRequestConfig(parts_catalog_dir=str(tmp_path))
+    write_catalog(tmp_path, spice=True)
+    assert run(data, config=config).physics_metrics is None
+    write_catalog(tmp_path, [("term", "T")], spice=True)
+    assert run(data, config=config).physics_metrics and calls[-1]["term"].spice_models
+    data = study(mixed=True)
+    del data["contract"]["thermal"]
+    assert run(data, transform=mixed_fields, config=ROI).physics_metrics
+    assert len(calls) == 3
+
+
+def heater():
+    """10 mm square, 10 mW device on a 4 mm copper pad above a cold plate."""
+    data = json.loads(board_input())
+    center = dict(x_nm=5000000, y_nm=5000000)
+    pad = dict(
+        pad_id=1,
+        component_id=1,
+        pin_id=1,
+        logical_pin_group_id=1,
+        pin_number="1",
+        net_id=1,
+        layer_ids=[3],
+        center=center,
+        shape="rect",
+        width_nm=4000000,
+        height_nm=4000000,
+    )
+    device = dict(
+        component_id=1,
+        refdes="U1",
+        part_id="heater",
+        side="top",
+        center=center,
+        pads=[pad],
+        dissipation_uw=10000,
+        r_theta_jb_mk_per_w=10000,
+        r_theta_jc_bot_mk_per_w=10000,
+        tj_max_mk=400000,
+        power_temp_coeff_ppm_per_k=10000,
+    )
+    data.update(
+        board_id="cold-replay",
+        components=[device],
+        contract=dict(thermal={}),
+        stackup=dict(
+            layers=[
+                dict(layer_id=i, name=str(i), kind=k, thickness_nm=t, z_bottom_nm=z)
+                for i, k, t, z in [
+                    (1, "copper", 35000, 0),
+                    (2, "dielectric", 1000000, 35000),
+                    (3, "copper", 35000, 1035000),
+                ]
+            ]
+        ),
+        thermal_boundary=dict(
+            top_convection_mode="fixed_h",
+            top_h_mw_per_m2k=0,
+            bottom_convection_mode="cold_plate",
+            cold_plate_temp_mk=298150,
+            radiation_enabled=False,
+        ),
+        outline=dict(
+            outer_ring=[
+                dict(x_nm=x * 10000000, y_nm=y * 10000000) for x, y in [(0, 0), (1, 0), (1, 1), (0, 1)]
+            ]
+        ),
+    )
+    return dumps_canonical_board_ir(loads_strict_board_ir(json.dumps(data))[0])
+
+
+def test_cold_replay_coupled(tmp_path):
+    raw = heater()
+    config = SimulationRequestConfig(timeout_s=1200.0, parts_catalog_dir=str(tmp_path))
+    write_catalog(tmp_path)
+    (tmp_path / "board.json").write_bytes(raw)
+    (tmp_path / "config.json").write_text(config.model_dump_json())
+    results = []
+    for i in range(3):
+        with WarmWorkerPool(mode="subprocess") as pool:
+            b, _ = pool.solve(raw, config, worker_pool.host_identity()[0])
+        payload = dumps_canonical_facts_bundle(b)
+        (tmp_path / f"facts-{i}.json").write_bytes(payload)
+        assert b.overall_verdict == Verdict.VERIFIED, (
+            b.infra_events,
+            b.assumption_violations,
+            b.candidate_violations,
+        )
+        assert b.physics_metrics.final_coupled_state.converged
+        assert b.physics_metrics.final_coupled_state.iteration_idx > 1
+        assert b.physics_metrics.device_thermals[0].t_junction_k > 298.15
+        assert b.receipt.config_sha256 == config_sha256(config)
+        results.append(payload)
+    assert results[0] == results[1] == results[2]
+    print(tmp_path, hashlib.sha256(results[0]).hexdigest())
+
+
+def test_docker_mount_and_deadline(monkeypatch, tmp_path):
+    write_catalog(tmp_path)
+    calls = []
+
+    def launch(cmd, **kwargs):
+        calls.append(cmd)
+        raise OSError("intercepted")
+
+    monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64)
+    monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
+    monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    with WarmWorkerPool(mode="docker", docker_host="unix:///fixture.sock") as pool:
+        with pytest.raises(ValueError):
+            pool.ping(timeout_s=1201.0)
+        config = SimulationRequestConfig(parts_catalog_dir=str(tmp_path), timeout_s=1200.0)
+        with pytest.raises(worker_pool.WorkerFailure):
+            pool.solve(board_input(), config, "fixture")
+        (cmd,) = calls
+        assert cmd[cmd.index("--memory") + 1] == cmd[cmd.index("--memory-swap") + 1] == "6g"
+        assert f"type=bind,src={tmp_path.resolve()},dst=/parts_catalog,readonly" in cmd
+        internal = "/work/pcb-data/parts_library"
+        frame = pool._docker_solve(dict(config=dict(parts_catalog_dir=internal)))
+        assert frame["config"]["parts_catalog_dir"] == internal and pool._mount is None
+
+
+def test_cli_options_and_doctor(monkeypatch, tmp_path):
+    path = tmp_path / "board.json"
+    path.write_bytes(board_input())
+    configs = []
+
+    def solve(raw, **kw):
+        configs.append(kw["config"])
+        return run(json.loads(raw)), None
+
+    monkeypatch.setattr(cli, "simulate_board_bytes", solve)
+    assert (
+        cli.main(
+            [
+                "simulate",
+                str(path),
+                "--timeout",
+                "1200",
+                "--domain-fidelity",
+                "thermal=2d_only",
+                "--domain-fidelity",
+                "pi=2d_plus_3d_roi",
+                "--max-electrothermal-iters",
+                "25",
+                "--parts-catalog",
+                "parts",
+            ]
+        )
+        == 0
+    )
+    assert configs == [
+        SimulationRequestConfig(
+            timeout_s=1200.0,
+            parts_catalog_dir="parts",
+            max_electrothermal_iters=25,
+            domain_fidelity={"thermal": "2d_only", "pi": "2d_plus_3d_roi"},
+        )
+    ]
+    assert cli.main(["simulate", str(path), "--timeout", "1201"]) == 2
+    monkeypatch.setattr(cli, "_probe", lambda *a: True)
+    assert cli.doctor(include_m2=True).keys() - cli.doctor().keys() == {
+        "elmer",
+        "openems",
+        "nf2ff",
+        "palace_solver",
+        "h5py",
+    }
+
+
+def test_runner_size():
+    assert len(Path(runner.__file__).read_text().splitlines()) < 300
+
+
+def test_palace_percent_impedance_retained_and_converted_at_peak():
+    def palace(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        facts["pdn_ports"][0]["impedance_error_bounds"] = dict(
+            e_numerical=3.0, e_model=4.0, e_dimensional=0.0, e_input=0.0, e_total=5.0, unit="%"
+        )
+
+    b = run(study(mixed=True), transform=palace, config=ROI)
+    assert b.overall_verdict == Verdict.VERIFIED
+    assert b.field_model.pdn_ports[0].impedance_error_bounds.unit == "%"
+    port = b.physics_metrics.pdn_impedances[0]
+    assert port.error_bounds.unit == "ohm"
+    for row in [port, *b.physics_metrics.metrics, *b.metrics]:
+        assert simulator.NUMERIC_ONLY not in row.notes
+    assert b.field_model.pdn_ports[0].r_dc_ohm == 0.01
+    assert port.error_bounds.e_total == pytest.approx(0.05 * port.z_peak_ohm)
+    assert port.error_bounds.e_model == pytest.approx(0.04 * port.z_peak_ohm)
+    by_key = {m.key: m for m in b.metrics}
+    assert by_key["pi:p:z_peak_ohm"].error_bounds == by_key["pdn:p"].error_bounds == port.error_bounds
+
+
+def test_colima_catalog_snapshot(monkeypatch, tmp_path):
+    host = tmp_path / "catalog"
+    write_catalog(host)
+    (host / "ignored.json").write_text("unrelated")
+    cache = tmp_path / "Library/Caches/colima"
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    snapshots = []
+
+    def launch(cmd, **kwargs):
+        mount = cmd[cmd.index("--mount") + 1]
+        snapshot = Path(mount.split("src=")[1].split(",")[0])
+        snapshots.append(snapshot)
+        assert load_parts_catalog(snapshot) == load_parts_catalog(host)
+        assert not (snapshot / "ignored.json").exists()
+        assert mount.endswith(",readonly")
+        raise OSError("intercepted")
+
+    monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64)
+    monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
+    monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
+        with pytest.raises(worker_pool.WorkerFailure, match="intercepted"):
+            pool.solve(board_input(), SimulationRequestConfig(parts_catalog_dir=str(host)), "fixture")
+    assert len(snapshots) == 1 and not snapshots[0].exists()
+
+
+def test_rejected_fields_gate_all_metric_aliases():
+    def reject(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        facts["dc_rails"][0]["resistance_error_bounds"] = None
+        facts["thermal_field"]["temp_error_bounds"] = None
+        facts["si_lines"][0]["z0_error_bounds"] = None
+        facts["pdn_ports"][0]["impedance_error_bounds"] = None
+        facts["rf_ports"][0]["kurokawa_max_sv"] = 1.1
+
+    def extra(*args, **kw):
+        p = simulator.simulate_operating_point(*args, **kw)
+        synthetic = [
+            p.metrics[0].model_copy(update=dict(key=key, domain=key.split(":")[0]))
+            for key in ["dc:V_OUT-:extra", "si:s:extra", "pi:p:extra", "rf:r:extra"]
+        ]
+        return p.model_copy(update={"metrics": [*p.metrics, *synthetic]})
+
+    b = run(study(active=True, mixed=True), transform=reject, operate=extra, config=ROI)
+    assert set(b.accounting.held_ids) == {"dc:V_OUT-", "thermal:t", "si:s", "pi:p", "rf:r"}
+    assert {"V_OUT-:load", "thermal:J1:tj", "pdn:p"} <= {m.key for m in b.physics_metrics.metrics}
+    assert "V_OUT+:load" in {m.key for m in b.metrics}
+    assert all(m.key.startswith(("dc:V_OUT+:", "V_OUT+:")) for m in b.metrics)
+
+
+@pytest.mark.parametrize("status", [Verdict.INCONCLUSIVE, Verdict.FAILED])
+def test_reconciled_rail_verdict_reaches_field_and_node_metrics(status):
+    def step(*args, **kw):
+        p = simulator.simulate_operating_point(*args, **kw)
+        cases = [
+            c.model_copy(update={"verdict": status}) if c.case_id == "V_OUT-" else c
+            for c in p.operating_points
+        ]
+        return p.model_copy(update={"operating_points": cases})
+
+    b = run(study(), operate=step)
+    measures = [m for m in b.metrics if m.key.startswith(("dc:V_OUT-:", "V_OUT-:"))]
+    assert len(measures) == 7 and all(m.verdict == status for m in measures)
+    assert b.overall_verdict == status
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "extra"])
+def test_pdn_result_must_cover_exact_contract(fault):
+    def step(*args, **kw):
+        p = simulator.simulate_operating_point(*args, **kw)
+        (port,) = p.pdn_impedances
+        extra = port.model_copy(update={"port_id": "ghost", "observable_key": "pdn:ghost"})
+        results = {"missing": [], "duplicate": [port, port], "extra": [port, extra]}
+        return p.model_copy(update={"pdn_impedances": results[fault]})
+
+    b = run(study(mixed=True), transform=mixed_fields, operate=step, config=ROI)
+    assert b.overall_verdict == Verdict.FAILED
+    assert b.infra_events[0].code == "IV-ACCOUNTING"
+    assert b.accounting.skip_reasons == {"pi:p": SkipReason.SCHEMA_INVALID}
+    assert not any(m.domain == "pi" for m in b.metrics)
+
+
+def test_hot_copper_without_joule_export():
+    data = study()
+    data["contract"]["thermal"]["couple_dc_joule_heat"] = False
+    calls = []
+
+    def hot(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"].update(mean_board_temp_k=358.15, max_board_temp_k=358.15)
+
+    b = run(data, transform=hot)
+    assert b.overall_verdict == Verdict.VERIFIED
+    assert len(calls) == 2 and calls[1].temperature_field_k == {"board:mean": 358.15}
+
+
+@pytest.mark.parametrize("limit", [1, 12])
+def test_first_power_shift_at_zero_junction_residual(limit):
+    data = study(active=True)
+    data["contract"]["dc_rails"] = []
+    calls = []
+
+    def hot(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"].update(
+            ambient_temp_k=358.15,
+            mean_board_temp_k=358.15,
+            max_board_temp_k=358.15,
+            pad_temperatures_k={"J1": 357.15},
+        )
+
+    b = run(data, transform=hot, config=SimulationRequestConfig(max_electrothermal_iters=limit))
+    state = b.physics_metrics.final_coupled_state
+    if limit == 1:
+        assert state.residual_k == pytest.approx(0.0) and not state.converged
+        assert b.overall_verdict == Verdict.INCONCLUSIVE
+    else:
+        assert b.overall_verdict == Verdict.VERIFIED
+        assert len(calls) > 1 and calls[1].device_power_map_w["J1"] == pytest.approx(0.1036)
+
+
+def test_rf_short_exception_keeps_build_connectivity():
+    from field_extractor.rf_openems_3d import extract_rf_ports
+    from schemas.canonical_board import NetShortPair
+    from test_b4_em_3d import coupon
+
+    rf_board, canonical = coupon(rf=True)
+    canonical.topology.cross_net_shorts.append(NetShortPair(net_a_id=1, net_b_id=2))
+
+    def short(facts, state, modes):
+        extract_rf_ports(rf_board, canonical)
+
+    b = run(study(mixed=True), transform=short, config=ROI)
+    assert b.candidate_violations[0]["code"] == "CV-SHORT"
+    assert "build:connectivity" in b.accounting.verified_ids
+    assert SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE not in b.accounting.skip_reasons.values()
+
+
+@pytest.mark.parametrize("code", ["IV-TIMEOUT", "IV-CONTAINER", "IV-REPLAY-DRIFT", "IV-OUTAGE"])
+def test_infra_fault_holds_only_pending_observables(code):
+    def timeout(facts, state, modes):
+        raise InfraViolation(code, "solver stopped")
+
+    b = run(study(mixed=True), transform=timeout, severed=("V_OUT-",))
+    (event,) = b.infra_events
+    assert event.code == code and event.stage == "multiphysics"
+    assert b.accounting.failed_ids == ["build:connectivity"]
+    assert b.accounting.skip_reasons == {
+        "dc:V_OUT-": SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE,
+        **dict.fromkeys(["dc:V_OUT+", "thermal:t", "si:s", "pi:p", "rf:r"], SkipReason.INFRA_OUTAGE),
+    }
+
+
+def test_large_malformed_input_rejected_without_child(monkeypatch):
+    raw = b" " * 1_240_000 + b'{"board_id":1.5}'
+    frame = dict(
+        op="solve",
+        raw=base64.b64encode(raw).decode(),
+        container_digest="local",
+        config=worker_pool.execution_config(SimulationRequestConfig()),
+        timeout_s=3.0,
+        git_commit_sha="fixture",
+    )
+    monkeypatch.setattr(worker_entry, "_disposable", lambda *args: pytest.fail("unexpected solve"))
+    b = worker_entry._dispatch(frame, None)["bundle"]
+    assert b["candidate_violations"][0]["code"] == "CV-SCHEMA"
+    assert b["receipt"]["board_ir_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert worker_entry._try_fast_reject({"raw": "A" * 2_500_001}) is None
+
+
+@pytest.mark.parametrize("fault", ["missing", "corrupt", "tampered"])
+def test_catalog_error_namespace_parity(fault, tmp_path, monkeypatch):
+    root = tmp_path / "parts"
+    if fault != "missing":
+        write_catalog(root)
+        if fault == "corrupt":
+            (root / "catalog_manifest.json").write_text("{")
+        else:
+            part = root / "part.json"
+            part.write_bytes(part.read_bytes() + b" ")
+    cfg = SimulationRequestConfig(parts_catalog_dir=str(root))
+    raw = heater()
+
+    def no_docker(pool, deadline):
+        if pool.mode == "docker":
+            raise RuntimeError("invalid host catalog reached Docker launch")
+        return original(pool, deadline)
+
+    original = WarmWorkerPool._start
+    monkeypatch.setattr(WarmWorkerPool, "_start", no_docker)
+    results = []
+    for mode, host in [
+        ("inprocess", None),
+        ("subprocess", None),
+        ("docker", "unix:///fixture.sock"),
+        ("docker", "unix:///test/.colima/test/docker.sock"),
+    ]:
+        b, _ = runner.simulate_board_bytes(raw, execution_mode=mode, config=cfg, docker_host=host)
+        assert b.overall_verdict == Verdict.FAILED and seal_facts_bundle(b)[0] == b
+        results.append((b.assumption_violations, b.infra_events, b.accounting))
+    assert all(r == results[0] for r in results)
+    assumptions, events, ledger = results[0]
+    if fault == "tampered":
+        assert not assumptions and [(e.code, e.stage) for e in events] == [("IV-REPLAY-DRIFT", "catalog")]
+        assert set(ledger.skip_reasons.values()) == {SkipReason.INFRA_OUTAGE}
+    else:
+        assert not events and [v["code"] for v in assumptions] == ["H-02"]
+
+
+def test_docker_internal_path_normalization_and_escape(monkeypatch):
+    with WarmWorkerPool(mode="docker") as pool:
+
+        def wire(path):
+            return pool._docker_solve(dict(config=dict(parts_catalog_dir=path)))["config"][
+                "parts_catalog_dir"
+            ]
+
+        assert wire("/work") == "/work"
+        assert wire("/work/sub/../models/") == "/work/models"
+        assert config_sha256(
+            SimulationRequestConfig(parts_catalog_dir="/work/sub/../models/")
+        ) == config_sha256(SimulationRequestConfig(parts_catalog_dir="/work/models"))
+        with pytest.raises(AssumptionViolation, match="H-02"):
+            wire("/work/../tmp/foo")
+        monkeypatch.setattr(runner, "shared_pool", lambda *a: pool)
+        monkeypatch.setattr(pool, "_start", lambda *a: pytest.fail("escaped path reached Docker"))
+        b, _ = runner.simulate_board_bytes(
+            heater(),
+            execution_mode="docker",
+            config=SimulationRequestConfig(parts_catalog_dir="/work/../tmp/foo"),
+        )
+        assert b.assumption_violations[0]["code"] == "H-02" and not b.infra_events
+
+
+@pytest.mark.parametrize("replacement", ["new_manifest", "new_inode", "in_place"])
+def test_docker_atomic_catalog_replacement(tmp_path, monkeypatch, replacement):
+    root = tmp_path / "current"
+    write_catalog(root)
+    if replacement == "new_inode":
+        write_catalog(tmp_path / "next")
+    else:
+        write_catalog(tmp_path / "next", [("new", "MPN")])
+    request = dict(config=dict(parts_catalog_dir=str(root)))
+    retired = []
+    with WarmWorkerPool(mode="docker", docker_host="unix:///linux.sock") as pool:
+
+        def stop():
+            retired.append(pool._proc)
+            pool._proc = None
+            return True, 0
+
+        monkeypatch.setattr(pool, "_stop", stop)
+        pool._docker_solve(request)
+        slot = pool._proc = object()
+        pool._docker_solve(request)
+        assert not retired
+        if replacement == "in_place":
+            write_catalog(root, [("new", "MPN")])
+        else:
+            root.rename(tmp_path / "previous")
+            (tmp_path / "next").rename(root)
+        frame = pool._docker_solve(request)
+        assert retired == [slot] and pool._proc is None
+        assert frame["config"]["parts_catalog_dir"] == "/parts_catalog"

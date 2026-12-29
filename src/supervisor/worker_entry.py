@@ -92,11 +92,11 @@ def _disposable(request, control):
     return json.loads(output)
 
 
-_FAST_REJECT_B64_LIMIT = 350_000
+_FAST_REJECT_B64_LIMIT = 2_500_000
 
 
 def _try_fast_reject(request):
-    """Reject small malformed BoardIR inputs in pure Python without spawning native solvers."""
+    """Reject malformed BoardIR inputs within the fast-path size limit in pure Python without spawning native solvers."""
     config = request.get("config") or {}
     raw_b64 = request.get("raw")
     if (
