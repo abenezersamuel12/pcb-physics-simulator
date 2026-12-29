@@ -5,10 +5,10 @@ import json
 
 import numpy as np
 import skrf
-from scipy.optimize import minimize_scalar
+from scipy.optimize import brentq, minimize_scalar
 
 from schemas.coupled_state import PdnImpedanceResult
-from schemas.errors import AssumptionViolation, HypothesisId, Verdict
+from schemas.errors import AssumptionViolation, HypothesisId, SkipReason, Verdict
 
 from ._common import NUMERIC_ONLY, bounds, require, source_bytes, verified
 
@@ -138,11 +138,13 @@ def _capacitance(board, port, part, sheet):
         if {r.supply_net_id, r.return_net_id} == {port.supply_net_id, port.return_net_id}
     }
     if not biases:
-        biases = {
-            abs(d.nominal_voltage_mv) / 1000
-            for d in board.voltage_domains.domains
-            if port.supply_net_id in d.net_ids
-        }
+
+        def nominal_mv(net):
+            values = [d.nominal_voltage_mv for d in board.voltage_domains.domains if net in d.net_ids]
+            require(len(values) == 1, f"{part.part_id}: ambiguous or missing voltage domain for net {net}")
+            return values[0]
+
+        biases = {abs(nominal_mv(port.supply_net_id) - nominal_mv(port.return_net_id)) / 1000}
     require(len(biases) == 1, f"{part.part_id}: ambiguous or missing DC bias")
     bias = biases.pop()
     require(bias <= sheet.max_voltage_v, f"{part.part_id}: exceeds voltage rating")
@@ -209,17 +211,30 @@ def _sweep(port, extraction, branches, seeds):
     grid = np.unique(np.r_[np.geomspace(lo, hi, port.freq_points), seeds])
     grid = grid[(grid >= lo) & (grid <= hi)]
 
-    def impedance(f):
+    # Adjacent decap series resonances can both be minima. Probe between
+    # every pair of seeds before asking the local maximum detector.
+    grid = np.unique(np.r_[grid, np.sqrt(grid[:-1] * grid[1:])])
+
+    def admittance(f):
         jw = 2j * np.pi * f
         y = 1 / (r + jw * inductance) + jw * c
         with np.errstate(divide="ignore", invalid="ignore"):
             for branch in branches:
                 y = y + branch(f)
-            mag = np.abs(1 / y)
+        return y
+
+    def impedance(f):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mag = np.abs(1 / admittance(f))
         require(np.all(np.isfinite(mag)), "Singular or nonfinite PDN response")
         return mag
 
-    # Search brackets around sampled maxima, including narrow antiresonances.
+    # A negative-to-positive susceptance crossing seeds high-Q parallel
+    # resonances. Losses may shift the peak, so refine magnitude as well.
+    imag = admittance(grid).imag
+    crossings = np.flatnonzero((imag[:-1] < 0) & (imag[1:] > 0))
+    roots = [brentq(lambda f: admittance(f).imag, grid[i], grid[i + 1]) for i in crossings]
+    grid = np.unique(np.r_[grid, roots])
     z = impedance(grid)
     peaks = np.flatnonzero((z[1:-1] >= z[:-2]) & (z[1:-1] >= z[2:])) + 1
     extra = []
@@ -247,6 +262,11 @@ def evaluate_pdn_impedances(board, canonical, field_model, *, parts=None) -> lis
             and port.supply_net_id != port.return_net_id
             and (port.supply_net_id, port.return_net_id) == (e.supply_net_id, e.return_net_id),
             "Invalid PDN port",
+        )
+        require(
+            e.verdict != Verdict.SKIPPED or e.skip_reason != SkipReason.NONE,
+            f"{e.port_id}: missing skip reason",
+            HypothesisId.H07,
         )
         base = dict(port_id=e.port_id, observable_key=e.observable_key, skip_reason=e.skip_reason)
         attached, detached = [], []

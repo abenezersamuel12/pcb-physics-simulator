@@ -11,20 +11,33 @@ import tempfile
 from pathlib import Path
 
 from schemas.coupled_state import OperatingPointResult
-from schemas.errors import AssumptionViolation, HypothesisId, InfraViolation, InfraViolationCode, Verdict
+from schemas.errors import (
+    AssumptionViolation,
+    HypothesisId,
+    InfraViolation,
+    InfraViolationCode,
+    SkipReason,
+    Verdict,
+)
 
-from ._common import NUMERIC_ONLY, bounds, require, source_bytes, source_path, verified
+from ._common import NUMERIC_ONLY, bounds, data_path, require, source_bytes, source_path, verified
 
-REL_TOL = 1e-10
-V_TOL = 1e-12
+# Fixed nonlinear OP tolerances. Sub-picovolt criteria destabilize some
+# vendor TVS models. Keep the linear IBIS divider check separate.
+SPICE_TOL = (1e-8, 1e-9, 1e-12)
+IBIS_TOL = (1e-10, 1e-12, 1e-14)
 
 
-def _qualified(version):
+def _qualified_version(version):
     m = re.search(r"(?i)(?:ngspice[- ]+|^)(\d+)(?:\.(\d+))?", version)
-    return m and (int(m[1]), int(m[2] or 0)) >= (44, 2)
+    if m and (int(m[1]), int(m[2] or 0)) >= (44, 2):
+        return m[0]
+    return None
 
 
-def _solve(binary, lines, probes):
+def _solve(binary, lines, probes, tolerances):
+    reltol, vntol, abstol = tolerances
+    options = f".options reltol={reltol} vntol={vntol} abstol={abstol}"
     executable = shutil.which(binary)
     if not executable:
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, f"ngspice unavailable: {binary}")
@@ -32,7 +45,7 @@ def _solve(binary, lines, probes):
         [
             "B5 DC operating point",
             *lines,
-            f".options reltol={REL_TOL} vntol={V_TOL} abstol=1e-14",
+            options,
             ".control",
             "set numdgt=17",
             "op",
@@ -67,8 +80,8 @@ def _solve(binary, lines, probes):
             )
             return output
 
-        version = run("--version")
-        require(_qualified(version), "ngspice >=44.2 required")
+        version = _qualified_version(run("--version").strip())
+        require(version, "ngspice >=44.2 required")
         data = deck.encode("latin1")
         (Path(tmp) / "dc.cir").write_bytes(data)
         output = run("-n", "-D", "ngbehavior=ltpsa", "-b", "dc.cir")
@@ -78,10 +91,15 @@ def _solve(binary, lines, probes):
         require(len(values) == 1 and math.isfinite(float(values[0])), f"Invalid ngspice probe {expr}")
         readings.append(float(values[0]))
     receipt = [
-        re.search(r"(?i)ngspice[- ]+[\d.]+", version)[0],
+        version,
+        options,
         "deck sha256=" + hashlib.sha256(data).hexdigest(),
         NUMERIC_ONLY,
     ]
+    if "stepping" in output.lower():
+        receipt.append("ngspice used convergence stepping. Low-current results may be tolerance sensitive.")
+    if "unrecognized parameter" in output.lower():
+        receipt.append("ngspice ignored unrecognized model parameters.")
     return readings, receipt
 
 
@@ -95,7 +113,7 @@ def _closure(spec):
     # Bind any additional bytes to the repository's immutable data manifest.
     dependencies = {}
     if allowed - {root.name}:
-        manifest = Path("pcb-data/manifest.json")
+        manifest = data_path("manifest.json")
         try:
             entries = json.loads(manifest.read_bytes())["entries"]
             dependencies = {(manifest.parent / e["relpath"]).resolve(): e["sha256"] for e in entries}
@@ -152,10 +170,24 @@ def _closure(spec):
     )
     name = spec.subckt_name
     require(re.fullmatch(r"[A-Za-z0-9_.+-]+", name), "Invalid SPICE symbol")
-    headers = re.findall(r"(?im)^\.subckt[ \t]+" + re.escape(name) + r"[ \t]+(.+)$", logical)
-    require(len(headers) == 1, f"Expected a unique .subckt {name}")
-    pins = re.split(r"(?i)\s+(?:params:|\w+\s*=)", headers[0])[0].split()
-    return lines, pins
+    declarations = re.findall(r"(?im)^\.(subckt|model)[ \t]+" + re.escape(name) + r"[ \t]+(.+)$", logical)
+    require(len(declarations) == 1, f"Expected a unique SPICE declaration for {name}")
+    declaration, header = declarations[0]
+    if declaration.lower() == "subckt":
+        pins = re.split(r"(?i)\s+(?:params:|\w+\s*=)", header)[0].split()
+        return lines, "X", pins
+    kind = re.split(r"[\s(]", header.strip(), maxsplit=1)[0].upper()
+    primitives = {
+        "D": ("D", ["A", "K"]),
+        "NPN": ("Q", ["C", "B", "E"]),
+        "PNP": ("Q", ["C", "B", "E"]),
+        "NMOS": ("M", ["D", "G", "S", "B"]),
+        "PMOS": ("M", ["D", "G", "S", "B"]),
+        "VDMOS": ("M", ["D", "G", "S"]),
+    }
+    require(kind in primitives, f"Unsupported SPICE primitive {kind}")
+    prefix, pins = primitives[kind]
+    return lines, prefix, pins
 
 
 def _rails(board, field_model):
@@ -181,6 +213,12 @@ def _rails(board, field_model):
                 f"{rail.rail_id}: mismatched DC extraction",
             )
         verdict = e.verdict if e else Verdict.INCONCLUSIVE
+        if verdict == Verdict.SKIPPED:
+            require(
+                e.skip_reason != SkipReason.NONE, f"{rail.rail_id}: missing skip reason", HypothesisId.H07
+            )
+            cases.append(OperatingPointResult(case_id=rail.rail_id, verdict=verdict, notes=e.notes))
+            continue
         nodes = {"source": source}
         drop = None
         if e and e.voltage_drop_v is not None:
@@ -218,12 +256,17 @@ def _rails(board, field_model):
 def circuit_case_id(c, endpoint=None):
     if endpoint is None:
         return f"spice:{c.refdes}"
-    return f"ibis:{c.refdes}:{endpoint.model_name}:{endpoint.pin_name}:{endpoint.corner}"
+    return f"ibis:{c.refdes}:{endpoint.component_name}:{endpoint.model_name}:{endpoint.pin_name}:{endpoint.corner}"
 
 
 def _spice(component, model, voltages, binary):
-    lines, pins = _closure(model)
+    lines, prefix, pins = _closure(model)
     pads = {p.pin_number: p.net_id for p in component.pads if not p.is_nc}
+    # Conventional MOS has a fourth bulk terminal. A three-terminal
+    # discrete device ties bulk to source. VDMOS is already three-terminal.
+    tie_bulk = prefix == "M" and len(pins) == 4 and len(pads) == 3
+    if tie_bulk:
+        pins = pins[:3]
     require(len(pads) == len(pins) and len(set(pins)) == len(pins), "SPICE pin count mismatch")
     # A named header maps by name. Numbered package pins otherwise follow
     # the declared subcircuit order, with no guessed supply or return.
@@ -238,13 +281,17 @@ def _spice(component, model, voltages, binary):
         probes.append(f"v(n{n})")
     for i, n in enumerate(nets):
         lines.append(f"Vs{i} n{n} p{i} 0")
-    lines.append("Xdut " + " ".join(f"p{i}" for i in range(len(nets))) + " " + model.subckt_name)
-    values, notes = _solve(binary, lines, probes + [f"i(vs{i})" for i in range(len(nets))])
+    terminals = [f"p{i}" for i in range(len(nets))]
+    if tie_bulk:
+        terminals.append(terminals[2])
+    lines.append(" ".join([prefix + "dut", *terminals, model.subckt_name]))
+    values, notes = _solve(binary, lines, probes + [f"i(vs{i})" for i in range(len(nets))], SPICE_TOL)
+    reltol, vntol, _ = SPICE_TOL
     node_count = len(set(nets))
     v = dict(zip(sorted(set(nets)), values[:node_count], strict=True))
     currents = dict(zip(order, values[node_count:], strict=True))
     require(
-        all(math.isclose(v[n], voltages[n], rel_tol=REL_TOL, abs_tol=V_TOL) for n in v if n in voltages),
+        all(math.isclose(v[n], voltages[n], rel_tol=reltol, abs_tol=vntol) for n in v if n in voltages),
         "SPICE operating point violates rail stimulus",
     )
     power = math.fsum(v[pads[p]] * currents[p] for p in order)
@@ -255,41 +302,59 @@ def _spice(component, model, voltages, binary):
         node_voltages_v={p: v[pads[p]] for p in order},
         device_currents_a=currents,
         device_powers_w={component.refdes: power},
-        error_bounds=bounds("V", peak, numerical=V_TOL + REL_TOL * peak),
-        notes=notes + ["Isolated subcircuit at extracted load voltages", model.model_provenance.sha256],
+        error_bounds=bounds("V", peak, numerical=vntol + reltol * peak, hypothesis=HypothesisId.H02),
+        notes=notes
+        + [f"Isolated {prefix} instance at extracted load voltages", model.model_provenance.sha256]
+        + (["Discrete MOS bulk tied to source"] if tie_bulk else []),
     )
+
+
+def _drivers(component, endpoints):
+    # Validate even non-drivers before selecting the high-state fixtures.
+    drivers = []
+    for s in endpoints:
+        require(
+            s.verdict == Verdict.VERIFIED
+            and s.ibischk_executed
+            and not s.ibischk_errors
+            and s.vi_vt_consistency_passed,
+            f"{component.refdes}: unqualified IBIS endpoint {s.component_name}/{s.pin_name}",
+        )
+        if s.direction in ("output", "io"):
+            require(s.load_line_r_on_ohm and s.c_comp_f, f"{component.refdes}: incomplete driver load line")
+            drivers.append(s)
+    return drivers
 
 
 def _ibis(c, s, binary):
-    require(
-        s.verdict == Verdict.VERIFIED
-        and s.ibischk_executed
-        and not s.ibischk_errors
-        and s.power_clamp_vcc_minus_vpin_verified
-        and s.vi_vt_consistency_passed
-        and s.load_line_r_on_ohm
-        and s.c_comp_f
-        and s.direction in ("output", "io"),
-        f"{c.refdes}: unqualified IBIS driver",
-    )
     lines = [
         f"Vcc vcc 0 {s.vcc_v:.17g}",
         f"Ron vcc pin {s.load_line_r_on_ohm:.17g}",
         "Rload pin 0 50",
         f"Ccomp pin 0 {s.c_comp_f:.17g}",
-        "Eclamp clamp 0 vcc pin 1",
     ]
-    (v, clamp, i), notes = _solve(binary, lines, ["v(pin)", "v(clamp)", "i(vcc)"])
+    probes = ["v(pin)", "i(vcc)"]
+    if s.power_clamp_vcc_minus_vpin_verified:
+        lines.append("Eclamp clamp 0 vcc pin 1")
+        probes.append("v(clamp)")
+    (v, i, *clamp), notes = _solve(binary, lines, probes, IBIS_TOL)
     expected = s.vcc_v * 50 / (50 + s.load_line_r_on_ohm)
-    err = max(abs(v - expected), abs(clamp - (s.vcc_v - v)), abs(v + 50 * i))
-    tol = V_TOL + REL_TOL * s.vcc_v
+    err = max(abs(v - expected), abs(v + 50 * i))
+    nodes = {"pin": v}
+    if clamp:
+        nodes["vcc_minus_vpin"] = clamp[0]
+        err = max(err, abs(clamp[0] - (s.vcc_v - v)))
+    else:
+        notes.append("No verified POWER Clamp table. Driver load line only.")
+    reltol, vntol, _ = IBIS_TOL
+    tol = vntol + reltol * s.vcc_v
     return OperatingPointResult(
         case_id=circuit_case_id(c, s),
         verdict=Verdict.VERIFIED if err <= tol else Verdict.FAILED,
-        node_voltages_v={"pin": v, "vcc_minus_vpin": clamp},
+        node_voltages_v=nodes,
         device_currents_a={"load": -i},
-        device_powers_w={"load": -i * v, "driver": -i * clamp},
-        error_bounds=bounds("V", v, numerical=max(err, tol)),
+        device_powers_w={"load": -i * v, "driver": -i * (s.vcc_v - v)},
+        error_bounds=bounds("V", v, numerical=max(err, tol), hypothesis=HypothesisId.H02),
         notes=notes + ["High-state DC load line, C_comp open at DC"],
     )
 
@@ -303,6 +368,7 @@ def evaluate_operating_points(
         if not part or not (part.spice_models or part.ibis_endpoints):
             continue
         require(verified(part, c.part_id), f"{c.refdes}: unverified circuit bundle")
+        drivers = _drivers(c, part.ibis_endpoints)
         if part.spice_models:
             require(len(part.spice_models) == 1, "Ambiguous SPICE model selection")
             model = part.spice_models[0]
@@ -311,12 +377,12 @@ def evaluate_operating_points(
                 and model.verdict == Verdict.VERIFIED
                 and model.security_scan_passed
                 and not model.security_flags
-                and _qualified(model.ngspice_version),
+                and _qualified_version(model.ngspice_version.strip()),
                 f"{c.refdes}: behavioral SPICE qualification required",
             )
             if not shutil.which(ngspice_bin):
                 raise InfraViolation(InfraViolationCode.IV_OUTAGE, "ngspice unavailable")
             cases.append(_spice(c, model, voltages, ngspice_bin))
-        cases.extend(_ibis(c, s, ngspice_bin) for s in part.ibis_endpoints)
+        cases.extend(_ibis(c, s, ngspice_bin) for s in drivers)
     require(len(cases) == len({r.case_id for r in cases}), "Duplicate operating case")
     return cases

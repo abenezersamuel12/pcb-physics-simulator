@@ -3,14 +3,14 @@
 from schemas.board_ir import BoardIR
 from schemas.canonical_board import CanonicalBoard
 from schemas.coupled_state import CoupledIterationState, PhysicsMetric, PhysicsMetrics
-from schemas.errors import HypothesisId, ProvenanceTier, Verdict
+from schemas.errors import HypothesisId, ProvenanceTier, SkipReason, Verdict
 from schemas.field_model import FieldModel
 from schemas.part_bundle import PartBundle
 
 from ._common import NUMERIC_ONLY, bounds, require
 from .circuit_cosim import circuit_case_id, evaluate_operating_points
 from .pdn_skrf import evaluate_pdn_impedances
-from .thermal_coupling import evaluate_thermal_coupling
+from .thermal_coupling import board_ceiling_k, evaluate_thermal_coupling
 
 
 def _overall(verdicts):
@@ -54,12 +54,25 @@ def simulate_operating_point(
         return max(tiers, key=list(ProvenanceTier).index)
 
     def metric(
-        key, domain, value, unit, result, method, *, mode=None, tier=ProvenanceTier.DATASHEET_EXTRACTED
+        key,
+        domain,
+        value,
+        unit,
+        result,
+        method,
+        *,
+        skip_reason=SkipReason.NONE,
+        mode=None,
+        tier=ProvenanceTier.DATASHEET_EXTRACTED,
     ):
         verdicts.append(result.verdict)
-        if value is None:
+        if result.verdict == Verdict.SKIPPED:
+            require(skip_reason != SkipReason.NONE, f"{key}: missing skip reason", HypothesisId.H07)
+            value = None
+        elif value is None:
             return
-        require(result.error_bounds is not None, f"Missing error bounds for {key}", HypothesisId.H03)
+        else:
+            require(result.error_bounds is not None, f"Missing error bounds for {key}", HypothesisId.H03)
         metrics.append(
             PhysicsMetric(
                 key=key,
@@ -67,6 +80,7 @@ def simulate_operating_point(
                 value=value,
                 unit=unit,
                 verdict=result.verdict,
+                skip_reason=skip_reason,
                 method=method,
                 error_bounds=result.error_bounds,
                 notes=result.notes,
@@ -98,7 +112,7 @@ def simulate_operating_point(
                 verdicts.append(Verdict.INCONCLUSIVE)
             if thermal.max_board_temp_k is not None:
                 peak = thermal.max_board_temp_k
-                exceeded = board.contract.thermal and peak > board.contract.thermal.max_board_temp_mk / 1000
+                exceeded = peak > board_ceiling_k(board.contract.thermal)
                 verdict = Verdict.FAILED if exceeded else thermal.verdict
                 verdicts.append(verdict)
                 metrics.append(
@@ -111,7 +125,9 @@ def simulate_operating_point(
                         method=thermal.solver_backend,
                         fidelity_mode=thermal.fidelity_mode,
                         provenance_tier=board.stackup.provenance,
-                        error_bounds=bounds("K", peak, thermal.temp_error_bounds),
+                        error_bounds=bounds(
+                            "K", peak, thermal.temp_error_bounds, hypothesis=HypothesisId.H11
+                        ),
                         notes=thermal.notes if thermal.temp_error_bounds else [*thermal.notes, NUMERIC_ONLY],
                     )
                 )
@@ -148,6 +164,7 @@ def simulate_operating_point(
                 "ohm",
                 port,
                 "Direct differential PDN",
+                skip_reason=port.skip_reason,
                 mode=e.fidelity_mode,
                 tier=provenance(*(by_id[cid] for cid in port.attached_decap_ids)),
             )
@@ -162,11 +179,27 @@ def simulate_operating_point(
                 owners[circuit_case_id(component, endpoint)] = component
     if field_model.dc_rails or board.contract.dc_rails or owners:
         cases = evaluate_operating_points(board, field_model, parts=parts)
+        rails = {rail.rail_id: rail for rail in field_model.dc_rails}
         for case in cases:
             owner = owners.get(case.case_id)
             ibis = owner is not None and case.case_id.startswith("ibis:")
             tier = provenance(owner) if owner else board.stackup.provenance
             method = "IBIS 50 ohm load line" if ibis else "ngspice DC" if owner else "Signed DC rail"
+            rail = rails.get(case.case_id)
+            reason = rail.skip_reason if rail else SkipReason.NONE
+            if case.verdict == Verdict.SKIPPED:
+                metric(
+                    rail.observable_key,
+                    "dc",
+                    None,
+                    "V",
+                    case,
+                    method,
+                    tier=tier,
+                    skip_reason=reason,
+                    mode=rail.fidelity_mode,
+                )
+                continue
             for node, v in case.node_voltages_v.items():
                 metric(
                     f"{case.case_id}:{node}",
@@ -175,6 +208,8 @@ def simulate_operating_point(
                     "V",
                     case,
                     method,
+                    skip_reason=reason,
+                    mode=rail.fidelity_mode if rail else None,
                     tier=tier,
                 )
     return PhysicsMetrics(

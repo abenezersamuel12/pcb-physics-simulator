@@ -69,9 +69,26 @@ def _sample(mapping, c, heat_pads):
     return None
 
 
+def board_ceiling_k(contract):
+    return min(500.0, contract.max_board_temp_mk / 1000) if contract else 500.0
+
+
+def _case_sink(component, boundary):
+    """A JC rating alone supplies no case-to-air conductance."""
+    if boundary is None or component.r_theta_jc_top_mk_per_w is None:
+        return None
+    mode = boundary.top_convection_mode if component.side == "top" else boundary.bottom_convection_mode
+    if mode != "cold_plate":
+        return None
+    _check(boundary.cold_plate_temp_mk is not None, "Missing cold plate temperature")
+    return boundary.cold_plate_temp_mk / 1000
+
+
 def _joule(rails):
     cells = defaultdict(list)
     for rail in rails:
+        if rail.verdict == Verdict.SKIPPED:
+            continue
         for cell in rail.spatial_joule_heat_map:
             cells[cell.layer_id, cell.x_nm, cell.y_nm].append(cell.power_w)
     return [
@@ -128,7 +145,7 @@ def evaluate_thermal_coupling(
     results, violations = [], []
     temps, powers = {}, {}
     residual = 0.0
-    ceiling = contract.max_board_temp_mk / 1000 if contract else math.inf
+    ceiling = board_ceiling_k(contract)
 
     def runaway(reason, **context):
         violations.append(
@@ -138,8 +155,10 @@ def evaluate_thermal_coupling(
     if prior_state and prior_state.thermal_runaway_detected:
         runaway("Prior runaway persists")
     for peak in (field.max_board_temp_k, field.transient_peak_temp_k):
-        if peak is not None and peak > ceiling:
-            runaway("Board temperature ceiling exceeded", peak_k=peak, limit_k=ceiling)
+        if peak is not None:
+            _check(0 < peak < math.inf, "Invalid board peak temperature")
+            if peak > ceiling:
+                runaway("Board temperature ceiling exceeded", peak_k=peak, limit_k=ceiling)
     for c in components:
         ref = c.refdes
         bot, jb, limit = _ratings(c, (parts or {}).get(c.part_id))
@@ -150,12 +169,13 @@ def evaluate_thermal_coupling(
             bool(heat_pads) and c.component_id not in detached and all(p.pad_id in copper for p in heat_pads)
         )
         gb = 1 / jb + (1 / bot if attached else 0)
-        gt = 1000 / c.r_theta_jc_top_mk_per_w if c.r_theta_jc_top_mk_per_w else 0.0
+        sink = _case_sink(c, board.thermal_boundary)
+        gt = 1000 / c.r_theta_jc_top_mk_per_w if sink is not None else 0.0
         nominal = c.dissipation_uw / 1e6
         prev = prior_state.device_power_map_w[ref] if prior_state else nominal
         old = prior_state.temperature_field_k[ref] if prior_state else ambient
         _check(0 <= prev < math.inf and 0 < old < math.inf, f"{ref}: invalid prior state")
-        tj = pad + (prev + gt * (ambient - pad)) / (gb + gt)
+        tj = pad + prev / gb if sink is None else pad + (prev + gt * (sink - pad)) / (gb + gt)
         coefficient = c.power_temp_coeff_ppm_per_k / 1e6
         factor = 1 + coefficient * (tj - T_REF_K)
         powers[ref] = (1 - damping_alpha) * prev + damping_alpha * nominal * max(0.0, factor)
@@ -163,6 +183,8 @@ def evaluate_thermal_coupling(
         temps[ref] = tj
         residual = max(residual, abs(tj - old))
         notes = ["JC_bot || JB" if attached else "JB only (no attached bottom thermal pad)"]
+        if c.r_theta_jc_top_mk_per_w and sink is None:
+            notes.append("Top path open. No cold plate on the component side.")
         if field.temp_error_bounds is None:
             notes.append(NUMERIC_ONLY)
         rb = _sample(field.r_theta_board_k_per_w, c, heat_pads)
@@ -174,7 +196,7 @@ def evaluate_thermal_coupling(
         # Its steady rise is already present in the B4 pad temperature.
         total = 1 / (gt + 1 / (1 / gb + (rb if rb is not None else 0)))
         gain = nominal * coefficient * total if factor >= 0 else 0.0
-        unsafe = tj > 500 or max(pad, tj) > ceiling or gain >= 1
+        unsafe = max(pad, tj) > ceiling or gain >= 1
         if unsafe:
             runaway(
                 "Temperature ceiling or feedback gain reached",
@@ -195,13 +217,13 @@ def evaluate_thermal_coupling(
                 power_w=prev,
                 t_board_pad_k=pad,
                 t_junction_k=tj,
-                t_case_top_k=ambient if gt else None,
+                t_case_top_k=sink,
                 tj_max_k=limit,
                 margin_k=margin,
                 r_theta_jc_bot_k_per_w=bot,
                 r_theta_jb_k_per_w=jb,
                 verdict=verdict,
-                error_bounds=bounds("K", tj, field.temp_error_bounds),
+                error_bounds=bounds("K", tj, field.temp_error_bounds, hypothesis=HypothesisId.H11),
                 notes=notes,
             )
         )
@@ -217,8 +239,10 @@ def evaluate_thermal_coupling(
         energy_balance_residual=energy,
         temperature_field_k=temps,
         device_power_map_w=powers,
-        spatial_joule_heat_map=_joule(field_model.dc_rails),
-        converged=residual <= tol_k and energy <= ENERGY_LIMIT,
+        spatial_joule_heat_map=_joule(field_model.dc_rails)
+        if contract is None or contract.couple_dc_joule_heat
+        else [],
+        converged=residual <= tol_k and energy <= ENERGY_LIMIT and not violations,
         thermal_runaway_detected=bool(violations),
     )
     return results, state, violations, CoupledThermalResult(energy_balance_residual=energy)

@@ -22,9 +22,18 @@ def verified(part, part_id):
     )
 
 
+def data_path(relative):
+    """B1 stores paths relative to pcb-data. Workers may run outside the repository."""
+    path = Path(relative)
+    if path.is_absolute():
+        return path
+    if path.parts[:1] != ("pcb-data",):
+        path = Path("pcb-data") / path
+    return path if path.is_file() else Path(__file__).resolve().parents[2] / path
+
+
 def source_path(source):
-    path = Path(source.source_path)
-    return path if path.is_absolute() else Path("pcb-data") / path
+    return data_path(source.source_path)
 
 
 def source_bytes(source):
@@ -40,11 +49,14 @@ def source_bytes(source):
 NUMERIC_ONLY = "Numerical resolution only. Model, dimensional and input uncertainties unquantified."
 
 
-def bounds(unit, value, upstream=None, *, numerical=0.0):
+def bounds(unit, value, upstream=None, *, numerical=0.0, hypothesis=HypothesisId.H03):
     """Retain B4 contributions, adding B5 numerical resolution conservatively."""
-    require(math.isfinite(value), f"Nonfinite {unit} result")
+    require(math.isfinite(value), f"Nonfinite {unit} result", hypothesis)
+    require(
+        math.isfinite(numerical) and numerical >= 0, f"Invalid numerical uncertainty in {unit}", hypothesis
+    )
     if upstream:
-        require(upstream.unit == unit, f"Expected bounds in {unit}, got {upstream.unit}")
+        require(upstream.unit == unit, f"Expected bounds in {unit}, got {upstream.unit}", HypothesisId.H03)
     rule = upstream.combination_rule if upstream else "rss"
     terms = (
         [upstream.e_numerical, upstream.e_model, upstream.e_dimensional, upstream.e_input]
