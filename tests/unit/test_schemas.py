@@ -8,13 +8,10 @@ import pytest
 from schemas.board_ir import (
     BoardIR,
     BoardOutline,
-    DcRailContract,
     LayerSpec,
     NetSpec,
     PointNm,
-    SchematicAndTerminalContract,
     StackupSpec,
-    TerminalGroupSpec,
     VoltageDomainMap,
     VoltageDomainSpec,
     dumps_canonical_board_ir,
