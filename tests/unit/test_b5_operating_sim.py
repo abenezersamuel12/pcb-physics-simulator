@@ -1,0 +1,1030 @@
+"""B5 synthetic contract and analytic regressions. No physical calibration implied."""
+
+import hashlib
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from operating_sim._common import bounds, source_bytes
+from operating_sim.circuit_cosim import evaluate_operating_points
+from operating_sim.pdn_skrf import bilinear_s_to_y, evaluate_pdn_impedances, schur_decap_sweep
+from operating_sim.simulator import simulate_operating_point
+from operating_sim.thermal_coupling import evaluate_thermal_coupling
+from schemas import board_ir as ir
+from schemas import canonical_board as cb
+from schemas import field_model as fm
+from schemas import part_bundle as pb
+from schemas.coupled_state import PhysicsMetrics
+from schemas.errors import (
+    AssumptionViolation,
+    HypothesisId,
+    InfraViolation,
+    ProvenanceTier,
+    SkipReason,
+    Verdict,
+)
+from schemas.tokens import CanonicalMetalBoard, QualifiedFieldModel, StrictBoardIRToken
+
+OK = Verdict.VERIFIED
+P = ir.PointNm(x_nm=100, y_nm=100)
+live = pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice host binary unavailable")
+
+
+def change(obj, **kw):
+    return obj.model_copy(update=kw)
+
+
+def device(i=1, ref="U1", nets=(1, 2), bottom=False, **kw):
+    defaults = dict(
+        dissipation_uw=1_000_000, r_theta_jc_bot_mk_per_w=5000, r_theta_jb_mk_per_w=20000, tj_max_mk=400000
+    )
+    pads = [
+        ir.PadSpec(
+            pad_id=i * 10 + n,
+            component_id=i,
+            pin_id=n,
+            logical_pin_group_id=n,
+            pin_number=str(n),
+            net_id=net,
+            layer_ids=[1],
+            center=P,
+            shape="rect",
+            width_nm=10,
+            height_nm=10,
+            is_thermal_pad=bottom and n == 2,
+        )
+        for n, net in enumerate(nets, 1)
+    ]
+    return ir.ComponentInstance(
+        component_id=i, refdes=ref, part_id=ref, side="top", center=P, pads=pads, **(defaults | kw)
+    )
+
+
+def fixture(*devices, thermal=True, pdn=False, dc=False, cut=False, **fields):
+    devices = list(devices) or [device()]
+    terminals = [
+        ir.TerminalGroupSpec(
+            terminal_group_id=n, name=str(n), component_id=1, logical_pin_group_id=n, net_id=net, role=role
+        )
+        for n, net, role in ((1, 1, "source"), (2, 2, "return"), (3, 3, "source"))
+    ]
+    rails = (
+        [
+            ir.DcRailContract(
+                rail_id=name,
+                supply_net_id=net,
+                return_net_id=2,
+                source_terminals=[net],
+                load_terminals=[net],
+                return_terminals=[2],
+                load_current_ua=500000,
+                source_voltage_mv=v,
+            )
+            for name, net, v in (("pos", 1, 12000), ("neg", 3, -12000))
+        ]
+        if dc
+        else []
+    )
+    ports = (
+        [
+            ir.PdnPortContract(
+                port_id="p",
+                supply_net_id=1,
+                return_net_id=2,
+                pos_terminal=1,
+                neg_terminal=2,
+                decap_component_ids=[2],
+                freq_start_hz=100000,
+                freq_stop_hz=100000000,
+                freq_points=19,
+            )
+        ]
+        if pdn
+        else []
+    )
+    board = ir.BoardIR(
+        board_id="fixture",
+        source_format="synthetic",
+        stackup=ir.StackupSpec(
+            layers=[ir.LayerSpec(layer_id=1, name="Cu", kind="copper", thickness_nm=35000, z_bottom_nm=0)]
+        ),
+        outline=ir.BoardOutline(
+            outer_ring=[ir.PointNm(x_nm=x, y_nm=y) for x, y in [(0, 0), (1000, 0), (1000, 1000), (0, 1000)]]
+        ),
+        nets=[ir.NetSpec(net_id=i, name=str(i)) for i in (1, 2, 3)],
+        voltage_domains=ir.VoltageDomainMap(
+            domains=[
+                ir.VoltageDomainSpec(
+                    domain_id=1,
+                    name="test",
+                    net_ids=[1, 3],
+                    min_voltage_mv=-12000,
+                    max_voltage_mv=12000,
+                    nominal_voltage_mv=5000,
+                ),
+                ir.VoltageDomainSpec(
+                    domain_id=2,
+                    name="return",
+                    net_ids=[2],
+                    min_voltage_mv=0,
+                    max_voltage_mv=0,
+                    nominal_voltage_mv=0,
+                ),
+            ]
+        ),
+        components=devices,
+        contract=ir.SchematicAndTerminalContract(
+            thermal=ir.ThermalContract() if thermal else None,
+            pdn_ports=ports,
+            dc_rails=rails,
+            terminals=terminals,
+        ),
+    )
+    data = ir.dumps_canonical_board_ir(board)
+    identity = dict(board_id=board.board_id, board_ir_sha256=hashlib.sha256(data).hexdigest())
+    islands = [
+        cb.ConductorComponent(
+            topology_component_id=n,
+            net_ids_present=[n],
+            terminal_group_ids=[n],
+            pad_ids=[
+                p.pad_id for c in devices for p in c.pads if p.net_id == n and not (cut and p.pad_id == 21)
+            ],
+            total_area_nm2=500,
+        )
+        for n in (1, 2, 3)
+    ]
+    if cut:
+        islands.append(
+            cb.ConductorComponent(
+                topology_component_id=4, net_ids_present=[1], pad_ids=[21], total_area_nm2=100
+            )
+        )
+    topo = cb.PhysicalTopologyGraph(
+        components=islands,
+        cw_h1_witness=cb.CwComplexH1Witness(
+            num_vertices=3,
+            num_edges=0,
+            num_faces=0,
+            betti_0_components=3,
+            betti_1_loops=0,
+            euler_characteristic=3,
+            independent_graph_matches=True,
+        ),
+    )
+    canonical = cb.CanonicalBoard(
+        **identity,
+        stackup=board.stackup,
+        exact_fab_view=cb.ExactFabView(outline=board.outline),
+        input_token=StrictBoardIRToken(canonical_sha256=identity["board_ir_sha256"], byte_length=len(data)),
+        metal_token=CanonicalMetalBoard(board_sha256=identity["board_ir_sha256"]),
+        topology=topo,
+        solver_views=cb.SolverGeometryViews(
+            dc_view=cb.DcSolverView(
+                via_polygon_sides=12,
+                witness=cb.GeometryApproximationWitness(
+                    view_name="dc",
+                    shorts_delta=0,
+                    opens_delta=0,
+                    max_area_delta_pct=0,
+                    max_width_delta_nm=0,
+                    max_inter_conductor_gap_delta_nm=0,
+                    passed=True,
+                ),
+            )
+        ),
+    )
+    errors = fm.ErrorDecomposition(
+        unit="K", e_numerical=0.03, e_model=0.04, e_dimensional=0.0, e_input=0.0, e_total=0.05
+    )
+    args = dict(
+        ambient_temp_k=298.15, pad_temperatures_k={c.refdes: 310.0 for c in devices}, temp_error_bounds=errors
+    )
+    field = fm.FieldModel(
+        **identity,
+        fidelity_mode="2d_only",
+        field_token=QualifiedFieldModel(fidelity_mode="2d_only"),
+        thermal_field=fm.ThermalFieldExtraction(verdict=OK, solver_backend="fixture", **(args | fields))
+        if thermal
+        else None,
+        pdn_ports=[
+            fm.PdnExtraction(
+                port_id="p",
+                observable_key="pdn:p",
+                supply_net_id=1,
+                return_net_id=2,
+                verdict=OK,
+                solver_backend="fixture",
+                r_dc_ohm=0.01,
+                l_loop_h=1e-8,
+                c_diff_f=1e-8,
+            )
+            for _ in ports
+        ],
+        dc_rails=[
+            fm.DcRailExtraction(
+                rail_id=r.rail_id,
+                observable_key=r.rail_id,
+                supply_net_id=r.supply_net_id,
+                return_net_id=2,
+                verdict=OK,
+                load_current_a=0.5,
+                loop_resistance_ohm=0.2,
+                spatial_joule_heat_map=[
+                    fm.SpatialHeatCell(layer_id=n, x_nm=1, y_nm=2, power_w=0.025)
+                    for n in (1, r.supply_net_id)
+                ],
+            )
+            for r in rails
+        ],
+        diagnostics=fm.ExtractionDiagnostics(
+            mesher_backend="fixture",
+            total_mesh_elements=0,
+            max_kcl_residual=0,
+            max_joule_residual=0,
+            converged_rails=len(rails),
+            skipped_rails=0,
+            failed_rails=0,
+        ),
+        overall_verdict=OK,
+    )
+    return board, canonical, field
+
+
+def source(path=None):
+    return pb.SourceProvenance(
+        source_kind="internal_authored",
+        source_name="fixture",
+        source_path=str(path or "fixture"),
+        sha256=hashlib.sha256(path.read_bytes() if path else b"fixture").hexdigest(),
+        rights_tag="redistributable",
+    )
+
+
+def sheet(**kw):
+    return pb.DatasheetSpec(
+        pdf_provenance=source(),
+        package_name="pkg",
+        extraction_method="manual_verified",
+        total_pages=1,
+        pin_count=2,
+        verdict=OK,
+        **kw,
+    )
+
+
+def bundle(name="U1", **kw):
+    return {
+        name: pb.PartBundle(
+            part_id=name,
+            mpn=name,
+            manufacturer="test",
+            package_name="pkg",
+            provenance_tier="vendor_verified",
+            **(dict(category="test", overall_verdict=OK) | kw),
+        )
+    }
+
+
+# Twenty B5 thermal defenses. B4 owns mesh, boundary and transient physics.
+def test_01_no_ambient_or_default_resistance():
+    with pytest.raises(ValueError):
+        device(r_theta_ja_mk_per_w=10000)
+    for missing in ("r_theta_jc_bot_mk_per_w", "r_theta_jb_mk_per_w"):
+        with pytest.raises(AssumptionViolation, match="H-11"):
+            evaluate_thermal_coupling(*fixture(device(**{missing: None})))
+
+
+def test_02_verified_ratings_only():
+    data = fixture(device(r_theta_jb_mk_per_w=None, tj_max_mk=None))
+    sheets = [sheet(r_theta_jb_k_per_w=9.0, tj_max_k=318.0)]
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        evaluate_thermal_coupling(
+            *data, parts=bundle(datasheets=sheets, overall_verdict=Verdict.INCONCLUSIVE)
+        )
+    d = evaluate_thermal_coupling(*data, parts=bundle(datasheets=sheets))[0][0]
+    assert d.margin_k == -1 and d.verdict == Verdict.FAILED
+
+
+def test_03_w36_no_filter_or_truncation():
+    refs = "U1 U2 U3 U4 U5 U6 R1 L1 FB1 F1 J1 T1 LED1 Q1 D1".split()
+    data = fixture(*(device(i, r) for i, r in enumerate(refs, 1)), device(20, "C1", dissipation_uw=0))
+    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    assert [r.refdes for r in rows] == refs
+    assert set(state.device_power_map_w) == set(refs)
+
+
+def test_04_preserve_w40_crosstalk():
+    data = fixture(device(), device(2, "U2"), pad_temperatures_k={"U1": 349.0, "comp:2": 315.0})
+    assert [d.t_junction_k for d in evaluate_thermal_coupling(*data)[0]] == [369, 335]
+
+
+def test_05_no_solo_fallback():
+    with pytest.raises(AssumptionViolation, match="U2"):
+        evaluate_thermal_coupling(*fixture(device(), device(2, "U2"), pad_temperatures_k={"U1": 310.0}))
+
+
+def test_06_pad_attachment_parallel():
+    data = fixture(device(bottom=True))
+    assert evaluate_thermal_coupling(*data)[0][0].t_junction_k == 314.0
+    data[1].topology.components[1].pad_ids.clear()
+    assert evaluate_thermal_coupling(*data)[0][0].t_junction_k == 330.0
+
+
+def test_07_top_path():
+    b, c, f = fixture(device(r_theta_jc_top_mk_per_w=20000))
+    boundary = ir.ThermalBoundarySpec(top_convection_mode="cold_plate", cold_plate_temp_mk=290000)
+    d = evaluate_thermal_coupling(change(b, thermal_boundary=boundary), c, f)[0][0]
+    assert d.t_junction_k == pytest.approx((330 + 290) / 2)
+    assert d.t_case_top_k == 290
+
+
+def test_08_group_all_pads():
+    data = fixture(pad_temperatures_k={"pad:11": 305.0, "pad:12": 315.0})
+    assert evaluate_thermal_coupling(*data)[0][0].t_board_pad_k == 310.0
+    del data[2].thermal_field.pad_temperatures_k["pad:11"]
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        evaluate_thermal_coupling(*data)
+
+
+def test_09_w37_all_rails_inner_layers():
+    state = evaluate_thermal_coupling(*fixture(dc=True))[1]
+    assert [c.layer_id for c in state.spatial_joule_heat_map] == [1, 3]
+    assert [c.power_w for c in state.spatial_joule_heat_map] == pytest.approx([0.075, 0.025])
+
+
+def test_10_energy_gate():
+    for bad in (1.00001e-6, float("inf")):
+        with pytest.raises(AssumptionViolation, match="H-11"):
+            evaluate_thermal_coupling(*fixture(energy_balance_residual=bad))
+    assert (
+        evaluate_thermal_coupling(*fixture(energy_balance_residual=1e-6))[3].energy_balance_residual == 1e-6
+    )
+
+
+def test_11_w39_negative_margin():
+    metrics = simulate_operating_point(*fixture(device(tj_max_mk=329000)))
+    assert metrics.overall_verdict == Verdict.FAILED and not metrics.thermal_runaway_detected
+    assert metrics.device_thermals[0].margin_k == -1
+
+
+def test_12_no_fake_limit():
+    d = evaluate_thermal_coupling(*fixture(device(tj_max_mk=None)))[0][0]
+    assert d.margin_k is None and d.verdict == Verdict.INCONCLUSIVE
+
+
+def test_13_e169_damped_picard():
+    data = fixture(device(power_temp_coeff_ppm_per_k=2000))
+    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    assert state.device_power_map_w["U1"] == pytest.approx(1 + 0.6 * 0.002 * (330 - 298.15))
+    assert rows[0].power_w == 1 and not state.converged
+    for _ in range(11):
+        previous = state
+        rows, state, violations, _ = evaluate_thermal_coupling(*data, prior_state=previous)
+        assert state.residual_k == abs(rows[0].t_junction_k - previous.temperature_field_k["U1"])
+        assert state.converged == (state.residual_k <= 1e-3)
+        assert not violations
+        if state.converged:
+            break
+    assert state.converged and rows[0].t_junction_k == pytest.approx((330 - 0.04 * 298.15) / 0.96, abs=0.001)
+
+
+def test_14_clamp_negative_power():
+    data = fixture(device(power_temp_coeff_ppm_per_k=-50000))
+    assert evaluate_thermal_coupling(*data, damping_alpha=1.0)[1].device_power_map_w == {"U1": 0.0}
+
+
+def test_15_w45_fold_at_unity():
+    for ppm, unstable in [(49999, False), (50000, True), (51000, True)]:
+        m = simulate_operating_point(*fixture(device(power_temp_coeff_ppm_per_k=ppm)))
+        assert m.thermal_runaway_detected is unstable
+        if unstable:
+            assert m.overall_verdict == Verdict.FAILED
+            assert m.candidate_violations[0]["code"] == "CV-THERMAL-RUNAWAY"
+
+
+def test_16_board_gain_no_double_counting():
+    data = fixture(device(power_temp_coeff_ppm_per_k=25000), r_theta_board_k_per_w={"U1": 20.0})
+    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    assert state.thermal_runaway_detected and rows[0].t_junction_k == 330.0
+
+
+def test_17_physical_ceiling():
+    b, c, f = fixture(pad_temperatures_k={"U1": 481.0})
+    assert evaluate_thermal_coupling(change(b, contract=change(b.contract, thermal=None)), c, f)[2]
+    assert evaluate_thermal_coupling(*fixture(pad_temperatures_k={"U1": 410.0}))[2]
+
+
+def test_18_transient_and_board_peak():
+    for k in ("transient_peak_temp_k", "max_board_temp_k"):
+        assert evaluate_thermal_coupling(*fixture(**{k: 430.0}))[1].thermal_runaway_detected
+
+
+def test_19_residual_diverges():
+    data = fixture()
+    state = None
+    for pad in (310.0, 311.0, 313.0):
+        data[2].thermal_field.pad_temperatures_k["U1"] = pad
+        _, state, _, _ = evaluate_thermal_coupling(*data, prior_state=state)
+    assert state.residual_k == 2 and state.thermal_runaway_detected
+
+
+def test_20_no_stale_or_exhausted_state():
+    data = fixture()
+    state = evaluate_thermal_coupling(*data)[1]
+    for prior in (
+        change(state, board_id="stale"),
+        change(state, temperature_field_k={}),
+        change(state, iteration_idx=12),
+    ):
+        with pytest.raises(AssumptionViolation, match="H-11"):
+            evaluate_thermal_coupling(*data, prior_state=prior)
+
+
+def pdn_data(**kw):
+    return fixture(device(nets=(1, 2, 3)), device(2, "C1", dissipation_uw=0), pdn=True, **kw)
+
+
+def cap_parts(**kw):
+    return bundle(
+        "C1", datasheets=[sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-9, esr_ohm=0.02, **kw)]
+    )
+
+
+def test_series_cap_singular_y_unequal_z0():
+    y = 2j * np.pi * np.array([1e5, 1e6, 1e7])[:, None, None] * 1e-9 * np.array([[1, -1], [-1, 1]])
+    z0 = np.array([50.0, 75.0])
+    a = y * np.sqrt(z0[:, None] * z0[None, :])
+    eye = np.eye(2)
+    s = (eye - a) @ np.linalg.inv(eye + a)
+    result, err = bilinear_s_to_y(s, z0)
+    assert err <= 1e-12
+    assert np.max(abs(result - y)) < 1e-12
+    assert np.max(abs(result.sum(axis=1))) < 1e-12
+
+
+@pytest.mark.parametrize("ports", [1, 2])
+def test_live_touchstone(tmp_path, ports):
+    path = tmp_path / f"capacitor.s{ports}p"
+    lines = ["# Hz S RI R 50"]
+    for f in np.geomspace(1e5, 1e8, 31):
+        a = 2j * np.pi * f * 1e-10 * 50
+        s = (
+            [(1 - a) / (1 + a)]
+            if ports == 1
+            else [1 / (1 + 2 * a), 2 * a / (1 + 2 * a), 2 * a / (1 + 2 * a), 1 / (1 + 2 * a)]
+        )
+        lines.append(str(f) + " " + " ".join(f"{z.real} {z.imag}" for z in s))
+    path.write_text("\n".join(lines) + "\n")
+    spec = pb.TouchstoneSpec(
+        touchstone_provenance=source(path),
+        port_count=ports,
+        port_z0_ohm=[50.0] * ports,
+        freq_count=31,
+        freq_min_hz=1e5,
+        freq_max_hz=1e8,
+        utf8_comment_hygiene_ok=True,
+        kurokawa_max_sv=1.0,
+        kurokawa_passive=True,
+        reciprocity_max_err=0.0,
+        verdict=OK,
+    )
+    parts = bundle("C1", touchstones=[spec])
+    result = evaluate_pdn_impedances(*pdn_data(), parts=parts)[0]
+    assert result.bilinear_s_to_y_max_err <= 1e-12
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    np.testing.assert_allclose(result.z_mag_ohm, abs(1 / (1 / (0.01 + jw * 1e-8) + jw * 1.01e-8)), rtol=1e-11)
+    path.write_text("tampered")
+    with pytest.raises(AssumptionViolation, match="digest"):
+        evaluate_pdn_impedances(*pdn_data(), parts=parts)
+
+
+def test_e125_same_net_cut_carries_zero_and_peak_refined():
+    cut = evaluate_pdn_impedances(*pdn_data(cut=True))[0]
+    assert cut.attached_decap_ids == [] and cut.detached_decap_ids == [2]
+    assert "0 A" in cut.notes[-1]
+    jw = 2j * np.pi * np.array(cut.freqs_hz)
+    np.testing.assert_allclose(cut.z_mag_ohm, abs(1 / (1 / (0.01 + jw * 1e-8) + jw * 1e-8)), atol=1e-13)
+    assert len(jw) > 19 and cut.f_peak_hz == pytest.approx(1 / (2 * np.pi * 1e-8), rel=1e-6)
+    attached = evaluate_pdn_impedances(*pdn_data(), parts=cap_parts())[0]
+    assert attached.attached_decap_ids == [2] and attached.z_peak_ohm < cut.z_peak_ohm
+    assert attached.bilinear_s_to_y_max_err is None
+
+
+def test_attachment_veto():
+    data = pdn_data()
+    data[1].topology.component_attachments.append(
+        cb.ComponentAttachmentFlag(component_id=2, attached=False, attached_pad_count=1, total_pad_count=2)
+    )
+    assert evaluate_pdn_impedances(*data)[0].detached_decap_ids == [2]
+
+
+def test_missing_model_and_target_failure():
+    b, c, f = pdn_data()
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        evaluate_pdn_impedances(b, c, f)
+    b.contract.pdn_ports[0] = change(b.contract.pdn_ports[0], target_z_mohm=1)
+    assert simulate_operating_point(b, c, f, parts=cap_parts()).overall_verdict == Verdict.FAILED
+
+
+def test_bias_no_invented_derating():
+    parts = cap_parts(max_voltage_v=16.0)
+    parts["C1"] = change(parts["C1"], category="MLCC")
+    with pytest.raises(AssumptionViolation, match="curve"):
+        evaluate_pdn_impedances(*pdn_data(), parts=parts)
+    parts["C1"].notes.append(f"dc_bias:{source().sha256}:[[0,1e-6],[10,4e-7]]")
+    result = evaluate_pdn_impedances(*pdn_data(), parts=parts)[0]
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    y = 1 / (0.01 + jw * 1e-8) + jw * 1e-8 + 1 / (0.02 + jw * 1e-9 + 1 / (jw * 7e-7))
+    np.testing.assert_allclose(result.z_mag_ohm, abs(1 / y), rtol=1e-12)
+
+
+def test_schur_batched_direct_inversion_and_open():
+    z = np.array([[2 + 1j, 0.5, 0.3], [0.5, 1 - 0.1j, 0.2], [0.3, 0.2, 3 + 0.01j]])
+    loads = np.array([[0, 0], [1j, 2], [0.3, 0.2j], [0, 1]])
+    sweep = schur_decap_sweep(z, loads)
+    exact = [np.linalg.inv(np.linalg.inv(z) + np.diag([0, *y]))[0, 0] for y in loads]
+    assert max(abs(sweep - exact)) < 1e-12
+    assert abs(schur_decap_sweep(z, loads[2]) - exact[2]) < 1e-12
+
+
+def test_signed_bipolar():
+    b, _, f = fixture(dc=True)
+    pos, neg = evaluate_operating_points(b, f, ngspice_bin="not-needed")
+    assert pos.node_voltages_v == {"source": 12, "load": 11.9}
+    assert neg.node_voltages_v == {"source": -12, "load": -11.9}
+    assert neg.device_currents_a["load"] == -0.5
+    assert neg.device_powers_w == pos.device_powers_w
+    b.contract.dc_rails[1] = change(b.contract.dc_rails[1], max_ir_drop_mv=99)
+    assert evaluate_operating_points(b, f)[1].verdict == Verdict.FAILED
+
+
+def spice(path, **kw):
+    return bundle(
+        spice_models=[
+            pb.SpiceModelSpec(
+                model_provenance=source(path),
+                subckt_name="divider",
+                transitive_closure_files=[path.name],
+                behavioral_fixture="dc",
+                behavioral_measurements={"r": 100.0},
+                ngspice_version="ngspice-44.2",
+                **(dict(security_scan_passed=True, qualification_status="pass_behavioral", verdict=OK) | kw),
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(qualification_status="syntax_only_held"),
+        dict(verdict=Verdict.INCONCLUSIVE),
+        dict(security_scan_passed=False),
+        dict(security_flags=["blocked"]),
+    ],
+)
+def test_reject_spice_before_outage(tmp_path, bad):
+    path = tmp_path / "test.lib"
+    path.write_text("invalid")
+    b, _, f = fixture(dc=True)
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        evaluate_operating_points(b, f, parts=spice(path, **bad), ngspice_bin="not-a-real-binary")
+    with pytest.raises(InfraViolation, match="IV-OUTAGE"):
+        evaluate_operating_points(b, f, parts=spice(path), ngspice_bin="not-a-real-binary")
+
+
+@live
+def test_live_ngspice_bipolar_closure_and_replay(tmp_path):
+    path = tmp_path / "test.lib"
+    path.write_text(".subckt divider hi lo\nR1 hi mid 40\nR2 mid lo 60\n.ends divider\n")
+    b, _, f = fixture(device(nets=(1, 3)), dc=True)
+    parts = spice(path)
+    result = evaluate_operating_points(b, f, parts=parts)[-1]
+    assert result.node_voltages_v == pytest.approx({"1": 11.9, "2": -11.9})
+    assert result.device_currents_a == pytest.approx({"1": 0.238, "2": -0.238})
+    assert result.device_powers_w["U1"] == pytest.approx(23.8**2 / 100)
+    assert result == evaluate_operating_points(b, f, parts=parts)[-1]
+    path.write_text(".control\n.endc")
+    with pytest.raises(AssumptionViolation, match="digest"):
+        evaluate_operating_points(b, f, parts=parts)
+    with pytest.raises(AssumptionViolation, match="directive"):
+        evaluate_operating_points(b, f, parts=spice(path))
+
+
+def ibis(**kw):
+    return bundle(
+        ibis_endpoints=[
+            pb.IbisEndpointSpec(
+                ibis_provenance=source(),
+                ibis_version="5.1",
+                component_name="driver",
+                model_name="output",
+                pin_name="1",
+                direction="output",
+                vcc_v=3.3,
+                ibischk_executed=True,
+                ibischk_version="7.2.1",
+                ibischk_errors=0,
+                ibischk_warnings=0,
+                load_line_r_on_ohm=25.0,
+                c_comp_f=2e-12,
+                vi_vt_consistency_passed=True,
+                verdict=OK,
+                **(dict(power_clamp_vcc_minus_vpin_verified=True) | kw),
+            )
+        ]
+    )
+
+
+@live
+def test_ibis_load_line():
+    b, _, f = fixture()
+    result = evaluate_operating_points(b, f, parts=ibis())[0]
+    assert result.verdict == OK
+    assert result.node_voltages_v == pytest.approx({"pin": 2.2, "vcc_minus_vpin": 1.1}, abs=1e-12)
+    assert result.device_currents_a["load"] == pytest.approx(0.044, abs=1e-12)
+
+
+@pytest.mark.parametrize("direction", ["input", "series", "terminator", "io", "output"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"verdict": Verdict.INCONCLUSIVE},
+        {"ibischk_errors": 1},
+        {"vi_vt_consistency_passed": False},
+        {"ibischk_executed": False},
+    ],
+)
+def test_unverified_ibis(direction, bad):
+    b, _, f = fixture()
+    parts = ibis(power_clamp_vcc_minus_vpin_verified=False)
+    endpoints = parts["U1"].ibis_endpoints
+    endpoints.append(change(endpoints[0], component_name="bad", direction=direction, **bad))
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        evaluate_operating_points(b, f, parts=parts, ngspice_bin="must-not-run")
+
+
+def test_roundtrip_and_repeatability():
+    data = pdn_data(dc=True)
+    parts = cap_parts()
+    initial = simulate_operating_point(*data, parts=parts)
+    assert initial.overall_verdict == Verdict.INCONCLUSIVE
+
+    def run():
+        return simulate_operating_point(*data, parts=parts, prior_state=initial.final_coupled_state)
+
+    result = run()
+    assert result.overall_verdict == OK and result.final_coupled_state.converged
+    assert result.thermal_token.energy_balance_residual == 0
+    assert {m.domain for m in result.metrics} == {"thermal", "dc", "pi"}
+    assert all(m.error_bounds and m.unit == m.error_bounds.unit for m in result.metrics)
+    assert result.metrics[0].error_bounds.e_model == 0.04
+    serialized = result.model_dump_json()
+    assert serialized == run().model_dump_json()
+    assert PhysicsMetrics.model_validate_json(serialized) == result
+
+
+def test_no_activity():
+    assert simulate_operating_point(*fixture(thermal=False)).overall_verdict == Verdict.SKIPPED
+
+
+def test_ideal_through_short_regularized():
+    y, err = bilinear_s_to_y(np.array([[[0.0, 1.0], [1.0, 0.0]]]))
+    assert np.isfinite(y).all() and err <= 1e-12 and abs(1 / y[0, 0, 0]) < 1e-10
+
+
+def test_lossless_series_resonance_is_a_short():
+    parts = bundle(
+        "C1", datasheets=[sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-9, esr_ohm=0.0)]
+    )
+    result = evaluate_pdn_impedances(*pdn_data(), parts=parts)[0]
+    assert min(result.z_mag_ohm) < 1e-14
+
+
+@live
+def test_verified_include_closure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    data = tmp_path / "pcb-data"
+    data.mkdir()
+    child = data / "load.lib"
+    child.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
+    (data / "manifest.json").write_text(
+        '{"entries":[{"relpath":"load.lib","sha256":"' + source(child).sha256 + '"}]}'
+    )
+    root = data / "root.lib"
+    root.write_text(".include load.lib\n")
+    parts = spice(root)
+    parts["U1"].spice_models[0].transitive_closure_files.append("load.lib")
+    b, _, field = fixture(dc=True)
+    result = evaluate_operating_points(b, field, parts=parts)[-1]
+    assert result.device_currents_a["1"] == pytest.approx(0.119)
+    child.write_text(child.read_text().replace("100", "1000"))
+    with pytest.raises(AssumptionViolation, match="dependency digest"):
+        evaluate_operating_points(b, field, parts=parts)
+
+
+def test_thermal_terminal_to_logical_group():
+    data = fixture(device(thermal_pad_group_id=22))
+    data[0].contract.terminals.append(change(data[0].contract.terminals[1], terminal_group_id=22))
+    assert evaluate_thermal_coupling(*data)[0][0].t_junction_k == 314.0
+
+
+def test_board_only_and_bound_provenance():
+    data = fixture(device(dissipation_uw=0), max_board_temp_k=350.0)
+    result = simulate_operating_point(*data)
+    assert result.overall_verdict == OK and result.metrics[0].value == 350.0
+    assert result.metrics[0].error_bounds.e_model == 0.04
+
+    parts = cap_parts()
+    parts["C1"] = change(parts["C1"], provenance_tier=ProvenanceTier.BOUNDED_FAMILY_PRIOR)
+    result = simulate_operating_point(*pdn_data(thermal=False), parts=parts)
+    assert result.metrics[0].provenance_tier == ProvenanceTier.BOUNDED_FAMILY_PRIOR
+
+
+def test_failed_or_incomplete_domains_cannot_pass():
+    board, canonical, field = pdn_data(thermal=False)
+    field.pdn_ports[0] = change(field.pdn_ports[0], verdict=Verdict.FAILED)
+    result = simulate_operating_point(board, canonical, field)
+    assert result.pdn_impedances[0].verdict == result.overall_verdict == Verdict.FAILED
+    field.pdn_ports.clear()
+    with pytest.raises(AssumptionViolation, match="mismatch"):
+        simulate_operating_point(board, canonical, field)
+
+
+def test_no_success_on_missing_measurements(monkeypatch):
+    def empty(args, **kw):
+        return subprocess.CompletedProcess(args, 0, b"ngspice-44.2\n" if "--version" in args else b"")
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/test/ngspice")
+    monkeypatch.setattr(subprocess, "run", empty)
+    board, _, field = fixture()
+    with pytest.raises(AssumptionViolation, match="probe"):
+        evaluate_operating_points(board, field, parts=ibis())
+
+
+def test_solver_timeout(monkeypatch):
+    def timeout(args, **kw):
+        raise subprocess.TimeoutExpired(args, kw["timeout"])
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/test/ngspice")
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(InfraViolation, match="IV-TIMEOUT"):
+        simulate_operating_point(*fixture(), parts=ibis())
+
+
+@live
+def test_full_live_metric_replay(tmp_path):
+    root = tmp_path / "bipolar.lib"
+    root.write_text(".subckt divider hi g lo\nR1 hi g 100\nR2 g lo 100\n.ends divider\n")
+    data = pdn_data(dc=True)
+    parts = cap_parts() | spice(root)
+    parts["U1"] = change(parts["U1"], ibis_endpoints=ibis()["U1"].ibis_endpoints)
+    initial = simulate_operating_point(*data, parts=parts)
+
+    def replay():
+        return simulate_operating_point(*data, parts=parts, prior_state=initial.final_coupled_state)
+
+    result = replay()
+    assert result.overall_verdict == OK
+    assert len(result.operating_points) == 4
+    assert {m.domain for m in result.metrics} == {"thermal", "si", "dc", "pi"}
+    assert result.model_dump_json() == replay().model_dump_json()
+
+
+@pytest.mark.parametrize("direction", ["input", "series", "terminator"])
+def test_verified_non_drivers_filtered_without_solver(direction):
+    b, c, f = fixture(thermal=False)
+    parts = ibis(power_clamp_vcc_minus_vpin_verified=False)
+    eps = parts["U1"].ibis_endpoints
+    eps[0] = change(eps[0], direction=direction, load_line_r_on_ohm=None, c_comp_f=None)
+    assert evaluate_operating_points(b, f, parts=parts, ngspice_bin="must-not-run") == []
+    assert simulate_operating_point(b, c, f, parts=parts).overall_verdict == Verdict.SKIPPED
+
+
+@live
+def test_ioff_no_power_clamp_and_multi_package():
+    parts = ibis(power_clamp_vcc_minus_vpin_verified=False)
+    eps = parts["U1"].ibis_endpoints
+    eps.extend(
+        [
+            change(eps[0], component_name="pkg2", direction="io"),
+            change(eps[0], component_name="pkg3", direction="input", load_line_r_on_ohm=None),
+        ]
+    )
+    result = simulate_operating_point(*fixture(thermal=False), parts=parts)
+    assert result.overall_verdict == OK
+    assert {c.case_id for c in result.operating_points} == {
+        "ibis:U1:driver:output:1:typ",
+        "ibis:U1:pkg2:output:1:typ",
+    }
+    assert len(result.metrics) == 2 and all(m.domain == "si" for m in result.metrics)
+    for case in result.operating_points:
+        assert case.node_voltages_v == pytest.approx({"pin": 2.2})
+        assert any("No verified POWER Clamp" in n for n in case.notes)
+        assert case.device_powers_w["driver"] == pytest.approx(0.044 * 1.1)
+
+
+@live
+@pytest.mark.parametrize(
+    "model,nets,stimuli",
+    [
+        ("D(IS=1e-12)", (1, 2), (650, -1000)),
+        ("NPN(Is=1e-15 Bf=100)", (1, 3, 2), (1100, 710)),
+        ("PNP(Is=1e-15 Bf=100)", (1, 3, 2), (-1100, -710)),
+        ("NMOS(VTO=1 KP=.01)", (1, 3, 2), (1100, 5100)),
+        ("PMOS(VTO=-1 KP=.01)", (1, 3, 2), (-1100, -5100)),
+        ("NMOS(VTO=1 KP=.01)", (1, 3, 2, 2), (1100, 5100)),
+        ("VDMOS(VTO=1 KP=.01)", (1, 3, 2), (1100, 5100)),
+    ],
+)
+def test_spice_primitive_live(tmp_path, model, nets, stimuli):
+    path = tmp_path / "device.lib"
+    path.write_text(f".model helper D\n.MODEL DiViDeR {model}\n")
+    b, _, f = fixture(device(nets=nets), dc=True)
+    for i, mv in enumerate(stimuli):
+        b.contract.dc_rails[i] = change(b.contract.dc_rails[i], source_voltage_mv=mv)
+    case = evaluate_operating_points(b, f, parts=spice(path))[-1]
+    assert case.verdict == OK and len(case.device_currents_a) == len(nets)
+    assert case.device_currents_a["1"] * stimuli[0] > 0
+    assert abs(sum(case.device_currents_a.values())) < 1e-9
+    assert case.device_powers_w["U1"] > 0
+    assert ("Discrete MOS bulk tied to source" in case.notes) == (
+        model.startswith(("NMOS", "PMOS")) and len(nets) == 3
+    )
+
+
+def test_bare_ngspice_version(monkeypatch):
+    def fake(argv, **kwargs):
+        output = b"44.2\n" if "--version" in argv else b"v(pin) = 2.2\ni(vcc) = -0.044\nv(clamp) = 1.1\n"
+        return subprocess.CompletedProcess(argv, 0, output)
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/test/ngspice")
+    monkeypatch.setattr(subprocess, "run", fake)
+    b, _, f = fixture()
+    case = evaluate_operating_points(b, f, parts=ibis())[0]
+    assert case.verdict == OK and "44.2" in case.notes
+
+
+@pytest.mark.parametrize("relative", ["manifest.json", "pcb-data/manifest.json"])
+def test_data_path_from_worker_cwd(tmp_path, monkeypatch, relative):
+    manifest = Path(__file__).resolve().parents[2] / "pcb-data" / "manifest.json"
+    ref = change(source(manifest), source_path=relative)
+    monkeypatch.chdir(tmp_path)
+    assert source_bytes(ref) == manifest.read_bytes()
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
+def test_bad_uncertainty(bad):
+    with pytest.raises(AssumptionViolation, match="H-03"):
+        bounds("V", 1.0, numerical=bad)
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        bounds("K", 300.0, numerical=bad, hypothesis=HypothesisId.H11)
+
+
+def test_unstable_feedback_never_converges_at_zero_residual():
+    data = fixture(device(power_temp_coeff_ppm_per_k=50000))
+    first = simulate_operating_point(*data)
+    prior = change(first.final_coupled_state, device_power_map_w={"U1": 1.0})
+    result = simulate_operating_point(*data, prior_state=prior)
+    state = result.final_coupled_state
+    assert state.residual_k == 0.0 and state.thermal_runaway_detected
+    assert result.candidate_violations and not state.converged
+
+
+@pytest.mark.parametrize("field", ["max_board_temp_k", "transient_peak_temp_k"])
+@pytest.mark.parametrize("limit", [None, 550_000])
+def test_always_enforce_board_ceiling(field, limit):
+    b, c, f = fixture(device(dissipation_uw=0), **{field: 501.0})
+    b = change(
+        b, contract=change(b.contract, thermal=ir.ThermalContract(max_board_temp_mk=limit) if limit else None)
+    )
+    result = simulate_operating_point(b, c, f)
+    assert result.overall_verdict == Verdict.FAILED and result.thermal_runaway_detected
+    assert not result.final_coupled_state.converged
+    if field == "max_board_temp_k":
+        assert result.metrics[0].verdict == Verdict.FAILED
+    for bad in (float("nan"), float("inf")):
+        invalid = change(f, thermal_field=change(f.thermal_field, **{field: bad}))
+        with pytest.raises(AssumptionViolation, match="H-11"):
+            simulate_operating_point(b, c, invalid)
+
+
+@pytest.mark.parametrize("mode", [None, True, False])
+def test_joule_contract(mode):
+    b, c, f = fixture(dc=True)
+    thermal = None if mode is None else ir.ThermalContract(couple_dc_joule_heat=mode)
+    result = simulate_operating_point(change(b, contract=change(b.contract, thermal=thermal)), c, f)
+    assert bool(result.final_coupled_state.spatial_joule_heat_map) == (mode is not False)
+    assert f.dc_rails[0].spatial_joule_heat_map
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+def test_top_case_only_with_matching_sink(side):
+    b, c, f = fixture(
+        change(device(r_theta_jc_top_mk_per_w=1000), side=side), pad_temperatures_k={"U1": 370.0}
+    )
+    other = "bottom" if side == "top" else "top"
+    wrong = ir.ThermalBoundarySpec(**{f"{other}_convection_mode": "cold_plate"}, cold_plate_temp_mk=290000)
+    for boundary in (None, ir.ThermalBoundarySpec(), wrong):
+        row = evaluate_thermal_coupling(change(b, thermal_boundary=boundary), c, f)[0][0]
+        assert row.t_case_top_k is None and row.t_junction_k == 390.0
+    cold = ir.ThermalBoundarySpec(**{f"{side}_convection_mode": "cold_plate"}, cold_plate_temp_mk=290000)
+    row = evaluate_thermal_coupling(change(b, thermal_boundary=cold), c, f)[0][0]
+    assert row.t_case_top_k == 290.0 and row.t_junction_k == pytest.approx((390 + 20 * 290) / 21)
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        evaluate_thermal_coupling(change(b, thermal_boundary=change(cold, cold_plate_temp_mk=None)), c, f)
+
+
+def test_inter_decap_antiresonance_on_two_point_grid():
+    # Both series resonances fall inside the sole grid interval. At either
+    # minimum the impedance is tiny compared with the intervening peak.
+    b, c, f = fixture(
+        device(),
+        device(2, "C1", dissipation_uw=0),
+        device(3, "C2", dissipation_uw=0),
+        pdn=True,
+        thermal=False,
+    )
+    b.contract.pdn_ports[0] = change(
+        b.contract.pdn_ports[0],
+        decap_component_ids=[2, 3],
+        freq_points=2,
+        freq_start_hz=8_000_000,
+        freq_stop_hz=19_000_000,
+        target_z_mohm=1000,
+    )
+    f.pdn_ports[0] = change(f.pdn_ports[0], l_loop_h=1e-6, c_diff_f=1e-11)
+    parts = {}
+    for name, cap in (("C1", 100e-9), ("C2", 40e-9)):
+        parts.update(
+            bundle(
+                name, datasheets=[sheet(nominal_capacitance_f=cap, nominal_inductance_h=2.5e-9, esr_ohm=1e-4)]
+            )
+        )
+    peak = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    freq = np.linspace(8e6, 19e6, 220001)
+    jw = 2j * np.pi * freq
+    y = 1 / (0.01 + jw * 1e-6) + jw * 1e-11
+    for cap in (100e-9, 40e-9):
+        y += 1 / (1e-4 + jw * 2.5e-9 + 1 / (jw * cap))
+    expected = abs(1 / y)
+    assert peak.f_peak_hz == pytest.approx(freq[expected.argmax()], abs=50.0)
+    assert peak.z_peak_ohm == pytest.approx(expected.max(), rel=3e-5)
+    assert peak.verdict == Verdict.FAILED
+
+
+@pytest.mark.parametrize(
+    ("supply", "ret", "bias"), [(5000, 2000, 3.0), (5000, -3000, 8.0), (-3000, -3000, 0.0)]
+)
+def test_mlcc_differential_bias(supply, ret, bias):
+    b, c, f = pdn_data()
+    for i, value in enumerate((supply, ret)):
+        b.voltage_domains.domains[i] = change(
+            b.voltage_domains.domains[i], nominal_voltage_mv=value, min_voltage_mv=value, max_voltage_mv=value
+        )
+    parts = cap_parts(max_voltage_v=10.0)
+    parts["C1"] = change(
+        parts["C1"], category="MLCC", notes=[f"dc_bias:{source().sha256}:[[0,1e-6],[10,4e-7]]"]
+    )
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    cap = (1.0 - 0.06 * bias) * 1e-6
+    y = 1 / (0.01 + jw * 1e-8) + jw * 1e-8 + 1 / (0.02 + jw * 1e-9 + 1 / (jw * cap))
+    np.testing.assert_allclose(result.z_mag_ohm, abs(1 / y), rtol=1e-12)
+
+
+def test_h07_skip_reasons_no_phantom_values():
+    b, c, f = pdn_data(dc=True, thermal=False)
+    dc_reason = SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
+    pdn_reason = SkipReason.FIDELITY_MODE_EXCLUDED
+    f.dc_rails[0] = change(f.dc_rails[0], verdict=Verdict.SKIPPED, skip_reason=dc_reason, voltage_drop_v=23.0)
+    f.pdn_ports[0] = change(f.pdn_ports[0], verdict=Verdict.SKIPPED, skip_reason=pdn_reason)
+    result = simulate_operating_point(b, c, f)
+    case = result.operating_points[0]
+    assert case.verdict == Verdict.SKIPPED and not case.node_voltages_v
+    assert not case.device_powers_w and not case.device_currents_a
+    skipped = [m for m in result.metrics if m.verdict == Verdict.SKIPPED]
+    assert {m.key: m.skip_reason for m in skipped} == {"pos": dc_reason, "pdn:p": pdn_reason}
+    assert all(m.value is None and m.error_bounds is None for m in skipped)
+    assert all(m.value is not None and m.key.startswith("neg:") for m in result.metrics if m.verdict == OK)
+    assert result.overall_verdict == Verdict.INCONCLUSIVE
+
+
+def test_skipped_rail_cannot_inject_stale_joule_heat():
+    b, c, f = fixture(dc=True)
+    f.dc_rails[1] = change(f.dc_rails[1], verdict=Verdict.SKIPPED, skip_reason=SkipReason.CONTRACT_EXCLUDED)
+    state = simulate_operating_point(b, c, f).final_coupled_state
+    assert [(cell.layer_id, cell.power_w) for cell in state.spatial_joule_heat_map] == [(1, 0.05)]
+
+
+@pytest.mark.parametrize("domain", ["dc_rails", "pdn_ports"])
+def test_h07_no_reasonless_skips(domain):
+    b, c, f = pdn_data(dc=True, thermal=False)
+    rows = getattr(f, domain)
+    rows[0] = change(rows[0], verdict=Verdict.SKIPPED, skip_reason=SkipReason.NONE)
+    with pytest.raises(AssumptionViolation, match="H-07"):
+        simulate_operating_point(b, c, f, parts=cap_parts())
