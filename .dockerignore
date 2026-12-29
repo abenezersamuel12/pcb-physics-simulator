@@ -1,0 +1,11 @@
+.git/
+.venv/
+.pytest_cache/
+.local/
+__pycache__/
+*.py[cod]
+pcb-data/
+audit/
+tests/artifacts/
+*.png
+*.html

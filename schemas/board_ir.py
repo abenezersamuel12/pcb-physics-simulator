@@ -1,0 +1,631 @@
+"""Strict Canonical JSON Full BoardIR schema (`board_ir.v1`).
+
+Per ADR-002 (Option 2) & H-04:
+- Whole-number nanometres (`*_nm`), millidegrees (`*_mdeg`), millivolts (`*_mv`),
+  microamps (`*_ua`), ppm/pohm integers everywhere.
+- ZERO floating-point literals permitted anywhere in `BoardIR` JSON.
+- Sorted keys, duplicate JSON keys rejected, unknown fields rejected.
+- Integer IDs for layers, nets, via templates, components, pins, pads, drills, primitives.
+- Explicit `VoltageDomainMap` required for every net (H-08, zero net-name regexes).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from pydantic import Field, model_validator
+
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolation,
+    CandidateViolationCode,
+    HypothesisId,
+    ProvenanceTier,
+)
+from schemas.tokens import StrictProvenanceTier, StrictSchemaModel
+
+MAX_BOARD_IR_BYTES: int = 16 * 1024 * 1024
+
+
+class PointNm(StrictSchemaModel):
+    """Exact 2D integer-nanometre coordinate."""
+
+    x_nm: int
+    y_nm: int
+
+
+class ArcSegmentNm(StrictSchemaModel):
+    """Exact analytic circular arc defined by three integer-nm points."""
+
+    start: PointNm
+    mid: PointNm
+    end: PointNm
+
+
+class LayerSpec(StrictSchemaModel):
+    """Single copper or dielectric layer in the board stackup."""
+
+    layer_id: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    kind: Literal["copper", "dielectric"]
+    thickness_nm: int = Field(gt=0)
+    z_bottom_nm: int = Field(ge=0)
+    er_ppm: int | None = Field(default=None, gt=0)
+    tan_delta_ppm: int | None = Field(default=None, ge=0)
+    copper_rho_pohm_m: int | None = Field(default=None, gt=0)
+
+
+class StackupSpec(StrictSchemaModel):
+    """Complete physical stackup specification in exact integer units."""
+
+    layers: list[LayerSpec] = Field(min_length=1)
+    plating_thickness_nm: int = Field(default=25_000, gt=0)
+    default_copper_rho_pohm_m: int = Field(default=17_240, gt=0)
+    ambient_temp_mk: int = Field(default=298_150, gt=0)
+    provenance: StrictProvenanceTier = ProvenanceTier.VENDOR_VERIFIED
+
+
+class MilledSlotSpec(StrictSchemaModel):
+    """Explicit routed/milled board slot or notch (2.5D creepage/clearance)."""
+
+    slot_id: int = Field(ge=1)
+    polygon: list[PointNm] = Field(min_length=3)
+    width_nm: int = Field(gt=0)
+    plated: bool = False
+
+
+class BoardOutline(StrictSchemaModel):
+    """Board perimeter, interior cutouts, milled slots, and analytic arcs."""
+
+    outer_ring: list[PointNm] = Field(min_length=3)
+    cutouts: list[list[PointNm]] = Field(default_factory=list)
+    milled_slots: list[MilledSlotSpec] = Field(default_factory=list)
+    analytic_arcs: list[ArcSegmentNm] = Field(default_factory=list)
+
+
+class NetSpec(StrictSchemaModel):
+    """Package-assigned integer net identity."""
+
+    net_id: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    is_power: bool = False
+    is_ground: bool = False
+
+
+class VoltageDomainSpec(StrictSchemaModel):
+    """Explicit voltage domain for IEC clearance/creepage (H-08)."""
+
+    domain_id: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    net_ids: list[int] = Field(min_length=1)
+    min_voltage_mv: int
+    max_voltage_mv: int
+    nominal_voltage_mv: int
+    is_mains_or_hv: bool = False
+    overvoltage_category: int = Field(default=2, ge=1, le=4)
+    pollution_degree: int = Field(default=2, ge=1, le=4)
+
+    @model_validator(mode="after")
+    def _check_voltage_bounds(self) -> VoltageDomainSpec:
+        if self.min_voltage_mv > self.max_voltage_mv:
+            raise ValueError("min_voltage_mv must be <= max_voltage_mv")
+        return self
+
+
+class GalvanicBarrierSpec(StrictSchemaModel):
+    """Explicit galvanic isolation barrier between two voltage domains."""
+
+    barrier_id: int = Field(ge=1)
+    domain_a_id: int = Field(ge=1)
+    domain_b_id: int = Field(ge=1)
+    min_clearance_nm: int = Field(gt=0)
+    min_creepage_nm: int = Field(gt=0)
+    min_dti_nm: int = Field(gt=0)
+    working_voltage_peak_mv: int = Field(gt=0)
+    standard: str = Field(default="IEC-62368-1", min_length=1)
+
+
+class VoltageDomainMap(StrictSchemaModel):
+    """Exhaustive explicit mapping of all board nets to voltage domains (H-08)."""
+
+    domains: list[VoltageDomainSpec] = Field(default_factory=list)
+    galvanic_barriers: list[GalvanicBarrierSpec] = Field(default_factory=list)
+
+
+class ViaTemplateSpec(StrictSchemaModel):
+    """Reusable integer-ID via geometry template."""
+
+    via_template_id: int = Field(ge=1)
+    pad_diameter_nm: int = Field(gt=0)
+    drill_diameter_nm: int = Field(gt=0)
+    plating_thickness_nm: int = Field(gt=0)
+    start_layer_id: int = Field(ge=1)
+    end_layer_id: int = Field(ge=1)
+    is_filled: bool = False
+
+
+class CopperPrimitive(StrictSchemaModel):
+    """Single copper object on a copper layer in integer nanometres."""
+
+    primitive_id: int = Field(ge=1)
+    layer_id: int = Field(ge=1)
+    net_id: int = Field(ge=0)
+    kind: Literal["track", "arc", "pad", "pour", "fill", "region"]
+    polygon: list[PointNm] = Field(default_factory=list)
+    holes: list[list[PointNm]] = Field(default_factory=list)
+    start: PointNm | None = None
+    end: PointNm | None = None
+    mid: PointNm | None = None
+    width_nm: int | None = Field(default=None, gt=0)
+    component_id: int | None = Field(default=None, ge=1)
+    pad_id: int | None = Field(default=None, ge=1)
+    is_teardrop: bool = False
+    source_id: str = ""
+
+
+class DrillHole(StrictSchemaModel):
+    """Plated or unplated drill hole or slot spanning copper layers."""
+
+    drill_id: int = Field(ge=1)
+    kind: Literal["via", "pth_pad", "npth", "slot_pth", "slot_npth"]
+    net_id: int = Field(ge=0)
+    center: PointNm
+    drill_diameter_nm: int = Field(gt=0)
+    pad_diameter_nm: int = Field(ge=0)
+    plating_thickness_nm: int = Field(ge=0)
+    start_layer_id: int = Field(ge=1)
+    end_layer_id: int = Field(ge=1)
+    via_template_id: int | None = Field(default=None, ge=1)
+    component_id: int | None = Field(default=None, ge=1)
+    pad_id: int | None = Field(default=None, ge=1)
+    slot_outline: list[PointNm] = Field(default_factory=list)
+    source_id: str = ""
+
+
+class PadSpec(StrictSchemaModel):
+    """Physical pad belonging to a logical component pin group."""
+
+    pad_id: int = Field(ge=1)
+    component_id: int = Field(ge=1)
+    pin_id: int = Field(ge=1)
+    logical_pin_group_id: int = Field(ge=1)
+    pin_number: str = Field(min_length=1)
+    net_id: int = Field(ge=0)
+    layer_ids: list[int] = Field(min_length=1)
+    center: PointNm
+    shape: Literal["circle", "rect", "oval", "roundrect", "polygon"]
+    width_nm: int = Field(gt=0)
+    height_nm: int = Field(gt=0)
+    rotation_mdeg: int = 0
+    polygon: list[PointNm] = Field(default_factory=list)
+    drill_id: int | None = Field(default=None, ge=1)
+    is_thermal_pad: bool = False
+    is_nc: bool = False
+    source_id: str = ""
+
+
+class ComponentInstance(StrictSchemaModel):
+    """Placed PCB component instance with integer ID and physical footprint."""
+
+    component_id: int = Field(ge=1)
+    refdes: str = Field(min_length=1)
+    part_id: str = Field(min_length=1)
+    side: Literal["top", "bottom"]
+    center: PointNm
+    rotation_mdeg: int = 0
+    body_outline: list[PointNm] = Field(default_factory=list)
+    height_nm: int = Field(default=0, ge=0)
+    is_tht: bool = False
+    is_shield: bool = False
+    is_ceramic_patch_antenna: bool = False
+    pads: list[PadSpec] = Field(default_factory=list)
+    dissipation_uw: int = Field(default=0, ge=0)
+    source_id: str = ""
+
+
+class PinEquivalenceClass(StrictSchemaModel):
+    """Pin-level symmetry class S_2 on a single component (e.g. 2-pin passive)."""
+
+    class_id: int = Field(ge=1)
+    component_id: int = Field(ge=1)
+    logical_pin_group_ids: list[int] = Field(min_length=2)
+
+
+class InstanceEquivalenceGroup(StrictSchemaModel):
+    """Bank-level component symmetry group S_k (e.g. identical parallel decaps)."""
+
+    group_id: int = Field(ge=1)
+    component_ids: list[int] = Field(min_length=2)
+
+
+class TerminalGroupSpec(StrictSchemaModel):
+    """Logical port/terminal bound to (component_id, logical_pin_group_id)."""
+
+    terminal_group_id: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    component_id: int = Field(ge=1)
+    logical_pin_group_id: int = Field(ge=1)
+    net_id: int = Field(ge=1)
+    role: Literal[
+        "source",
+        "load",
+        "return",
+        "sense_pos",
+        "sense_neg",
+        "rf_port",
+        "si_driver",
+        "si_receiver",
+    ]
+
+
+class SensePairSpec(StrictSchemaModel):
+    """Kelvin 4-wire differential voltage sense pair between two terminal groups."""
+
+    label: str = Field(min_length=1)
+    pos_terminal_group_id: int = Field(ge=1)
+    neg_terminal_group_id: int = Field(ge=1)
+
+
+class DcRailContract(StrictSchemaModel):
+    """Explicit fixed terminal contract for a DC rail (kills EX-10601)."""
+
+    rail_id: str = Field(min_length=1)
+    supply_net_id: int = Field(ge=1)
+    return_net_id: int = Field(ge=1)
+    source_terminals: list[int] = Field(min_length=1)
+    load_terminals: list[int] = Field(min_length=1)
+    return_terminals: list[int] = Field(min_length=1)
+    sense_pairs: list[SensePairSpec] = Field(default_factory=list)
+    load_current_ua: int = Field(gt=0)
+    source_voltage_mv: int
+    max_ir_drop_mv: int | None = Field(default=None, gt=0)
+    max_via_current_density_ma_per_mm2: int | None = Field(default=None, gt=0)
+
+
+class NetPinLink(StrictSchemaModel):
+    """Required schematic connection between net_id and (component_id, logical_pin_group_id)."""
+
+    net_id: int = Field(ge=1)
+    component_id: int = Field(ge=1)
+    logical_pin_group_id: int = Field(ge=1)
+
+
+class NcPinSpec(StrictSchemaModel):
+    """Explicit No-Connect pin that must remain electrically isolated."""
+
+    component_id: int = Field(ge=1)
+    logical_pin_group_id: int = Field(ge=1)
+
+
+class SchematicAndTerminalContract(StrictSchemaModel):
+    """Authoritative netlist, symmetry classes, and fixed simulation terminals."""
+
+    expected_net_pins: list[NetPinLink] = Field(default_factory=list)
+    nc_pins: list[NcPinSpec] = Field(default_factory=list)
+    pin_equivalence_classes: list[PinEquivalenceClass] = Field(default_factory=list)
+    instance_equivalence_groups: list[InstanceEquivalenceGroup] = Field(default_factory=list)
+    terminals: list[TerminalGroupSpec] = Field(default_factory=list)
+    dc_rails: list[DcRailContract] = Field(default_factory=list)
+
+
+class KeepoutRegion(StrictSchemaModel):
+    """Sourced RF, crystal, or mechanical exclusion region."""
+
+    keepout_id: int = Field(ge=1)
+    name: str = Field(min_length=1)
+    owner_component_id: int | None = Field(default=None, ge=1)
+    layer_ids: list[int] = Field(min_length=1)
+    polygon: list[PointNm] = Field(min_length=3)
+    kind: Literal["rf_keepout", "mechanical_keepout", "crystal_keepout", "copper_keepout"]
+    requires_ground_plane: bool = False
+    exempt_owner_launch_pads: bool = True
+
+
+class FabRuleDeck(StrictSchemaModel):
+    """Versioned fabrication and mechanical DFM rules in integer nanometres."""
+
+    deck_id: str = Field(default="jlc_standard_v1", min_length=1)
+    min_trace_width_nm: int = Field(default=100_000, gt=0)
+    min_clearance_nm: int = Field(default=100_000, gt=0)
+    min_edge_clearance_nm: int = Field(default=250_000, gt=0)
+    min_drill_spacing_nm: int = Field(default=250_000, gt=0)
+    min_annular_ring_nm: int = Field(default=75_000, gt=0)
+    min_mask_dam_nm: int = Field(default=75_000, gt=0)
+    min_slot_groove_width_nm: int = Field(default=1_000_000, gt=0)
+    allow_floating_copper_stubs: bool = False
+
+
+class PreFlightAuditEntry(StrictSchemaModel):
+    """Change log entry produced by offline Pre-Flight (B1, H-01)."""
+
+    category: Literal["human_texture_preserved", "out_of_magnitude_fixed"]
+    code: str = Field(min_length=1)
+    detail: str = Field(min_length=1)
+    affected_ids: list[int] = Field(default_factory=list)
+
+
+class BoardIR(StrictSchemaModel):
+    """Sole full-board Strict Canonical JSON authority (`board_ir.v1`, ADR-002)."""
+
+    schema_version: Literal["board_ir.v1"] = "board_ir.v1"
+    board_id: str = Field(min_length=1)
+    source_format: str = Field(min_length=1)
+    stackup: StackupSpec
+    outline: BoardOutline
+    nets: list[NetSpec] = Field(default_factory=list)
+    voltage_domains: VoltageDomainMap
+    via_templates: list[ViaTemplateSpec] = Field(default_factory=list)
+    copper: list[CopperPrimitive] = Field(default_factory=list)
+    drills: list[DrillHole] = Field(default_factory=list)
+    components: list[ComponentInstance] = Field(default_factory=list)
+    keepouts: list[KeepoutRegion] = Field(default_factory=list)
+    contract: SchematicAndTerminalContract = Field(default_factory=SchematicAndTerminalContract)
+    fab_rules: FabRuleDeck = Field(default_factory=FabRuleDeck)
+    preflight_audit: list[PreFlightAuditEntry] = Field(default_factory=list)
+
+
+def _reject_float(raw: str) -> Any:
+    raise CandidateViolation(
+        CandidateViolationCode.CV_SCHEMA,
+        f"Floating-point literal rejected in Strict Canonical BoardIR JSON: {raw!r}",
+        context={"hypothesis": HypothesisId.H04.value, "literal": raw},
+    )
+
+
+def _reject_constant(raw: str) -> Any:
+    raise CandidateViolation(
+        CandidateViolationCode.CV_SCHEMA,
+        f"Non-finite JSON constant rejected in BoardIR: {raw!r}",
+        context={"hypothesis": HypothesisId.H04.value, "literal": raw},
+    )
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Duplicate JSON key rejected in Strict Canonical BoardIR: {key!r}",
+                context={"hypothesis": HypothesisId.H04.value, "key": key},
+            )
+        out[key] = val
+    return out
+
+
+def validate_board_ir_integrity(board: BoardIR) -> None:
+    """Enforce unique integer IDs and explicit VoltageDomainMap coverage (H-04, H-08)."""
+
+    def _check_unique(label: str, ids: list[int]) -> set[int]:
+        seen: set[int] = set()
+        for item_id in ids:
+            if item_id in seen:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Duplicate integer ID in {label}: {item_id}",
+                    context={"hypothesis": HypothesisId.H04.value, "collection": label, "id": item_id},
+                )
+            seen.add(item_id)
+        return seen
+
+    layer_ids = _check_unique("stackup.layers", [ly.layer_id for ly in board.stackup.layers])
+    copper_layer_ids = {ly.layer_id for ly in board.stackup.layers if ly.kind == "copper"}
+    net_ids = _check_unique("nets", [n.net_id for n in board.nets])
+    _check_unique("via_templates", [v.via_template_id for v in board.via_templates])
+    _check_unique("copper", [c.primitive_id for c in board.copper])
+    drill_ids = _check_unique("drills", [d.drill_id for d in board.drills])
+    comp_ids = _check_unique("components", [c.component_id for c in board.components])
+    _check_unique(
+        "components.pads",
+        [p.pad_id for c in board.components for p in c.pads],
+    )
+    _check_unique("keepouts", [k.keepout_id for k in board.keepouts])
+    _check_unique("outline.milled_slots", [s.slot_id for s in board.outline.milled_slots])
+    terminal_ids = _check_unique(
+        "contract.terminals",
+        [t.terminal_group_id for t in board.contract.terminals],
+    )
+    domain_ids = _check_unique(
+        "voltage_domains.domains",
+        [d.domain_id for d in board.voltage_domains.domains],
+    )
+    _check_unique(
+        "voltage_domains.galvanic_barriers",
+        [b.barrier_id for b in board.voltage_domains.galvanic_barriers],
+    )
+
+    # Check domain assignment coverage for every declared net (H-08)
+    assigned_net_ids: set[int] = set()
+    for dom in board.voltage_domains.domains:
+        for nid in dom.net_ids:
+            if nid not in net_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"VoltageDomain {dom.domain_id} references unknown net_id {nid}",
+                    context={"hypothesis": HypothesisId.H08.value, "net_id": nid},
+                )
+            if nid in assigned_net_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Net {nid} assigned to multiple voltage domains",
+                    context={"hypothesis": HypothesisId.H08.value, "net_id": nid},
+                )
+            assigned_net_ids.add(nid)
+
+    missing_domain_nets = sorted(net_ids - assigned_net_ids)
+    if missing_domain_nets:
+        raise AssumptionViolation(
+            HypothesisId.H08,
+            f"Nets missing explicit VoltageDomainMap assignment: {missing_domain_nets}",
+            context={"missing_net_ids": missing_domain_nets},
+        )
+
+    for barrier in board.voltage_domains.galvanic_barriers:
+        if barrier.domain_a_id not in domain_ids or barrier.domain_b_id not in domain_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"GalvanicBarrier {barrier.barrier_id} references unknown domain_id",
+                context={"barrier_id": barrier.barrier_id},
+            )
+
+    for prim in board.copper:
+        if prim.layer_id not in copper_layer_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Copper primitive {prim.primitive_id} references non-copper layer {prim.layer_id}",
+                context={"primitive_id": prim.primitive_id, "layer_id": prim.layer_id},
+            )
+        if prim.net_id != 0 and prim.net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Copper primitive {prim.primitive_id} references unknown net_id {prim.net_id}",
+                context={"primitive_id": prim.primitive_id, "net_id": prim.net_id},
+            )
+
+    for drill in board.drills:
+        if drill.start_layer_id not in layer_ids or drill.end_layer_id not in layer_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Drill {drill.drill_id} references unknown layer_id",
+                context={"drill_id": drill.drill_id},
+            )
+        if drill.net_id != 0 and drill.net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Drill {drill.drill_id} references unknown net_id {drill.net_id}",
+                context={"drill_id": drill.drill_id, "net_id": drill.net_id},
+            )
+
+    for comp in board.components:
+        for pad in comp.pads:
+            if pad.component_id != comp.component_id:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Pad {pad.pad_id} component_id mismatch ({pad.component_id} != {comp.component_id})",
+                    context={"pad_id": pad.pad_id},
+                )
+            if pad.net_id != 0 and pad.net_id not in net_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Pad {pad.pad_id} references unknown net_id {pad.net_id}",
+                    context={"pad_id": pad.pad_id, "net_id": pad.net_id},
+                )
+            if pad.drill_id is not None and pad.drill_id not in drill_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Pad {pad.pad_id} references unknown drill_id {pad.drill_id}",
+                    context={"pad_id": pad.pad_id, "drill_id": pad.drill_id},
+                )
+            for lid in pad.layer_ids:
+                if lid not in copper_layer_ids:
+                    raise CandidateViolation(
+                        CandidateViolationCode.CV_SCHEMA,
+                        f"Pad {pad.pad_id} references non-copper layer {lid}",
+                        context={"pad_id": pad.pad_id, "layer_id": lid},
+                    )
+
+    for term in board.contract.terminals:
+        if term.component_id not in comp_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Terminal {term.terminal_group_id} references unknown component_id {term.component_id}",
+                context={"terminal_group_id": term.terminal_group_id},
+            )
+        if term.net_id not in net_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Terminal {term.terminal_group_id} references unknown net_id {term.net_id}",
+                context={"terminal_group_id": term.terminal_group_id},
+            )
+
+    for rail in board.contract.dc_rails:
+        for tg_id in rail.source_terminals + rail.load_terminals + rail.return_terminals:
+            if tg_id not in terminal_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"DC rail {rail.rail_id} references unknown terminal_group_id {tg_id}",
+                    context={"rail_id": rail.rail_id, "terminal_group_id": tg_id},
+                )
+        for sp in rail.sense_pairs:
+            if sp.pos_terminal_group_id not in terminal_ids or sp.neg_terminal_group_id not in terminal_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"DC rail {rail.rail_id} sense pair {sp.label} references unknown terminal_group_id",
+                    context={"rail_id": rail.rail_id, "sense_label": sp.label},
+                )
+
+
+def dumps_canonical_board_ir(board: BoardIR) -> bytes:
+    """Serialize a validated BoardIR into deterministic sorted-key canonical JSON bytes."""
+    validate_board_ir_integrity(board)
+    payload = board.model_dump(mode="json")
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return text.encode("utf-8")
+
+
+def loads_strict_board_ir(
+    raw: bytes | str,
+    *,
+    max_bytes: int = MAX_BOARD_IR_BYTES,
+    require_canonical_bytes: bool = False,
+) -> tuple[BoardIR, str]:
+    """Decode Strict Canonical JSON BoardIR, rejecting floats, dup keys, unknown fields, and size bombs."""
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if len(raw_bytes) > max_bytes:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_COMPLEXITY,
+            f"BoardIR byte size {len(raw_bytes)} exceeds hard cap {max_bytes}",
+            context={"byte_length": len(raw_bytes), "max_bytes": max_bytes},
+        )
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_SCHEMA,
+            f"BoardIR is not valid UTF-8: {exc}",
+            context={"hypothesis": HypothesisId.H04.value},
+        ) from exc
+
+    try:
+        parsed = json.loads(
+            text,
+            parse_float=_reject_float,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_keys,
+        )
+    except (CandidateViolation, AssumptionViolation):
+        raise
+    except json.JSONDecodeError as exc:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_SCHEMA,
+            f"Malformed JSON in BoardIR: {exc}",
+            context={"hypothesis": HypothesisId.H04.value},
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise CandidateViolation(
+            CandidateViolationCode.CV_SCHEMA,
+            "Top-level BoardIR JSON value must be an object",
+            context={"hypothesis": HypothesisId.H04.value},
+        )
+
+    try:
+        board = BoardIR.model_validate(parsed)
+    except Exception as exc:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_SCHEMA,
+            f"BoardIR schema validation failed: {exc}",
+            context={"hypothesis": HypothesisId.H04.value},
+        ) from exc
+
+    validate_board_ir_integrity(board)
+    canonical_bytes = dumps_canonical_board_ir(board)
+    if require_canonical_bytes and raw_bytes != canonical_bytes:
+        raise AssumptionViolation(
+            HypothesisId.H04,
+            "Input JSON is not in strict sorted-key canonical encoding",
+            context={"input_len": len(raw_bytes), "canonical_len": len(canonical_bytes)},
+        )
+    return board, hashlib.sha256(canonical_bytes).hexdigest()
