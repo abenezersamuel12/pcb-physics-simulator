@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.local/
+.DS_Store
+*.msh
+*.vtu
+*.h5
+*.s2p
+*.s4p
+*.ibs
+*.pdf
+*.zip
+*.tar.gz
