@@ -1,0 +1,595 @@
+"""Physical BoardIR lowering. All polygon construction and clipping uses nm."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import lru_cache
+from itertools import product
+from math import asin, atan2, ceil, cos, hypot, pi, radians, sin, sqrt, tau
+
+from shapely import Point, Polygon, STRtree, box, prepare, union_all
+
+from schemas.board_ir import ArcSegmentNm, BoardIR, PadSpec, PointNm, TerminalGroupSpec
+from schemas.canonical_board import (
+    ExactFabView,
+    IntPolygonNm,
+    LayerNetCopperRegion,
+    PreDrillPthShortWitness,
+    ResolvedTerminalPad,
+    SolverViaBarrel,
+)
+from schemas.errors import CandidateViolation, CandidateViolationCode
+
+from .clipper2_bridge import (
+    canonical_polygon,
+    clipper2_difference,
+    clipper2_inflate_paths,
+    clipper2_intersection,
+    clipper2_union,
+    compile_cache,
+    materialize,
+    polygon_area_nm2,
+)
+
+PLATED = {"via", "pth_pad", "slot_pth"}
+_CHORD_SAGITTA_NM = 45
+# Common azimuths for concentric lands, bores and inward plating.
+FAB_CIRCLE_SIDES = 48
+
+
+def invalid(reason):
+    raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, reason)
+
+
+def point(x, y):
+    return PointNm(x_nm=round(x), y_nm=round(y))
+
+
+def xy(p):
+    return p.x_nm, p.y_nm
+
+
+def geometry(poly):
+    paths = (
+        (poly, ())
+        if isinstance(poly, tuple)
+        else (tuple(map(xy, poly.exterior)), tuple(tuple(map(xy, h)) for h in poly.holes))
+    )
+    cache = compile_cache()
+    if cache is None:
+        return Polygon(*paths)
+    key = ("geometry", paths)
+    if key not in cache:
+        cache[key] = Polygon(*paths)
+    return cache[key]
+
+
+def _check_precision(points, margin=0):
+    if any(abs(v) + margin >= 2**52 for p in points for v in xy(p)):
+        invalid("Coordinate exceeds 1 nm predicate precision")
+
+
+def checked(exterior, holes=()):
+    for ring in (exterior, *holes):
+        _check_precision(ring)
+    poly = canonical_polygon(exterior, holes)
+    if not geometry(poly).is_valid:
+        invalid("Invalid copper, pad, drill or outline polygon")
+    return poly
+
+
+def _steps(radius, angle):
+    # sagitta = 2*r*sin(step/4)^2. Leave headroom for lattice rounding.
+    return max(1, ceil(abs(angle) / (4 * asin(sqrt(min(0.01, _CHORD_SAGITTA_NM / (2 * radius)))))))
+
+
+@lru_cache(maxsize=32)
+def _unit_circle(n):
+    return tuple((cos(tau * i / n), sin(tau * i / n)) for i in range(n))
+
+
+@lru_cache(maxsize=512)
+def _offsets(radius, n):
+    return tuple(dict.fromkeys((round(radius * x), round(radius * y)) for x, y in _unit_circle(n)))
+
+
+def circle_xy(center, radius, sides=FAB_CIRCLE_SIDES):
+    if radius < 1:
+        invalid("Disc radius below 1 nm")
+    _check_precision([center], ceil(radius))
+    offsets = _offsets(radius, sides)
+    x, y = xy(center)
+    start = offsets.index(min(offsets))
+    return tuple((x + dx, y + dy) for dx, dy in offsets[start:] + offsets[:start])
+
+
+def disc(center, radius, sides=None):
+    coords = circle_xy(center, radius, sides or FAB_CIRCLE_SIDES)
+    if sides and len(coords) != sides:
+        invalid("Barrel facets collapse on integer grid")
+    return IntPolygonNm.model_construct(exterior=materialize(coords), holes=[])
+
+
+def _check_drill(d):
+    if d.drill_diameter_nm < 2:
+        invalid(f"Drill {d.drill_id} diameter below 2 nm")
+
+
+def drill_path(d):
+    _check_drill(d)
+    if d.slot_outline or d.kind.startswith("slot"):
+        return bore(d)
+    return circle_xy(d.center, d.drill_diameter_nm / 2)
+
+
+def _arc_points(arc):
+    _check_precision((arc.start, arc.mid, arc.end))
+    x, y = xy(arc.start)
+    ax, ay = arc.mid.x_nm - x, arc.mid.y_nm - y
+    bx, by = arc.end.x_nm - x, arc.end.y_nm - y
+    det = 2 * (ax * by - ay * bx)
+    if not det:
+        invalid("Arc requires three non-collinear points")
+    a, b = ax * ax + ay * ay, bx * bx + by * by
+    cx, cy = (a * by - b * ay) / det, (b * ax - a * bx) / det
+    radius = hypot(cx, cy)
+    direction = 1 if det > 0 else -1
+    result = [arc.start]
+    for target in (arc.mid, arc.end):
+        start = result[-1]
+        ux, uy = start.x_nm - x - cx, start.y_nm - y - cy
+        vx, vy = target.x_nm - x - cx, target.y_nm - y - cy
+        sweep = direction * ((direction * atan2(ux * vy - uy * vx, ux * vx + uy * vy)) % tau)
+        n = _steps(radius, sweep)
+        if n > 1_000_000:
+            raise CandidateViolation(CandidateViolationCode.CV_COMPLEXITY, "Excessive arc sweep")
+        for i in range(1, n):
+            theta = sweep * i / n
+            # Evaluate displacement relative to the endpoint even on shallow arcs.
+            dc = -2 * sin(theta / 2) ** 2
+            result.append(
+                point(
+                    start.x_nm + round(ux * dc - uy * sin(theta)),
+                    start.y_nm + round(uy * dc + ux * sin(theta)),
+                )
+            )
+        result.append(target)
+    return result
+
+
+def outline_polygons(outline):
+    rings = [outline.outer_ring, *outline.cutouts]
+    edges = {}
+    for arc in outline.analytic_arcs:
+        path = _arc_points(arc)
+        edges[arc.start, arc.end] = path
+        edges[arc.end, arc.start] = path[::-1]
+
+    def expand(ring):
+        return [p for a, b in zip(ring, ring[1:] + ring[:1]) for p in edges.get((a, b), [a, b])[:-1]]
+
+    outer = checked(expand(rings[0]))
+    cuts = [checked(expand(r)) for r in rings[1:]] + [checked(s.polygon) for s in outline.milled_slots]
+    result = clipper2_difference([outer], cuts)
+    if not result:
+        invalid("Empty board outline")
+    return result
+
+
+def pad_polygon(pad: PadSpec) -> IntPolygonNm:
+    x, y = xy(pad.center)
+    w, h = pad.width_nm, pad.height_nm
+    theta = radians((pad.rotation_mdeg % 360000) / 1000)
+    c, s = cos(theta), sin(theta)
+
+    def rotate(dx, dy):
+        return point(x + round(dx * c - dy * s), y + round(dx * s + dy * c))
+
+    if pad.polygon:
+        return checked(pad.polygon)
+    if pad.shape == "polygon":
+        invalid(f"Missing polygon for pad {pad.pad_id}")
+    if pad.shape == "circle" or (pad.shape == "oval" and w == h):
+        if w != h:
+            invalid("Circle pad has unequal diameters")
+        return disc(pad.center, w / 2)
+    # BoardIR v1 has no separate corner radius.
+    r = min(w, h) * {"rect": 0, "oval": 0.5, "roundrect": 0.25}[pad.shape]
+    n = 10 if r else 0
+    vertices = []
+    for k, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        for j in range(n + 1):
+            angle = (k + j / max(1, n)) * pi / 2
+            vertices.append(rotate(sx * (w / 2 - r) + r * cos(angle), sy * (h / 2 - r) + r * sin(angle)))
+    return checked(list(dict.fromkeys(vertices)))
+
+
+def primitive_polygons(prim):
+    if prim.kind not in ("track", "arc"):
+        return [checked(prim.polygon, prim.holes)]
+    if not prim.start or not prim.end or not prim.width_nm or prim.width_nm < 2:
+        invalid(f"Missing or invalid stroke data for {prim.primitive_id}")
+    path = [prim.start, prim.end]
+    if prim.kind == "arc":
+        if not prim.mid:
+            invalid("Arc missing midpoint")
+        path = _arc_points(ArcSegmentNm(start=prim.start, mid=prim.mid, end=prim.end))
+    elif path[0] == path[1]:
+        invalid("Zero length track")
+    _check_precision(path, prim.width_nm // 2)
+    # A reversed path must use the same round-cap sampling phase.
+    if xy(path[0]) > xy(path[-1]):
+        path.reverse()
+    result = clipper2_inflate_paths(
+        [path], prim.width_nm // 2, end_type=1, arc_tolerance_nm=min(40, prim.width_nm / 100)
+    )
+    if not result:
+        invalid(f"Stroke {prim.primitive_id} disappeared")
+    return result
+
+
+def resolve_pad_group(board: BoardIR, terminal: TerminalGroupSpec) -> list[ResolvedTerminalPad]:
+    pads = [
+        p
+        for comp in board.components
+        if comp.component_id == terminal.component_id
+        for p in comp.pads
+        if p.logical_pin_group_id == terminal.logical_pin_group_id
+    ]
+    if not pads or any(p.net_id != terminal.net_id for p in pads):
+        invalid(f"Missing or inconsistent terminal group {terminal.terminal_group_id}")
+    return [
+        ResolvedTerminalPad(
+            terminal_group_id=terminal.terminal_group_id,
+            component_id=p.component_id,
+            logical_pin_group_id=p.logical_pin_group_id,
+            pad_id=p.pad_id,
+            net_id=p.net_id,
+            layer_ids=p.layer_ids,
+            center=p.center,
+            polygon=pad_polygon(p),
+        )
+        for p in sorted(pads, key=lambda p: p.pad_id)
+    ]
+
+
+def span(board, d):
+    layers = sorted(
+        (layer for layer in board.stackup.layers if layer.kind == "copper"),
+        key=lambda layer: (layer.z_bottom_nm, layer.layer_id),
+    )
+    ids = [layer.layer_id for layer in layers]
+    if d.start_layer_id not in ids or d.end_layer_id not in ids:
+        invalid(f"Drill {d.drill_id} must end on copper")
+    i, j = sorted((ids.index(d.start_layer_id), ids.index(d.end_layer_id)))
+    return ids[i : j + 1]
+
+
+def _slot_facets(points, sides):
+    """Keep corners when subdividing straight walls. For dense routed
+    contours remove the least-area ear first, subject to the DC witness."""
+    exact = checked(points)
+    path = exact.exterior.copy()
+    if sides is None:
+        return path
+    while len(path) > sides:
+
+        def loss(i):
+            a, b, c = path[i - 2], path[i - 1], path[i]
+            return abs((b.x_nm - a.x_nm) * (c.y_nm - a.y_nm) - (c.x_nm - a.x_nm) * (b.y_nm - a.y_nm))
+
+        for i in sorted(range(len(path)), key=loss):
+            candidate = path.copy()
+            del candidate[i - 1]
+            if Polygon(list(map(xy, candidate))).is_valid:
+                path = candidate
+                break
+        else:
+            invalid("No simple slot simplification")
+    outline = geometry(exact)
+    while len(path) < sides:
+        path = _subdivide_slot(path, outline)
+    return path
+
+
+def _subdivide_slot(path, outline):
+    """Split the longest feasible edge without expanding the exact slot."""
+
+    def length(i):
+        a, b = path[i - 1], path[i]
+        return (a.x_nm - b.x_nm) ** 2 + (a.y_nm - b.y_nm) ** 2
+
+    def midpoint_choices(a, b):
+        total = a + b
+        return range(total // 2, (total + 1) // 2 + 1)
+
+    for i in sorted(range(len(path)), key=length, reverse=True):
+        a, b = path[i - 1], path[i]
+        for x, y in product(midpoint_choices(a.x_nm, b.x_nm), midpoint_choices(a.y_nm, b.y_nm)):
+            if (x, y) in (xy(a), xy(b)) or not outline.covers(Point(x, y)):
+                continue
+            candidate = path[:i] + [point(x, y)] + path[i:]
+            if Polygon(list(map(xy, candidate))).is_valid:
+                return candidate
+    invalid("Plated slot cannot be subdivided on integer grid")
+
+
+def bore(d, sides=None):
+    _check_drill(d)
+    if d.slot_outline:
+        return checked(_slot_facets(d.slot_outline, sides))
+    if d.kind.startswith("slot"):
+        invalid(f"Missing slot outline for drill {d.drill_id}")
+    return disc(d.center, d.drill_diameter_nm / 2, sides)
+
+
+def barrel(d, sides=None, outer=None):
+    if not d.plating_thickness_nm:
+        invalid(f"No plating specified for plated drill {d.drill_id}")
+    outer = outer or bore(d, sides)
+    inner_r = max(0, d.drill_diameter_nm / 2 - d.plating_thickness_nm)
+    if d.slot_outline:
+        inner = clipper2_inflate_paths([outer.exterior], -d.plating_thickness_nm, end_type=0)
+        return checked(outer.exterior, [poly.exterior for poly in inner])
+    holes = []
+    if inner_r:
+        path = disc(d.center, inner_r, sides).exterior
+        holes = [path[:1] + path[:0:-1]]
+    if d.plating_thickness_nm < 3:
+        return checked(outer.exterior, holes)
+    return IntPolygonNm.model_construct(exterior=outer.exterior.copy(), holes=holes)
+
+
+def solver_barrels(board, sides):
+    if type(sides) is not int or not 8 <= sides <= 16:
+        invalid("via_polygon_sides must be 8..16")
+    return [
+        SolverViaBarrel(
+            **{
+                key: getattr(d, key)
+                for key in (
+                    "drill_id",
+                    "net_id",
+                    "center",
+                    "drill_diameter_nm",
+                    "pad_diameter_nm",
+                    "plating_thickness_nm",
+                    "start_layer_id",
+                    "end_layer_id",
+                )
+            },
+            polygon_sides=sides,
+            outer_disc_polygon=(outer := bore(d, sides)),
+            barrel_ring_polygon=barrel(d, sides, outer),
+        )
+        for d in sorted(board.drills, key=lambda d: d.drill_id)
+        if d.kind in PLATED
+    ]
+
+
+def _touches_disc(poly, shape, center, diameter):
+    # Compare squared distances without even rounding a half-nm radius.
+    if shape.covers(Point(xy(center))):
+        return True
+    for ring in (poly.exterior, *poly.holes):
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            dx, dy = b.x_nm - a.x_nm, b.y_nm - a.y_nm
+            x, y = center.x_nm - a.x_nm, center.y_nm - a.y_nm
+            length = dx * dx + dy * dy
+            if 4 * (x * x + y * y) <= diameter**2 or (
+                0 < x * dx + y * dy < length and 4 * (x * dy - y * dx) ** 2 <= diameter**2 * length
+            ):
+                return True
+    return False
+
+
+def pth_contacts(board, regions):
+    indexed = defaultdict(list)
+    for reg in regions:
+        indexed[reg.layer_id].extend((reg.net_id, p) for p in reg.polygons)
+    trees = {}
+    hits = []
+    seen = set()
+    nets = {layer: {n for n, _ in row} for layer, row in indexed.items()}
+    for d in sorted(board.drills, key=lambda d: d.drill_id):
+        if d.kind not in PLATED:
+            continue
+        r = d.drill_diameter_nm / 2
+        x, y = xy(d.center)
+        query = geometry(bore(d)) if d.slot_outline else box(x - r, y - r, x + r, y + r)
+        for layer in span(board, d):
+            if layer not in nets or nets[layer] == {d.net_id}:
+                continue
+            if layer not in trees:
+                trees[layer] = STRtree([geometry(p) for _, p in indexed[layer]])
+            for i in sorted(trees[layer].query(query)):
+                net, p = indexed[layer][i]
+                key = (d.drill_id, layer, net)
+                if net == d.net_id or key in seen:
+                    continue
+                if (
+                    query.intersects(trees[layer].geometries[i])
+                    if d.slot_outline
+                    else _touches_disc(p, trees[layer].geometries[i], d.center, d.drill_diameter_nm)
+                ):
+                    seen.add(key)
+                    hits.append(
+                        PreDrillPthShortWitness(
+                            drill_id=d.drill_id,
+                            drill_net_id=d.net_id,
+                            layer_id=layer,
+                            contacted_net_id=net,
+                            drill_outer_radius_nm=max(1, int(r)),
+                            min_distance_nm=0,
+                        )
+                    )
+    return hits
+
+
+def _region(index, key, polys):
+    return LayerNetCopperRegion(
+        region_id=index,
+        layer_id=key[0],
+        net_id=key[1],
+        polygons=polys,
+        total_area_nm2=round(sum(map(polygon_area_nm2, polys))),
+    )
+
+
+def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
+    mask = outline_polygons(board.outline)
+    raw = defaultdict(list)
+    arcs = list(board.outline.analytic_arcs)
+    pads = {}
+    for comp in board.components:
+        for pad in comp.pads:
+            poly = pad_polygon(pad)
+            pads[pad.pad_id] = pad
+            for layer in pad.layer_ids:
+                raw[layer, pad.net_id].append(poly)
+    for prim in board.copper:
+        if prim.kind == "pad" and not prim.polygon:
+            # An explicit reference is already present in the physical pad set.
+            pad = pads.get(prim.pad_id)
+            if (
+                not pad
+                or prim.component_id not in (None, pad.component_id)
+                or prim.layer_id not in pad.layer_ids
+                or prim.net_id != pad.net_id
+                or prim.holes
+            ):
+                invalid(f"Unresolved pad primitive {prim.primitive_id}")
+            continue
+        shapes = primitive_polygons(prim)
+        if sources is not None:
+            sources[prim.primitive_id] = shapes
+        raw[prim.layer_id, prim.net_id].extend(shapes)
+        if prim.kind == "arc":
+            arcs.append(ArcSegmentNm(start=prim.start, mid=prim.mid, end=prim.end))
+    linked = {pad.drill_id for pad in pads.values()}
+    cuts = defaultdict(list)
+    for d in board.drills:
+        hole = drill_path(d)
+        land = None
+        if d.kind == "via" and d.pad_id is None and d.drill_id not in linked and d.pad_diameter_nm:
+            land = circle_xy(d.center, d.pad_diameter_nm / 2)
+        for layer in span(board, d):
+            cuts[layer].append(hole)
+            if land:
+                raw[layer, d.net_id].append(land)
+    # Clip individual sources only at the board boundary. Difference uses
+    # NonZero winding on both sets, so overlapping subjects are unioned in
+    # the same sweep that cuts the bores, without an intermediate snap.
+    outline = union_all([geometry(poly) for poly in mask])
+    prepare(outline)
+    pre = []
+    subjects = {}
+    for i, (key, items) in enumerate(sorted(raw.items()), 1):
+        clipped = []
+        for poly in items:
+            if outline.covers(geometry(poly)):
+                clipped.append(poly)
+            else:
+                clipped.extend(clipper2_intersection([poly], mask))
+        polys = clipper2_union(clipped)
+        if not polys and not any(outline.touches(geometry(poly)) for poly in items):
+            raise CandidateViolation(CandidateViolationCode.CV_DFM, f"Copper outside board on {key}")
+        pre.append(_region(i, key, polys))
+        subjects[key] = clipped
+    hits = pth_contacts(board, pre)
+    post = cut_sheets(pre, cuts, subjects)
+    return ExactFabView(
+        outline=board.outline,
+        pre_drill_copper=pre,
+        post_drill_copper=post,
+        pre_drill_pth_shorts=hits,
+        preserved_arcs=arcs,
+        max_arc_chord_margin_nm=_CHORD_SAGITTA_NM + 1 if arcs else 0,
+    )
+
+
+def _preserve_cut_corners(polys, holes, inputs):
+    """Keep an integer bore corner when a sub-nm facet collapses into it.
+
+    Clipper can retract the corner one lattice step *inside* the cut.
+    Only restore the next vertex of an existing bore edge, and only if
+    the original copper extends strictly across it.
+    """
+    neighbors = defaultdict(list)
+    for hole in holes:
+        path = hole if isinstance(hole, tuple) else tuple(map(xy, hole.exterior))
+        for a, b in zip(path, path[1:] + path[:1]):
+            neighbors[a].append((b, hole))
+            neighbors[b].append((a, hole))
+
+    def restore(ring):
+        restored = ring.copy()
+        for i, vertex in enumerate(ring):
+            x, y = xy(vertex)
+            if (x, y) in neighbors:
+                continue
+            replaced = False
+            for adjacent in (ring[i - 1], ring[(i + 1) % len(ring)]):
+                for (u, v), hole in neighbors.get(xy(adjacent), ()):
+                    if abs(x - u) + abs(y - v) != 1 or not geometry(hole).contains(Point(x, y)):
+                        continue
+                    corner = Point(u, v)
+                    if any(geometry(p).contains(corner) for p in inputs) and not any(
+                        geometry(h).contains(corner) for h in holes
+                    ):
+                        replacement = point(u, v)
+                        if replacement not in restored:
+                            restored[i] = replacement
+                            replaced = True
+                            break
+                if replaced:
+                    break
+        return restored
+
+    for index, poly in enumerate(polys):
+        outer = restore(poly.exterior)
+        inner = [restore(ring) for ring in poly.holes]
+        if outer != poly.exterior or inner != poly.holes:
+            polys[index] = checked(outer, inner)
+
+
+def cut_sheets(pre, cuts, subjects):
+    """Only send holes whose bounding boxes meet a region to Clipper."""
+    result = []
+    trees = {}
+    for reg in pre:
+        layer = reg.layer_id
+        holes = cuts.get(layer, [])
+        if len(holes) > 32 and len(reg.polygons) < len(holes) // 4:
+            if layer not in trees:
+                trees[layer] = STRtree([geometry(h) for h in holes])
+            relevant = set()
+            for poly in reg.polygons:
+                relevant.update(trees[layer].query(geometry(poly)))
+            holes = [holes[i] for i in sorted(relevant)]
+        inputs = subjects[layer, reg.net_id]
+        polys = clipper2_difference(inputs, holes) if holes else reg.polygons
+        if holes and polys:
+            _preserve_cut_corners(polys, holes, inputs)
+        result.append(_region(reg.region_id, (layer, reg.net_id), polys))
+    return result
+
+
+def solver_sheets(fab, bores, subjects):
+    cuts = {layer: list(row.values()) for layer, row in bores.items()}
+    sheets = cut_sheets(fab.pre_drill_copper, cuts, subjects)
+    # An inscribed solver bore can leave disconnected crescents where a
+    # same-diameter land was completely drilled away. Keep every split part
+    # with surviving copper, including genuine splits for the topology check.
+    for i, (sheet, exact) in enumerate(zip(sheets, fab.post_drill_copper, strict=True)):
+        if not sheet.polygons:
+            continue
+        live = STRtree([geometry(p) for p in exact.polygons])
+        kept = []
+        for poly in sheet.polygons:
+            shape = geometry(poly)
+            if any(shape.relate_pattern(live.geometries[j], "2********") for j in live.query(shape)):
+                kept.append(poly)
+        if len(kept) != len(sheet.polygons):
+            sheets[i] = _region(sheet.region_id, (sheet.layer_id, sheet.net_id), kept)
+    return sheets
