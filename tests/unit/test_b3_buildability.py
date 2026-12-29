@@ -1850,3 +1850,105 @@ def test_combined_instance_and_pin_equiv_respects_per_dst_capacity():
     assert f.connected_links == 2 and f.verdict == Verdict.VERIFIED
 
 
+@pytest.mark.parametrize(
+    "mode",
+    ["intact", "severed", "sense_severed", "return_split", "missing_source", "shorted", "shorted_other_island"],
+)
+def test_single_net_kelvin_rail_connectivity(mode):
+    comps = [component(1, [1, 1]), component(2, [1, 1])]
+    terms = [
+        dict(terminal_group_id=1, name="src", role="source", component_id=1, logical_pin_group_id=1, net_id=1),
+        dict(terminal_group_id=2, name="load", role="load", component_id=2, logical_pin_group_id=1, net_id=1),
+        dict(terminal_group_id=3, name="ret", role="return", component_id=2, logical_pin_group_id=1, net_id=1),
+        dict(
+            terminal_group_id=4, name="sp", role="sense_pos", component_id=1, logical_pin_group_id=2, net_id=1
+        ),
+        dict(
+            terminal_group_id=5, name="sn", role="sense_neg", component_id=2, logical_pin_group_id=2, net_id=1
+        ),
+    ]
+    if mode == "return_split":
+        comps = [component(1, [1, 1]), component(2, [1, 1, 1])]
+        terms[2]["logical_pin_group_id"] = 3
+    resolved = [
+        dict(
+            terminal_group_id=t["terminal_group_id"],
+            component_id=t["component_id"],
+            logical_pin_group_id=t["logical_pin_group_id"],
+            pad_id=t["component_id"] * 100 + t["logical_pin_group_id"],
+            center=comps[t["component_id"] - 1].pads[t["logical_pin_group_id"] - 1].center,
+            net_id=1,
+            layer_ids=[1],
+            polygon=dict(exterior=points(box(0, 0, 1, 1))),
+            topology_component_id=(
+                2
+                if (
+                    (mode == "severed" and t["component_id"] == 2)
+                    or (mode == "sense_severed" and t["terminal_group_id"] == 5)
+                    or (mode == "return_split" and t["terminal_group_id"] == 3)
+                )
+                else 1
+            ),
+        )
+        for t in terms
+        if not (mode == "missing_source" and t["terminal_group_id"] == 1)
+    ]
+    rail = dict(
+        rail_id="J4.12",
+        supply_net_id=1,
+        return_net_id=1,
+        source_terminals=[1],
+        load_terminals=[2],
+        return_terminals=[3],
+        source_voltage_mv=0,
+        load_current_ua=1_000_000,
+        sense_pairs=[dict(label="TP10-TP9", pos_terminal_group_id=4, neg_terminal_group_id=5)],
+    )
+    b = board(components=comps, contract=dict(terminals=terms, dc_rails=[rail]))
+    if mode == "severed":
+        islands_list = [island(1, [1], [101, 102]), island(2, [1], [201, 202])]
+        shorts_list = []
+    elif mode == "sense_severed":
+        islands_list = [island(1, [1], [101, 102, 201]), island(2, [1], [202])]
+        shorts_list = []
+    elif mode == "return_split":
+        islands_list = [island(1, [1], [101, 102, 201, 202]), island(2, [1], [203])]
+        shorts_list = []
+    elif mode == "shorted":
+        islands_list = [island(1, [1, 2], [101, 102, 201, 202])]
+        shorts_list = [dict(net_a_id=1, net_b_id=2)]
+    elif mode == "shorted_other_island":
+        islands_list = [island(1, [1], [101, 102, 201, 202]), island(2, [1, 2], [])]
+        shorts_list = [dict(net_a_id=1, net_b_id=2)]
+    else:
+        islands_list = [island(1, [1], [101, 102, 201, 202])]
+        shorts_list = []
+    fact = check_connectivity(b, canonical(b, islands=islands_list, resolved=resolved, shorts=shorts_list))
+    (status,) = fact.rail_statuses
+    if mode == "intact":
+        assert status.verdict == fact.verdict == Verdict.VERIFIED
+        assert status.source_to_load_connected and status.return_connected and status.sense_terminals_connected
+        assert not status.disconnected_terminal_group_ids and not fact.open_nets
+    else:
+        assert status.verdict == fact.verdict == Verdict.FAILED
+        if mode == "severed":
+            assert status.disconnected_terminal_group_ids == [2, 3, 5]
+            assert not status.source_to_load_connected and not status.return_connected
+            assert fact.open_nets == [1]
+        elif mode == "sense_severed":
+            assert status.disconnected_terminal_group_ids == [5]
+            assert status.source_to_load_connected and status.return_connected and not status.sense_terminals_connected
+            assert fact.open_nets == [1]
+        elif mode == "return_split":
+            assert status.disconnected_terminal_group_ids == [3]
+            assert status.source_to_load_connected and not status.return_connected and status.sense_terminals_connected
+            assert fact.open_nets == [1]
+        elif mode == "missing_source":
+            assert status.disconnected_terminal_group_ids == [1]
+            assert not status.source_to_load_connected and fact.open_nets == [1]
+        elif mode == "shorted_other_island":
+            assert not status.disconnected_terminal_group_ids and not fact.open_nets
+            assert any(v.code == CV.CV_SHORT for v in fact.violations)
+
+
+

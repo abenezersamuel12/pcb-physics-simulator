@@ -1194,3 +1194,49 @@ def test_mismatched_kelvin_return_net():
     args[0].contract.dc_rails[0].return_terminals[:] = [5]
     with pytest.raises(AssumptionViolation, match="Invalid terminal group"):
         extract_fields(*args)
+
+
+def test_jacobi_scaled_spsolve_handles_ill_conditioned_spd_and_fail_loud():
+    from scipy import sparse
+
+    # 1. Tiny positive diagonal (< 1e-30) solved cleanly without clamping distortion + bit-exact determinism.
+    n = 64
+    weights = np.geomspace(1e-40, 1e-34, n - 1)
+    diag = np.zeros(n)
+    diag[:-1] += weights
+    diag[1:] += weights
+    diag[0] += 1e-40
+    diag[-1] += 1e-34
+    mat = sparse.diags([-weights, diag, -weights], [-1, 0, 1], format="csc")
+    rhs = np.zeros(n)
+    rhs[0] = 1e-40
+    x1 = dc_2d.spsolve(mat, rhs)
+    x2 = dc_2d.spsolve(mat, rhs)
+    np.testing.assert_array_equal(x1, x2)
+    assert np.linalg.norm(mat @ x1 - rhs) / np.linalg.norm(rhs) < 1e-12
+
+    # 2. Monotone refinement never degrades accuracy on Hilbert 13x13.
+    idx = np.arange(1, 14, dtype=np.float64)
+    hilb = sparse.csc_matrix(1.0 / (idx[:, None] + idx[None, :] - 1.0))
+    rhs_h = np.ones(13)
+    xh = dc_2d.spsolve(hilb, rhs_h)
+    inv_sqrt = 1.0 / np.sqrt(hilb.diagonal())
+    dmat = sparse.diags(inv_sqrt, format="csc")
+    x0 = inv_sqrt * dc_2d.splu((dmat @ hilb @ dmat).tocsc(), permc_spec="COLAMD").solve(inv_sqrt * rhs_h)
+    assert np.linalg.norm(rhs_h - hilb @ xh, ord=np.inf) <= np.linalg.norm(rhs_h - hilb @ x0, ord=np.inf)
+
+    # 3. Fail-loud AssumptionViolation(H-09) on singular, zero/negative diag, NaN/Inf, and 2D RHS.
+    bad_cases = [
+        (sparse.csc_matrix([[1.0, -1.0], [-1.0, 1.0]]), np.array([1.0, -1.0])),
+        (sparse.csc_matrix([[0.0, 0.0], [0.0, 1.0]]), np.array([1.0, 1.0])),
+        (sparse.csc_matrix([[-4.0, 0.0], [0.0, 1.0]]), np.array([1.0, 1.0])),
+        (sparse.csc_matrix([[np.nan, 0.0], [0.0, 1.0]]), np.array([1.0, 1.0])),
+        (sparse.csc_matrix([[np.inf, 0.0], [0.0, 1.0]]), np.array([1.0, 1.0])),
+        (sparse.csc_matrix([[2.0, 0.0], [0.0, 2.0]]), np.array([np.nan, 1.0])),
+        (sparse.csc_matrix([[2.0, 0.0], [0.0, 2.0]]), np.array([np.inf, 1.0])),
+        (sparse.csc_matrix([[2.0, 0.0], [0.0, 2.0]]), np.array([[1.0], [1.0]])),
+    ]
+    for bad_mat, bad_rhs in bad_cases:
+        with pytest.raises(AssumptionViolation):
+            dc_2d.spsolve(bad_mat, bad_rhs)
+

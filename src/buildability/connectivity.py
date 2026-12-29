@@ -129,7 +129,8 @@ def _match(contract, pads, islands):
 
 def _rail_status(rail, terminals, resolved, pads, islands, short_pairs):
     supply, ret = rail.supply_net_id, rail.return_net_id
-    short = supply == ret or tuple(sorted((supply, ret))) in short_pairs
+    single_net = supply == ret
+    short = not single_net and tuple(sorted((supply, ret))) in short_pairs
 
     def resolve(tid, net):
         term = terminals.get(tid)
@@ -162,8 +163,14 @@ def _rail_status(rail, terminals, resolved, pads, islands, short_pairs):
     pos = [s.pos_terminal_group_id for s in rail.sense_pairs]
     neg = [s.neg_terminal_group_id for s in rail.sense_pairs]
     power = rail.source_terminals + rail.load_terminals
-    bad_p, p_ids = side(power, pos, supply)
-    bad_r, r_ids = side(rail.return_terminals, neg, ret)
+    if single_net:
+        # Two-terminal single-net Kelvin measurement: all ports must share one island.
+        bad_all, all_ids = side(power + rail.return_terminals, pos + neg, supply)
+        bad_p, p_ids = bad_all, all_ids
+        bad_r, r_ids = bad_all, all_ids
+    else:
+        bad_p, p_ids = side(power, pos, supply)
+        bad_r, r_ids = side(rail.return_terminals, neg, ret)
     # A short to a third net invalidates the rail even when every port is reachable.
     unsafe = any(supply in pair or ret in pair for pair in short_pairs)
     status = RailConnectivityStatus(
@@ -178,7 +185,8 @@ def _rail_status(rail, terminals, resolved, pads, islands, short_pairs):
         return_component_ids=r_ids,
         verdict=Verdict.FAILED if unsafe or bad_p or bad_r else Verdict.VERIFIED,
     )
-    return status, [net for net, bad in ((supply, bad_p), (ret, bad_r)) if bad]
+    open_nets = [supply] if (single_net and bad_p) else [net for net, bad in ((supply, bad_p), (ret, bad_r)) if bad]
+    return status, open_nets
 
 
 class _Island:

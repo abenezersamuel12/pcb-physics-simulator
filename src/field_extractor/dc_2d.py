@@ -10,7 +10,7 @@ import numpy as np
 import shapely as sh
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import splu
 from skfem import Basis, ElementTriP1, MeshTri, asm
 from skfem.models.poisson import laplace
 
@@ -331,6 +331,40 @@ class Solution:
     elements: list
 
 
+def spsolve(matrix, rhs, **_):
+    """Symmetric Jacobi-scaled SuperLU with monotone deterministic iterative refinement."""
+    A = matrix.tocsc()
+    rhs = np.asarray(rhs, dtype=np.float64)
+    _require(A.ndim == 2 and A.shape[0] == A.shape[1] and A.shape[0] > 0, "Invalid DC stiffness matrix shape")
+    _require(rhs.ndim == 1 and rhs.shape[0] == A.shape[0], "Invalid DC right-hand side shape")
+    _require(bool(np.all(np.isfinite(A.data))) and bool(np.all(np.isfinite(rhs))), "Non-finite DC system")
+    diag = A.diagonal()
+    _require(bool(np.all(np.isfinite(diag))) and bool(np.all(diag > 0)), "Non-positive DC stiffness diagonal")
+    inv_sqrt = 1.0 / np.sqrt(diag)
+    D = sparse.diags(inv_sqrt, format="csc")
+    try:
+        lu = splu((D @ A @ D).tocsc(), permc_spec="COLAMD")
+    except RuntimeError as exc:
+        raise AssumptionViolation(HypothesisId.H09, f"Singular DC stiffness matrix: {exc}") from exc
+    x = inv_sqrt * lu.solve(inv_sqrt * rhs)
+    _require(bool(np.all(np.isfinite(x))), "Non-finite DC solution")
+    res = rhs - A @ x
+    res_norm = float(np.linalg.norm(res, ord=np.inf))
+    for _ in range(2):
+        if res_norm == 0.0:
+            break
+        delta = inv_sqrt * lu.solve(inv_sqrt * res)
+        candidate = x + delta
+        if not np.all(np.isfinite(candidate)):
+            break
+        new_res = rhs - A @ candidate
+        new_norm = float(np.linalg.norm(new_res, ord=np.inf))
+        if not math.isfinite(new_norm) or new_norm >= res_norm:
+            break
+        x, res, res_norm = candidate, new_res, new_norm
+    return x
+
+
 def _solve(net, K, ties, links, current):
     count, dof = connected_components(
         sparse.coo_matrix((np.ones(len(ties)), ties.T), shape=K.shape), directed=False
@@ -348,9 +382,7 @@ def _solve(net, K, ties, links, current):
     u = np.zeros(count)
     u[dof[0]] = 1
     if free.any():
-        u[free] = spsolve(
-            reduced[free][:, free].tocsc(), -(reduced @ u)[free], permc_spec="COLAMD", use_umfpack=False
-        )
+        u[free] = spsolve(reduced[free][:, free].tocsc(), -(reduced @ u)[free])
     conductance = (reduced @ u)[dof[0]]
     _require(conductance > 0, "Non-positive conductance")
     u *= current / conductance
