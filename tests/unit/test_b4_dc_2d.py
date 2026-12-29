@@ -16,6 +16,7 @@ import shapely as sh
 from field_extractor.extractor import extract_fields
 from field_extractor import dc_2d, gmsh_mesher
 from schemas import board_ir as ir, canonical_board as cb, build_facts as bf
+from schemas.coupled_state import CoupledIterationState
 from schemas.errors import AssumptionViolation, FidelityMode, SkipReason, Verdict
 from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken, VerifiedBuildFacts
 
@@ -353,8 +354,10 @@ def test_open_rail_and_fidelity(monkeypatch):
     assert model.diagnostics.skipped_rails == 1
     assert model.dc_token is None and model.diagnostics.mesher_backend == "unused"
     for mode in [FidelityMode.FULL_3D, FidelityMode.TWO_D_PLUS_3D_ROI]:
-        with pytest.raises(AssumptionViolation, match="H-06"):
-            extract_fields(*args, fidelity_mode=mode)
+        skipped = extract_fields(*args, fidelity_mode=mode)
+        assert skipped.dc_rails[0].fidelity_mode == mode
+        assert skipped.dc_rails[0].skip_reason == SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
+        assert skipped.overall_verdict == Verdict.SKIPPED and skipped.field_3d_token is None
 
 
 def test_three_cold_runs():
@@ -1240,3 +1243,207 @@ def test_jacobi_scaled_spsolve_handles_ill_conditioned_spd_and_fail_loud():
         with pytest.raises(AssumptionViolation):
             dc_2d.spsolve(bad_mat, bad_rhs)
 
+
+def state(board, **updates):
+    return CoupledIterationState(
+        board_id=board.board_id,
+        iteration_idx=1,
+        max_iterations=12,
+        damping_alpha=0.6,
+        residual_k=0.0,
+        energy_balance_residual=0.0,
+        **updates,
+    )
+
+
+def calibrated(args, **kwargs):
+    board, canonical, facts = args
+    return (
+        board.model_copy(update={"fab_process_calibration": ir.FabProcessCalibration(**kwargs)}),
+        canonical,
+        facts,
+    )
+
+
+def conserved(row):
+    assert row.kcl_residual <= 1e-7 and row.joule_residual <= 1e-7
+    assert sum(c.power_w for c in row.spatial_joule_heat_map) == pytest.approx(row.copper_loss_w, rel=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["bar", "bridge"])
+def test_neutral_dc_calibration_is_bit_exact(kind):
+    args = fixture(kind)
+    assert args[0].fab_process_calibration is None
+    baseline = variant(args).model_dump_json()
+    assert variant(calibrated(args)).model_dump_json() == baseline
+    assert variant(args, coupled_state=state(args[0])).model_dump_json() == baseline
+
+
+@pytest.mark.parametrize(
+    ("params", "factor"),
+    [
+        ({"copper_thickness_scale_ppm": 800_000}, 1 / 0.8),
+        ({"trace_overetch_per_edge_nm": 250_000}, 4 / 3.5),
+        ({"trace_overetch_per_edge_nm": 250_000, "copper_thickness_scale_ppm": 800_000}, 4 / 3.5 / 0.8),
+    ],
+)
+def test_fab_kelvin_strip(params, factor):
+    args = fixture()
+    # A union seam across the bar must not become an etched slot.
+    args[1].solver_views.dc_view.copper_sheets[0].polygons[:] = [rect(0, 0, 6, 4), rect(6, 0, 12, 4)]
+    row = variant(calibrated(args, **params))
+    assert row.loop_resistance_ohm == pytest.approx(SQUARE * 10 / 4 * factor, rel=1e-8)
+    assert row.sense_voltages[0].voltage_diff_v == pytest.approx(SQUARE * 5.75 / 4 * factor, rel=1e-8)
+    conserved(row)
+
+
+@pytest.mark.parametrize(
+    ("kind", "amount", "failure"),
+    [
+        ("bar", 2_000_000, "erased copper"),
+        ("bar", 1_000_000, "pad has no mesh contact"),
+        ("bridge", 120_000, "broke ring"),
+    ],
+)
+def test_destructive_overetch_rejected(kind, amount, failure):
+    args = calibrated(fixture(kind), trace_overetch_per_edge_nm=amount)
+    with pytest.raises(AssumptionViolation, match=f"H-09.*{failure}"):
+        extract_fields(*args)
+
+
+def test_etch_severs_neck_with_both_pads_intact():
+    board, canonical, facts = fixture("neck")
+    # Narrow the waist to 1 mm. A 0.55 mm etch still leaves 0.45 mm on each electrode.
+    shape = canonical.solver_views.dc_view.copper_sheets[0].polygons[0]
+    shape.exterior[:] = [
+        point(p.x_nm / MM, {MM: 1.5, 3 * MM: 2.5}.get(p.y_nm, p.y_nm / MM)) for p in shape.exterior
+    ]
+    board.copper[0].polygon[:] = shape.exterior
+    with pytest.raises(AssumptionViolation, match="H-09.*Open circuit"):
+        variant(calibrated((board, canonical, facts), trace_overetch_per_edge_nm=550_000))
+
+
+@pytest.mark.parametrize("kind", ["via", "pth_pad", "slot_pth"])
+def test_calibrated_plating_after_etch(kind):
+    args = _slot_board() if kind == "slot_pth" else fixture("bridge")
+    board, canonical, _ = args
+    if kind == "pth_pad":
+        board.drills[0] = board.drills[0].model_copy(update={"kind": kind})
+    view = canonical.solver_views.dc_view
+    outer = view.via_barrels[0].outer_disc_polygon
+    for sheet in view.copper_sheets:
+        sheet.polygons[0].holes.append(outer.exterior)
+    row = variant(
+        calibrated(args, via_plating_thickness_nm=40_000, trace_overetch_per_edge_nm=20_000),
+        adaptive_max_passes=5,
+    )
+    area = math.pi * (200_000**2 - 160_000**2)
+    if kind == "slot_pth":
+        wall = dc_2d._polygon(outer)
+        area = wall.area - wall.buffer(-40_000).area
+    (via,) = row.via_currents
+    assert via.barrel_resistance_ohm == pytest.approx(RHO * 0.0016 / (area * 1e-18), rel=1e-12)
+    assert via.current_a == pytest.approx(1.0, rel=1e-7)
+    conserved(row)
+
+
+def test_single_foil_thickness_and_temperature():
+    args = fixture("bar")
+    board, canonical, _ = fixture("stadium")
+    args[0].drills.append(board.drills[0].model_copy(update={"end_layer_id": 1}))
+    barrel = canonical.solver_views.dc_view.via_barrels[0]
+    args[1].solver_views.dc_view.via_barrels.append(barrel.model_copy(update={"end_layer_id": 1}))
+    args = calibrated(args, copper_thickness_scale_ppm=500_000)
+    row = variant(args, coupled_state=state(args[0], temperature_field_k={"layer:1": 398.15}))
+    (via,) = row.via_currents
+    assert via.current_a == 0
+    assert via.barrel_resistance_ohm == pytest.approx(1.393 * RHO * 17.5e-6 / (math.pi * 25e-6 * 375e-6))
+    conserved(row)
+
+
+@pytest.mark.parametrize(
+    ("field", "factor"),
+    [
+        ({"layer:1": 398.15, "board:mean": 298.15}, 1.393),
+        ({"board:mean": 398.15, "copper:mean": 298.15}, 1.393),
+        ({"copper:mean": 398.15, "sensor": 298.15}, 1.393),
+        ({"a": 398.15, "b": 298.15}, 1.1965),
+    ],
+)
+def test_copper_temperature_precedence(field, factor):
+    args = fixture("bar")
+    ref = variant(args, coupled_state=state(args[0], temperature_field_k={"board:mean": 298.15}))
+    row = variant(args, coupled_state=state(args[0], temperature_field_k=field))
+    assert row.loop_resistance_ohm / ref.loop_resistance_ohm == pytest.approx(factor, rel=1e-9)
+    assert row.sense_voltages[0].voltage_diff_v == pytest.approx(
+        ref.sense_voltages[0].voltage_diff_v * factor
+    )
+    assert any(f"layer:1={factor}" in note for note in row.notes)
+    conserved(row)
+
+
+def test_barrel_uses_spanned_layer_mean():
+    args = fixture("bridge")
+    ref = variant(args)
+    field = {"board:mean": 298.15, "layer:1": 398.15}
+    row = variant(args, coupled_state=state(args[0], temperature_field_k=field))
+    assert row.via_currents[0].barrel_resistance_ohm == pytest.approx(
+        ref.via_currents[0].barrel_resistance_ohm * 1.1965, rel=1e-12
+    )
+    conserved(row)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -1.0, 0.0, 50.0])
+def test_invalid_copper_temperature(bad):
+    args = fixture()
+    invalid = state(args[0]).model_copy(update={"temperature_field_k": {"board:mean": bad}})
+    with pytest.raises(AssumptionViolation, match="H-09.*Invalid copper"):
+        extract_fields(*args, coupled_state=invalid)
+
+
+@pytest.mark.parametrize("kind", ["bar", "return"])
+def test_oblique_etch_uses_original_masks(kind, monkeypatch):
+    # Rotate and scale by sqrt(2) to keep all original vertices on the integer grid.
+    board, canonical, facts = fixture(kind)
+
+    def diagonal(pt):
+        return ir.PointNm(x_nm=pt.x_nm - pt.y_nm + 4 * MM, y_nm=pt.x_nm + pt.y_nm)
+
+    def transform(poly):
+        return cb.IntPolygonNm(exterior=list(map(diagonal, poly.exterior)))
+
+    board.outline.outer_ring[:] = list(map(diagonal, board.outline.outer_ring))
+    for primitive in board.copper:
+        primitive.polygon[:] = list(map(diagonal, primitive.polygon))
+    for comp in board.components:
+        for i, pad in enumerate(comp.pads):
+            comp.pads[i] = pad.model_copy(
+                update={
+                    "center": diagonal(pad.center),
+                    "rotation_mdeg": 45_000,
+                    "width_nm": round(math.sqrt(2) * pad.width_nm),
+                    "height_nm": round(math.sqrt(2) * pad.height_nm),
+                }
+            )
+    for sheet in canonical.solver_views.dc_view.copper_sheets:
+        sheet.polygons[:] = list(map(transform, sheet.polygons))
+    terminals = canonical.topology.resolved_terminals
+    for i, pad in enumerate(terminals):
+        terminals[i] = pad.model_copy(
+            update={"polygon": transform(pad.polygon), "center": diagonal(pad.center)}
+        )
+
+    triangulate = dc_2d.triangulate
+
+    def check_masks(region, masks):
+        # Both shared and per-layer meshing must clip exactly once.
+        assert len(masks) == 2 and all(mask.area > mask.intersection(region).area > 0 for mask in masks)
+        return triangulate(region, masks)
+
+    monkeypatch.setattr(dc_2d, "triangulate", check_masks)
+    row = variant(calibrated((board, canonical, facts), trace_overetch_per_edge_nm=100_000))
+    squares = 10 * math.sqrt(2) / (4 * math.sqrt(2) - 0.2)
+    assert row.loop_resistance_ohm == pytest.approx(
+        SQUARE * squares * (2 if kind == "return" else 1), rel=1e-8
+    )
+    conserved(row)

@@ -14,8 +14,9 @@ from scipy.sparse.linalg import splu
 from skfem import Basis, ElementTriP1, MeshTri, asm
 from skfem.models.poisson import laplace
 
-from schemas.board_ir import BoardIR, DcRailContract
+from schemas.board_ir import BoardIR, DcRailContract, FabProcessCalibration
 from schemas.canonical_board import CanonicalBoard, IntPolygonNm, SolverViaBarrel
+from schemas.coupled_state import CoupledIterationState
 from schemas.errors import AssumptionViolation, HypothesisId, Verdict
 from schemas.field_model import (
     DcRailExtraction,
@@ -44,16 +45,17 @@ class Sheet:
     layer: int
     g: float
     mesh: MeshTri
+    electrodes: list[tuple[int, int, sh.Geometry]]
 
 
 @dataclass
 class Network:
     sheets: list[Sheet]
-    pads: list
+    pad_count: int
     vias: list[SolverViaBarrel]
     rings: dict
     z: dict
-    rho: float
+    barrel_rho: list[float]
     areas: np.ndarray
     span_resistances: list[float]
 
@@ -141,9 +143,9 @@ def _matches_bore(hole, disc, via):
     )
 
 
-def _drill_geometry(parts, rings, vias):
+def _drill_geometry(parts, rings, vias, overetch_nm=0):
     """Re-cut matching holes once. Return the expected contacts before meshing."""
-    if not rings:
+    if not rings and not overetch_nm:
         return sh.union_all(parts), []
     discs = [d for _, d in rings]
     index = sh.STRtree(discs)
@@ -157,13 +159,44 @@ def _drill_geometry(parts, rings, vias):
         filled.append(sh.Polygon(part.exterior, keep))
     copper = sh.union_all(filled)
     sh.prepare(copper)
-    touching = [rings[k] for k in np.flatnonzero(sh.intersects(copper, discs))]
+    touching = [rings[k] for k in np.flatnonzero(sh.intersects(copper, discs))] if rings else []
+    if overetch_nm:
+        # Keep the original contact inventory. Recomputing it after etching
+        # would turn a lost barrel contact into an apparently valid open stub.
+        copper = copper.buffer(-overetch_nm, join_style="mitre", mitre_limit=2.0)
+        _require(copper.area > 0, "Overetch erased copper sheet")
+        sh.prepare(copper)
+        for i, disc in touching:
+            _require(copper.contains_properly(disc), f"Overetch broke ring for drill {vias[i].drill_id}")
     if not touching:
         return copper, []
     return copper - sh.union_all([d for _, d in touching]), touching
 
 
-def _network(board, view, net, drive, ground, hollow):
+def _rho_scales(board, coupled_state):
+    if coupled_state is None or not coupled_state.temperature_field_k:
+        return {}
+    field = coupled_state.temperature_field_k
+    scales = {}
+    for key, temp in field.items():
+        _require(math.isfinite(temp) and temp > 0, f"Invalid copper temperature at {key}")
+        scale = 1.0 + 0.00393 * (temp - 298.15)
+        _require(math.isfinite(scale) and scale > 0.1, f"Invalid copper resistivity scale at {key}")
+        scales[key] = scale
+    fallback = scales.get("board:mean", scales.get("copper:mean"))
+    if fallback is None:
+        # Linear TCR commutes with the arithmetic mean, here and across a via span.
+        fallback = math.fsum(scales.values()) / len(scales)
+    return {
+        layer.layer_id: scales.get(f"layer:{layer.layer_id}", fallback)
+        for layer in board.stackup.layers
+        if layer.kind == "copper"
+    }
+
+
+def _network(board, view, net, drive, ground, hollow, rho_scales):
+    fab = board.fab_process_calibration or FabProcessCalibration()
+    thickness_scale = fab.copper_thickness_scale_ppm / 1_000_000
     layers_by_id = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
     z = {layer.layer_id: layer.z_bottom_nm + layer.thickness_nm / 2 for layer in layers_by_id.values()}
     rho = board.stackup.default_copper_rho_pohm_m * 1e-12
@@ -178,17 +211,24 @@ def _network(board, view, net, drive, ground, hollow):
     )
     rings = defaultdict(list)
     areas = []
+    barrel_rho = []
     span_resistances = []
     for i, v in enumerate(vias):
         r = v.drill_diameter_nm / 2
-        inner = max(0, r - v.plating_thickness_nm) if hollow else 0
+        plating = fab.via_plating_thickness_nm
         disc = _polygon(v.outer_disc_polygon)
         if v.drill_id in slots:
-            area = _polygon(v.barrel_ring_polygon).area if hollow else disc.area
-            _require(area > 0, "Invalid plated slot")
-            areas.append(area * 1e-18)
+            if hollow and plating is not None:
+                area = disc.area - disc.buffer(-plating).area
+            else:
+                area = _polygon(v.barrel_ring_polygon).area if hollow else disc.area
         else:
-            areas.append(math.pi * (r * r - inner * inner) * 1e-18)
+            if plating is None:
+                plating = v.plating_thickness_nm
+            inner = max(0, r - plating) if hollow else 0
+            area = math.pi * (r * r - inner * inner)
+        _require(area > 0, f"Invalid plated barrel area for drill {v.drill_id}")
+        areas.append(area * 1e-18)
         _require(
             v.drill_id in slots
             or abs(disc.exterior.distance(sh.Point(v.center.x_nm, v.center.y_nm)) - r) <= r * 0.09 + 2,
@@ -198,11 +238,13 @@ def _network(board, view, net, drive, ground, hollow):
         lo, hi = sorted([z[v.start_layer_id], z[v.end_layer_id]])
         # Open stubs carry no current. Report their physical full-span R;
         # a single-foil plated hole traverses just the foil thickness.
-        span = hi - lo if hi > lo else layers_by_id[v.start_layer_id].thickness_nm
-        span_resistances.append(rho * span * 1e-9 / areas[-1])
-        for layer, height in z.items():
-            if lo <= height <= hi:
-                rings[layer].append((i, disc))
+        span = hi - lo if hi > lo else layers_by_id[v.start_layer_id].thickness_nm * thickness_scale
+        spanned = [lid for lid, height in z.items() if lo <= height <= hi]
+        scale = math.fsum(rho_scales[lid] for lid in spanned) / len(spanned) if rho_scales else 1.0
+        barrel_rho.append(rho * scale)
+        span_resistances.append(barrel_rho[i] * span * 1e-9 / areas[-1])
+        for lid in spanned:
+            rings[lid].append((i, disc))
     pads = [(side, p, _polygon(p.polygon)) for side, group in enumerate([drive, ground]) for p in group]
     copper = defaultdict(list)
     for region in view.copper_sheets:
@@ -218,28 +260,46 @@ def _network(board, view, net, drive, ground, hollow):
             continue
         g = (
             layer.thickness_nm
+            * thickness_scale
             * 1e-9
             / ((layer.copper_rho_pohm_m or board.stackup.default_copper_rho_pohm_m) * 1e-12)
+            / rho_scales.get(lid, 1.0)
         )
-        geometry, rings[lid] = _drill_geometry(copper[lid], rings[lid], vias)
+        geometry, rings[lid] = _drill_geometry(copper[lid], rings[lid], vias, fab.trace_overetch_per_edge_nm)
         for region in polygons(sh.normalize(geometry)):
             regions[region].append((lid, g))
     sheets = []
     for region in sorted(regions, key=lambda p: (p.bounds, p.wkb)):
         layers = regions[region]
         lids = {lid for lid, _ in layers}
-        masks = [poly for _, p, poly in pads if lids.intersection(p.layer_ids) and poly.intersects(region)]
+        electrodes = defaultdict(list)
+        masks = []
+        for j, (side, pad, poly) in enumerate(pads):
+            contacts = lids.intersection(pad.layer_ids)
+            if not contacts or not poly.intersects(region):
+                continue
+            clipped = poly
+            if fab.trace_overetch_per_edge_nm:
+                # A residual edge or point must not become an ideal electrode.
+                clipped = sh.union_all(list(polygons(poly.intersection(region))))
+                if clipped.is_empty:
+                    continue
+            # The mesher intersects masks with the sheet itself. Re-clipping
+            # rounded oblique intersections can create zero-angle spikes.
+            masks.append(poly)
+            for lid in contacts:
+                electrodes[lid].append((j, side, clipped))
         # A projected electrode on another layer must not erase an
         # overlapping pad boundary. Mesh those planes separately.
         if len(layers) > 1 and any(a.intersects(b) for j, a in enumerate(masks) for b in masks[:j]):
             for lid, g in layers:
-                local = [poly for _, p, poly in pads if lid in p.layer_ids and poly.intersects(region)]
-                sheets.append(Sheet(lid, g, triangulate(region, local)))
+                local = [pads[j][2] for j, _, _ in electrodes[lid]]
+                sheets.append(Sheet(lid, g, triangulate(region, local), electrodes[lid]))
             continue
         mesh = triangulate(region, masks)
-        sheets.extend(Sheet(lid, g, mesh) for lid, g in layers)
+        sheets.extend(Sheet(lid, g, mesh, electrodes[lid]) for lid, g in layers)
     _require(sheets, "No copper on driven net")
-    return Network(sheets, pads, vias, rings, z, rho, np.array(areas), span_resistances)
+    return Network(sheets, len(pads), vias, rings, z, barrel_rho, np.array(areas), span_resistances)
 
 
 def _ring_nodes(edges, drill_id, layer):
@@ -273,12 +333,11 @@ def _assemble(net: Network):
         matrices.append(sheet.g * asm(laplace, Basis(mesh, ElementTriP1())))
         points = sh.points(mesh.p.T * 1e9)
         tree = sh.STRtree(points)
-        for j, (side, p, poly) in enumerate(net.pads):
-            if sheet.layer in p.layer_ids:
-                nodes = tree.query(poly, predicate="dwithin", distance=1e-3)
-                if len(nodes):
-                    touched.add(j)
-                    ties.append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
+        for j, side, poly in sheet.electrodes:
+            nodes = tree.query(poly, predicate="dwithin", distance=1e-3)
+            if len(nodes):
+                touched.add(j)
+                ties.append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
         rings = net.rings[sheet.layer]
         if rings:
             # Count actual boundary edges, not isolated vertices. Tiling and
@@ -294,7 +353,7 @@ def _assemble(net: Network):
             for k, edge in zip(which, edges[indices] + offset):
                 ring_edges[rings[k][0]][sheet.layer].append(tuple(edge))
         offset += mesh.nvertices
-    _require(len(touched) == len(net.pads), "A driven terminal pad has no mesh contact")
+    _require(len(touched) == net.pad_count, "A driven terminal pad has no mesh contact")
     for layer, rings in net.rings.items():
         for i, disc in rings:
             _require(
@@ -310,7 +369,7 @@ def _assemble(net: Network):
             terminals[layer] = group[0]
             ties.append(np.column_stack((group, np.full(len(group), group[0]))))
         for top, bottom in zip(layers, layers[1:]):
-            r = (net.z[top] - net.z[bottom]) * 1e-9 * net.rho / net.areas[i]
+            r = (net.z[top] - net.z[bottom]) * 1e-9 * net.barrel_rho[i] / net.areas[i]
             _require(r > 0, "Coincident copper layer centers")
             links.append(Link(i, top, bottom, terminals[top], terminals[bottom], r))
     K = sparse.block_diag([sparse.csr_matrix((2, 2)), *matrices], format="csr")
@@ -645,7 +704,14 @@ def _ports(rail, canonical):
 
 
 def solve_rail(
-    board: BoardIR, canonical: CanonicalBoard, rail: DcRailContract, *, passes: int, tol: float, base: dict
+    board: BoardIR,
+    canonical: CanonicalBoard,
+    rail: DcRailContract,
+    *,
+    passes: int,
+    tol: float,
+    base: dict,
+    coupled_state: CoupledIterationState | None = None,
 ) -> DcRailExtraction:
     # Solve positive magnitudes for resistance and loss. Negative supplies
     # reverse both loops, so orient signed probes and barrel currents together.
@@ -662,10 +728,19 @@ def solve_rail(
         "Barrel resolution differs from compiled geometry",
     )
     ports, senses = _ports(rail, canonical)
-    networks = {n: _network(board, view, n, *port, base["barrel_only"]) for n, port in ports.items()}
+    rho_scales = _rho_scales(board, coupled_state)
+    networks = {
+        n: _network(board, view, n, *port, base["barrel_only"], rho_scales) for n, port in ports.items()
+    }
     history = []
     measurements = []
     notes = []
+    if rho_scales:
+        scales = ", ".join(f"layer:{lid}={s:.12g}" for lid, s in sorted(rho_scales.items()))
+        notes.append(
+            f"Copper rho(T) scales at 0.00393/K relative to 298.15 K: {scales}. "
+            "Barrels use the mean over spanned copper layers."
+        )
     terminals = canonical.topology.resolved_terminals
     for iteration in range(1, passes + 1):
         solutions = {}

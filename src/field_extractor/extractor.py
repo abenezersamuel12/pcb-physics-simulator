@@ -1,15 +1,293 @@
-"""B4 public DC entrypoint and complete per-rail accounting."""
+"""B4 multiphysics dispatch and complete per-observable accounting."""
 
+from collections import defaultdict
 import math
+import platform
 
-from schemas.board_ir import BoardIR
+import shapely as sh
+
+from schemas.board_ir import BoardIR, PdnPortContract, RfPortContract, SiRouteContract
 from schemas.build_facts import BuildFacts
 from schemas.canonical_board import CanonicalBoard
-from schemas.errors import AssumptionViolation, HypothesisId, FidelityMode, SkipReason, Verdict
-from schemas.field_model import DcRailExtraction, ExtractionDiagnostics, FieldModel
-from schemas.tokens import DcConductanceModel, QualifiedFieldModel
+from schemas.coupled_state import CoupledIterationState
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolationCode,
+    FidelityMode,
+    HypothesisId,
+    SkipReason,
+    Verdict,
+)
+from schemas.field_model import (
+    CropBoxNm,
+    DcRailExtraction,
+    ErrorDecomposition,
+    ExtractionDiagnostics,
+    FieldModel,
+    PdnExtraction,
+    RfExtraction,
+    SiLineExtraction,
+)
+from schemas.tokens import DcConductanceModel, Deterministic3DFieldModel, QualifiedFieldModel
+from . import pdn_palace_3d, roi_crop, thermal_2d
 from .dc_2d import solve_rail
 from .gmsh_mesher import backend
+from .pdn_palace_3d import extract_pdn_ports
+from .rf_openems_3d import extract_rf_ports
+from .si_2d_tem import extract_si_lines
+from .thermal_2d import extract_thermal_2d
+from .thermal_elmer_3d import extract_thermal_elmer_3d
+
+
+class _Connectivity:
+    """Keep short participants together so a shunt exemption cannot hide other faults."""
+
+    def __init__(self, board, canonical, connectivity):
+        self.opens = set(connectivity.open_nets)
+        self.shorts = {frozenset((p.net_a_id, p.net_b_id)) for p in connectivity.shorted_net_pairs}
+        for violation in connectivity.violations:
+            if violation.code == CandidateViolationCode.CV_OPEN:
+                self.opens.update(violation.net_ids)
+            elif violation.code == CandidateViolationCode.CV_SHORT:
+                self.shorts.add(frozenset(violation.net_ids))
+        self.blocked = self.opens.union(*self.shorts)
+        self.terminal_nets = defaultdict(set)
+        for terminals in (board.contract.terminals, canonical.topology.resolved_terminals):
+            for terminal in terminals:
+                self.terminal_nets[terminal.terminal_group_id].add(terminal.net_id)
+
+    def rf_blocked(self, port, allowed):
+        feed = {port.feed_net_id, port.return_net_id}
+        nets = feed.copy()
+        for tid in (port.port2_feed_terminal, port.port2_return_terminal):
+            if tid is not None:
+                nets.update(self.terminal_nets[tid])
+        if not allowed:
+            return bool(nets & self.blocked)
+        return bool(nets & self.opens) or any(short & nets and not short <= feed for short in self.shorts)
+
+
+def _skip(item, mode, connectivity):
+    """Connectivity takes precedence over fidelity exclusions."""
+    blocked = connectivity.blocked
+    base = dict(
+        verdict=Verdict.SKIPPED,
+        skip_reason=SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE,
+        solver_backend="skipped_connectivity",
+        fidelity_mode=mode,
+    )
+    if isinstance(item, SiRouteContract):
+        if item.net_id not in blocked and item.companion_net_id not in blocked:
+            return None
+        return SiLineExtraction(
+            **base,
+            route_id=item.route_id,
+            observable_key=f"si:{item.route_id}",
+            net_id=item.net_id,
+            companion_net_id=item.companion_net_id,
+        )
+    if isinstance(item, PdnPortContract):
+        if item.supply_net_id not in blocked and item.return_net_id not in blocked:
+            if mode != FidelityMode.TWO_D_ONLY:
+                return None
+            # The standalone adapter also offers a plane estimate. The dispatcher
+            # contract excludes Palace observations in 2D-only mode.
+            base.update(skip_reason=SkipReason.FIDELITY_MODE_EXCLUDED, solver_backend="skipped_fidelity")
+        return PdnExtraction(
+            **base,
+            port_id=item.port_id,
+            observable_key=f"pdn:{item.port_id}",
+            supply_net_id=item.supply_net_id,
+            return_net_id=item.return_net_id,
+            ports_clipped_div_js_zero=False,
+        )
+    if isinstance(item, RfPortContract):
+        allowed = item.allow_dc_short_shunt or item.kind == "shunt_fed_antenna"
+        if not connectivity.rf_blocked(item, allowed):
+            return None
+        return RfExtraction(
+            **base,
+            port_id=item.port_id,
+            observable_key=f"rf:{item.port_id}",
+            shunt_dc_short_allowed=allowed,
+            fixed_timestep_cap=item.max_timesteps,
+        )
+    raise AssumptionViolation(HypothesisId.H06, "Unsupported line or port contract")
+
+
+def _dispatch(board, canonical, field, mode, solver, connectivity):
+    items = getattr(board.contract, field)
+    rows = [_skip(item, mode, connectivity) for item in items]
+    pending = [i for i, row in enumerate(rows) if row is None]
+    if pending:
+        contract = board.contract.model_copy(update={field: [items[i] for i in pending]})
+        subset = board.model_copy(update={"contract": contract})
+        results = solver(subset, canonical, fidelity_mode=mode)
+        if len(results) != len(pending):
+            raise AssumptionViolation(HypothesisId.H06, f"Incomplete {field} extraction")
+        for i, result in zip(pending, results, strict=True):
+            rows[i] = result
+    return rows
+
+
+def _copper_loss_estimate(board, canonical, port, notes):
+    nets = (port.supply_net_id, port.return_net_id)
+    pads = [
+        roi_crop.terminal(canonical, tid, net)
+        for tid, net in zip((port.pos_terminal, port.neg_terminal), nets)
+    ]
+    layers = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
+    metal = roi_crop.sheets(canonical)
+    try:
+        _, _, resistance = pdn_palace_3d._plates(board, metal, nets, pads, layers)
+        return resistance
+    except AssumptionViolation as exc:
+        if exc.message != "No adjacent supply/return overlap for parallel plate model":
+            raise
+
+    # Palace also accepts coplanar rails. Estimate squares on each contacted
+    # island from its long dimension and effective width (area / length).
+    resistance = 0.0
+    for pad in pads:
+        lid = pad.layer_ids[0]
+        layer = layers[lid]
+        landing = roi_crop.polygon(pad.polygon)
+        islands = [g for g in sh.get_parts(metal[lid, pad.net_id]) if g.intersection(landing).area > 0]
+        if not islands:
+            raise AssumptionViolation(HypothesisId.H10, "Missing PDN landing copper")
+        foil = max(islands, key=lambda g: g.area)
+        x, y, right, top = foil.bounds
+        length = max(right - x, top - y)
+        rho = (layer.copper_rho_pohm_m or board.stackup.default_copper_rho_pohm_m) * 1e-12
+        resistance += rho / (layer.thickness_nm * 1e-9) * length**2 / foil.area
+    notes.append("No adjacent plane overlap. Estimated squares on driven foils only.")
+    return resistance
+
+
+def _bare_peak(port, resistance, inductance, capacitance):
+    """Maximum of |(R + jwL) / (1 - w²LC + jwRC)| over the requested band."""
+    # The stationary point in x = w²LC satisfies (x + q)² = 1 + 2q.
+    q = resistance**2 * capacitance / inductance
+    x = max(0.0, math.sqrt(1 + 2 * q) - q)
+    omega = math.sqrt(x / (inductance * capacitance))
+    omega = min(max(omega, math.tau * port.freq_start_hz), math.tau * port.freq_stop_hz)
+    branch = complex(resistance, omega * inductance)
+    return abs(branch / (1 + 1j * omega * capacitance * branch))
+
+
+def _pdn_handoff(board, canonical, port, row, rails):
+    if row.verdict != Verdict.VERIFIED or row.fidelity_mode == FidelityMode.TWO_D_ONLY:
+        return row
+    notes = list(row.notes)
+    resistance = row.r_dc_ohm
+    if resistance is None:
+        for rail in rails:
+            if (
+                rail.verdict == Verdict.VERIFIED
+                and {rail.supply_net_id, rail.return_net_id} == {port.supply_net_id, port.return_net_id}
+                and rail.loop_resistance_ohm is not None
+                and 0 < rail.loop_resistance_ohm < math.inf
+            ):
+                resistance = rail.loop_resistance_ohm
+                notes.append(f"r_dc_ohm coupled from dc:{rail.rail_id}")
+                break
+        else:
+            resistance = _copper_loss_estimate(board, canonical, port, notes)
+            notes.append("r_dc_ohm estimated from physical copper stackup (Palace PEC sheets omit DC loss)")
+    if not 0 < resistance < math.inf:
+        raise AssumptionViolation(HypothesisId.H10, "Invalid PDN copper resistance")
+
+    # Palace exports percent. The impedance consumer requires absolute ohms.
+    bounds = row.impedance_error_bounds
+    if bounds and bounds.unit == "%":
+        if not row.l_loop_h or not row.c_diff_f:
+            raise AssumptionViolation(HypothesisId.H10, "Missing Palace L or C")
+        peak = _bare_peak(port, resistance, row.l_loop_h, row.c_diff_f)
+        notes.append(f"Palace bounds {bounds.model_dump_json()} scaled by bare in-band peak {peak:.12g} ohm.")
+        bounds = ErrorDecomposition(
+            unit="ohm",
+            combination_rule=bounds.combination_rule,
+            **{key: value * peak / 100 for key, value in bounds.model_dump().items() if key.startswith("e_")},
+        )
+    return row.model_copy(update={"r_dc_ohm": resistance, "notes": notes, "impedance_error_bounds": bounds})
+
+
+def _thermal_crop(board, canonical, power) -> CropBoxNm | None:
+    required = set(board.contract.thermal.monitored_component_ids)
+    for c in board.components:
+        if c.dissipation_uw or f"comp:{c.component_id}" in power or c.refdes in power:
+            required.add(c.component_id)
+    centers = [p.center for c in board.components if c.component_id in required for p in c.pads]
+    if not centers:
+        return None
+    crop = roi_crop.compute_roi_crop_box(
+        board, target_points_nm=centers, halo_nm=10_000_000, trigger_reason="Thermal sources and monitors"
+    )
+    box = (crop.min_x_nm, crop.min_y_nm, crop.max_x_nm, crop.max_y_nm)
+    outline = roi_crop._bounds(board.outline.outer_ring)
+    if box == outline or not all(outline[i] <= box[i] < box[i + 2] <= outline[i + 2] for i in (0, 1)):
+        return None
+
+    def contains(bounds):
+        return all(box[i] <= bounds[i] and bounds[i + 2] <= box[i + 2] for i in (0, 1))
+
+    # The geometric halo also contains passive neighbours. Only thermal
+    # sources and monitors should impose mandatory pad contacts in Elmer.
+    crop = crop.model_copy(update={"included_component_ids": sorted(required)})
+    for c in board.components:
+        if c.component_id in required and any(not contains(roi_crop._pad_bounds(p)) for p in c.pads):
+            return None
+    for p in canonical.topology.resolved_terminals:
+        if p.component_id in required and not contains(roi_crop._bounds(p.polygon.exterior)):
+            return None
+    for drill in board.drills:
+        bounds = roi_crop._drill_bounds(drill)
+        if roi_crop._touch(box, bounds) and not contains(bounds):
+            return None
+    for via in canonical.solver_views.dc_view.via_barrels:
+        # Elmer uses the circular bore, which can extend past an inscribed facet.
+        bounds = roi_crop._union(
+            roi_crop._bounds(via.outer_disc_polygon.exterior),
+            roi_crop._grow(roi_crop._bounds([via.center]), (via.drill_diameter_nm + 1) // 2),
+        )
+        if roi_crop._touch(box, bounds) and not contains(bounds):
+            return None
+    # Reuse Elmer's exact side, pad group, copper and bore contact checks.
+    # The full-outline solve still raises on an invalid source or monitor.
+    try:
+        thermal_2d._domain(board, canonical, device_power_map_w=power, crop_box=crop)
+    except AssumptionViolation as exc:
+        if exc.hypothesis_id != HypothesisId.H11:
+            raise
+        return None
+    return crop
+
+
+def _thermal(board, canonical, mode, state, rails):
+    if board.contract.thermal is None:
+        return None
+    power = state.device_power_map_w if state and state.device_power_map_w else None
+    heat = None
+    if board.contract.thermal.couple_dc_joule_heat:
+        heat = [
+            cell for row in rails if row.verdict != Verdict.SKIPPED for cell in row.spatial_joule_heat_map
+        ]
+        if not heat and not any(row.adaptive_passes for row in rails):
+            heat = state.spatial_joule_heat_map if state else None
+    kwargs = dict(fidelity_mode=mode, device_power_map_w=power, spatial_joule_heat_map=heat)
+    if mode == FidelityMode.TWO_D_ONLY:
+        return extract_thermal_2d(board, canonical, **kwargs)
+    crop = _thermal_crop(board, canonical, power or {}) if mode == FidelityMode.TWO_D_PLUS_3D_ROI else None
+    return extract_thermal_elmer_3d(board, canonical, crop_box=crop, **kwargs)
+
+
+def _overall(observables):
+    verdicts = {row.verdict for row in observables}
+    if not verdicts or verdicts == {Verdict.SKIPPED}:
+        return Verdict.SKIPPED
+    if Verdict.FAILED in verdicts:
+        return Verdict.FAILED
+    return Verdict.VERIFIED if verdicts == {Verdict.VERIFIED} else Verdict.INCONCLUSIVE
 
 
 def extract_fields(
@@ -18,13 +296,27 @@ def extract_fields(
     build_facts: BuildFacts,
     *,
     fidelity_mode: FidelityMode = FidelityMode.TWO_D_ONLY,
+    domain_fidelity: dict[str, FidelityMode] | None = None,
+    coupled_state: CoupledIterationState | None = None,
     adaptive_max_passes: int = 4,
     convergence_tol: float = 1e-3,
     barrel_only: bool = True,
     via_polygon_sides: int = 12,
 ) -> FieldModel:
-    if fidelity_mode != FidelityMode.TWO_D_ONLY:
-        raise AssumptionViolation(HypothesisId.H06, "Milestone 1 supports only 2D DC")
+    overrides = {} if domain_fidelity is None else domain_fidelity
+    if (
+        not isinstance(fidelity_mode, FidelityMode)
+        or not isinstance(overrides, dict)
+        or overrides.keys() - {"dc", "thermal", "pi", "si", "rf"}
+        or any(not isinstance(mode, FidelityMode) for mode in overrides.values())
+    ):
+        raise AssumptionViolation(HypothesisId.H06, "Invalid fidelity mode or domain")
+    if coupled_state is not None and coupled_state.board_id != board.board_id:
+        raise AssumptionViolation(HypothesisId.H04, "Coupled state belongs to another board")
+
+    def _mode(domain):
+        return overrides.get(domain, fidelity_mode)
+
     if not (
         isinstance(adaptive_max_passes, int)
         and not isinstance(adaptive_max_passes, bool)
@@ -67,7 +359,7 @@ def extract_fields(
             load_current_a=rail.load_current_ua * 1e-6,
             barrel_only=barrel_only,
             via_polygon_sides=via_polygon_sides,
-            fidelity_mode=fidelity_mode,
+            fidelity_mode=_mode("dc"),
         )
         if (
             status.verdict == Verdict.FAILED
@@ -85,18 +377,36 @@ def extract_fields(
             row = DcRailExtraction(**base, verdict=Verdict.INCONCLUSIVE, notes=["Connectivity unverified"])
         else:
             row = solve_rail(
-                board, canonical, rail, passes=adaptive_max_passes, tol=convergence_tol, base=base
+                board,
+                canonical,
+                rail,
+                passes=adaptive_max_passes,
+                tol=convergence_tol,
+                base=base,
+                coupled_state=coupled_state,
             )
         rows.append(row)
     verified = sum(r.verdict == Verdict.VERIFIED for r in rows)
     skipped = sum(r.verdict == Verdict.SKIPPED for r in rows)
-    verdict = (
-        Verdict.SKIPPED
-        if skipped == len(rows)
-        else Verdict.VERIFIED
-        if verified == len(rows)
-        else Verdict.INCONCLUSIVE
-    )
+    thermal = _thermal(board, canonical, _mode("thermal"), coupled_state, rows)
+    connectivity = _Connectivity(board, canonical, build_facts.connectivity)
+    si = _dispatch(board, canonical, "si_routes", _mode("si"), extract_si_lines, connectivity)
+    pdn = _dispatch(board, canonical, "pdn_ports", _mode("pi"), extract_pdn_ports, connectivity)
+    pdn = [
+        _pdn_handoff(board, canonical, port, row, rows)
+        for port, row in zip(board.contract.pdn_ports, pdn, strict=True)
+    ]
+    rf = _dispatch(board, canonical, "rf_ports", _mode("rf"), extract_rf_ports, connectivity)
+    thermal_rows = [thermal] if thermal is not None else []
+    token_3d = None
+    if any(
+        row.verdict == Verdict.VERIFIED and row.fidelity_mode != FidelityMode.TWO_D_ONLY
+        for row in [*thermal_rows, *pdn, *rf]
+    ):
+        # Only Palace reports a percentage. Elmer and openEMS report K and |S| respectively.
+        max_conv = max((r.convergence_delta_pct for r in pdn if r.verdict == Verdict.VERIFIED), default=0.0)
+        token_3d = Deterministic3DFieldModel(platform_arch=platform.machine(), convergence_delta_pct=max_conv)
+    verdict = _overall([*rows, *thermal_rows, *si, *pdn, *rf])
     kcl = max((r.kcl_residual or 0.0 for r in rows), default=0.0)
     solved = any(r.adaptive_passes for r in rows)
     diagnostics = ExtractionDiagnostics(
@@ -112,7 +422,12 @@ def extract_fields(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
         fidelity_mode=fidelity_mode,
-        field_token=QualifiedFieldModel(fidelity_mode=FidelityMode.TWO_D_ONLY.value),
+        field_token=QualifiedFieldModel(fidelity_mode=fidelity_mode.value),
+        field_3d_token=token_3d,
+        thermal_field=thermal,
+        si_lines=si,
+        pdn_ports=pdn,
+        rf_ports=rf,
         dc_token=DcConductanceModel(
             barrel_only=barrel_only, via_polygon_sides=via_polygon_sides, max_kcl_residual=kcl
         )
