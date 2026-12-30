@@ -3,10 +3,10 @@
 import math
 from collections import defaultdict
 
+from common_primitives.pads import resolve_thermal_pads
 from schemas.coupled_state import CoupledIterationState, DeviceThermalResult
 from schemas.errors import CandidateViolation, CandidateViolationCode, HypothesisId, Verdict
 from schemas.field_model import SpatialHeatCell
-from schemas.tokens import CoupledThermalResult
 
 from ._common import NUMERIC_ONLY, bounds, require, verified
 
@@ -49,16 +49,6 @@ def _ratings(c, part, heat_pads):
     if heat_pads or bot is not None:
         _check(bot and math.isfinite(bot) and bot > 0, f"{c.refdes}: verified JC_bot required")
     return bot, jb, top, limit
-
-
-def _pads(c, terminals):
-    group = c.thermal_pad_group_id
-    if group is None:
-        return [p for p in c.pads if not p.is_nc and p.is_thermal_pad]
-    logical = terminals.get((c.component_id, group), group)
-    pads = [p for p in c.pads if not p.is_nc and p.logical_pin_group_id == logical]
-    _check(pads, f"{c.refdes}: unresolved thermal pad group {group}")
-    return pads
 
 
 def _sample(mapping, c, heat_pads):
@@ -123,7 +113,7 @@ def evaluate_thermal_coupling(
     max_iterations=12,
     damping_alpha=0.6,
     tol_k=1e-3,
-) -> tuple[list[DeviceThermalResult], CoupledIterationState, list[dict], CoupledThermalResult]:
+) -> tuple[list[DeviceThermalResult], CoupledIterationState, list[dict]]:
     field = field_model.thermal_field
     _check(field is not None and field.verdict == Verdict.VERIFIED, "Verified coupled thermal field required")
     energy = field.energy_balance_residual
@@ -181,7 +171,7 @@ def evaluate_thermal_coupling(
                 runaway("Board temperature ceiling exceeded", peak_k=peak, limit_k=ceiling)
     for c in components:
         ref = c.refdes
-        heat_pads = _pads(c, terminals)
+        heat_pads = resolve_thermal_pads(terminals, c, require_explicit_group=True, fallback_to_non_nc=False)
         bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id), heat_pads)
         pad = _sample(field.pad_temperatures_k, c, heat_pads)
         _check(pad is not None and 0 < pad < math.inf, f"{ref}: missing or invalid coupled pad temperature")
@@ -273,4 +263,4 @@ def evaluate_thermal_coupling(
         converged=residual <= tol_k and energy <= ENERGY_LIMIT and not violations,
         thermal_runaway_detected=bool(violations),
     )
-    return results, state, violations, CoupledThermalResult(energy_balance_residual=energy)
+    return results, state, violations

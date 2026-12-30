@@ -3,7 +3,7 @@
 from schemas.board_ir import BoardIR
 from schemas.canonical_board import CanonicalBoard
 from schemas.coupled_state import CoupledIterationState, PhysicsMetric, PhysicsMetrics
-from schemas.errors import HypothesisId, ProvenanceTier, SkipReason, Verdict
+from schemas.errors import FidelityMode, HypothesisId, ProvenanceTier, SkipReason, Verdict
 from schemas.field_model import FieldModel
 from schemas.part_bundle import PartBundle
 
@@ -11,6 +11,14 @@ from ._common import NUMERIC_ONLY, bounds, require
 from .circuit_cosim import circuit_case_id, evaluate_operating_points
 from .pdn_skrf import evaluate_pdn_impedances
 from .thermal_coupling import board_ceiling_k, evaluate_thermal_coupling
+
+NUMERIC_ONLY_NOTE: str = NUMERIC_ONLY
+
+
+def _executed_mode(extraction) -> FidelityMode:
+    if extraction is None:
+        return FidelityMode.TWO_D_ONLY
+    return extraction.executed_fidelity_mode or extraction.fidelity_mode
 
 
 def _overall(verdicts):
@@ -61,8 +69,8 @@ def simulate_operating_point(
         result,
         method,
         *,
+        extraction,
         skip_reason=SkipReason.NONE,
-        mode=None,
         tier=ProvenanceTier.DATASHEET_EXTRACTED,
     ):
         verdicts.append(result.verdict)
@@ -84,7 +92,8 @@ def simulate_operating_point(
                 method=method,
                 error_bounds=result.error_bounds,
                 notes=result.notes,
-                fidelity_mode=mode or field_model.fidelity_mode,
+                fidelity_mode=extraction.fidelity_mode if extraction else field_model.fidelity_mode,
+                executed_fidelity_mode=_executed_mode(extraction),
                 provenance_tier=tier,
             )
         )
@@ -110,12 +119,12 @@ def simulate_operating_point(
     }
     thermal = field_model.thermal_field
     devices, violations = [], []
-    state = token = None
+    state = None
     if thermal or board.contract.thermal or prior_state:
         if thermal and thermal.verdict != Verdict.VERIFIED:
             verdicts.append(thermal.verdict)
         else:
-            devices, state, violations, token = evaluate_thermal_coupling(
+            devices, state, violations = evaluate_thermal_coupling(
                 board,
                 canonical,
                 field_model,
@@ -144,6 +153,7 @@ def simulate_operating_point(
                         verdict=verdict,
                         method=thermal.solver_backend,
                         fidelity_mode=thermal.fidelity_mode,
+                        executed_fidelity_mode=_executed_mode(thermal),
                         provenance_tier=board.stackup.provenance,
                         error_bounds=bounds(
                             "K", peak, thermal.temp_error_bounds, hypothesis=HypothesisId.H11
@@ -159,7 +169,7 @@ def simulate_operating_point(
                     "K",
                     d,
                     "JEDEC 2R Picard",
-                    mode=thermal.fidelity_mode,
+                    extraction=thermal,
                     tier=provenance(by_id[d.component_id]),
                 )
                 if d.margin_k is not None:
@@ -170,7 +180,7 @@ def simulate_operating_point(
                         "K",
                         d,
                         "Tj limit minus Tj",
-                        mode=thermal.fidelity_mode,
+                        extraction=thermal,
                         tier=provenance(by_id[d.component_id]),
                     )
     pdn = []
@@ -185,7 +195,7 @@ def simulate_operating_point(
                 port,
                 "Direct differential PDN",
                 skip_reason=port.skip_reason,
-                mode=e.fidelity_mode,
+                extraction=e,
                 tier=provenance(*(by_id[cid] for cid in port.attached_decap_ids)),
             )
     if cases:
@@ -207,7 +217,7 @@ def simulate_operating_point(
                     method,
                     tier=tier,
                     skip_reason=reason,
-                    mode=rail.fidelity_mode,
+                    extraction=rail,
                 )
                 continue
             for node, v in case.node_voltages_v.items():
@@ -219,13 +229,12 @@ def simulate_operating_point(
                     case,
                     method,
                     skip_reason=reason,
-                    mode=rail.fidelity_mode if rail else None,
+                    extraction=rail,
                     tier=tier,
                 )
     return PhysicsMetrics(
         board_id=board.board_id,
         board_ir_sha256=field_model.board_ir_sha256,
-        thermal_token=token,
         metrics=metrics,
         device_thermals=devices,
         pdn_impedances=pdn,

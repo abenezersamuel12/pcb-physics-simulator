@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 
 from operating_sim._common import bounds, source_bytes
-from operating_sim.circuit_cosim import evaluate_operating_points
+from operating_sim.circuit_cosim import _rails, evaluate_operating_points
 from operating_sim.pdn_skrf import _parallel_y, bilinear_s_to_y, evaluate_pdn_impedances, schur_decap_sweep
-from operating_sim.simulator import simulate_operating_point
+from operating_sim.simulator import NUMERIC_ONLY_NOTE, simulate_operating_point
 from operating_sim.thermal_coupling import evaluate_thermal_coupling
 from schemas import board_ir as ir
 from schemas import canonical_board as cb
@@ -21,13 +21,13 @@ from schemas.coupled_state import PhysicsMetrics
 from schemas.errors import (
     AssumptionViolation,
     CandidateViolation,
+    FidelityMode,
     HypothesisId,
     InfraViolation,
     ProvenanceTier,
     SkipReason,
     Verdict,
 )
-from schemas.tokens import CanonicalMetalBoard, QualifiedFieldModel, StrictBoardIRToken
 
 OK = Verdict.VERIFIED
 P = ir.PointNm(x_nm=100, y_nm=100)
@@ -183,8 +183,6 @@ def fixture(*devices, thermal=True, pdn=False, dc=False, cut=False, **fields):
         **identity,
         stackup=board.stackup,
         exact_fab_view=cb.ExactFabView(outline=board.outline),
-        input_token=StrictBoardIRToken(canonical_sha256=identity["board_ir_sha256"], byte_length=len(data)),
-        metal_token=CanonicalMetalBoard(board_sha256=identity["board_ir_sha256"]),
         topology=topo,
         solver_views=cb.SolverGeometryViews(
             dc_view=cb.DcSolverView(
@@ -210,7 +208,6 @@ def fixture(*devices, thermal=True, pdn=False, dc=False, cut=False, **fields):
     field = fm.FieldModel(
         **identity,
         fidelity_mode="2d_only",
-        field_token=QualifiedFieldModel(fidelity_mode="2d_only"),
         thermal_field=fm.ThermalFieldExtraction(verdict=OK, solver_backend="fixture", **(args | fields))
         if thermal
         else None,
@@ -341,7 +338,7 @@ def test_02_verified_ratings_only():
 def test_03_w36_no_filter_or_truncation():
     refs = "U1 U2 U3 U4 U5 U6 R1 L1 FB1 F1 J1 T1 LED1 Q1 D1".split()
     data = fixture(*(device(i, r) for i, r in enumerate(refs, 1)), device(20, "C1", dissipation_uw=0))
-    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    rows, state, _ = evaluate_thermal_coupling(*data)
     assert [r.refdes for r in rows] == refs
     assert set(state.device_power_map_w) == set(refs)
 
@@ -395,9 +392,8 @@ def test_10_energy_gate():
     for bad in (1.00001e-6, float("inf")):
         with pytest.raises(AssumptionViolation, match="H-11"):
             evaluate_thermal_coupling(*fixture(energy_balance_residual=bad))
-    assert (
-        evaluate_thermal_coupling(*fixture(energy_balance_residual=1e-6))[3].energy_balance_residual == 1e-6
-    )
+    _, state, _ = evaluate_thermal_coupling(*fixture(energy_balance_residual=1e-6))
+    assert state.energy_balance_residual == 1e-6
 
 
 def test_11_w39_negative_margin():
@@ -413,12 +409,12 @@ def test_12_no_fake_limit():
 
 def test_13_e169_damped_picard():
     data = fixture(device(power_temp_coeff_ppm_per_k=2000))
-    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    rows, state, _ = evaluate_thermal_coupling(*data)
     assert state.device_power_map_w["U1"] == pytest.approx(1 + 0.6 * 0.002 * (330 - 298.15))
     assert rows[0].power_w == 1 and not state.converged
     for _ in range(11):
         previous = state
-        rows, state, violations, _ = evaluate_thermal_coupling(*data, prior_state=previous)
+        rows, state, violations = evaluate_thermal_coupling(*data, prior_state=previous)
         assert state.residual_k == abs(rows[0].t_junction_k - previous.temperature_field_k["U1"])
         assert state.converged == (state.residual_k <= 1e-3)
         assert not violations
@@ -443,7 +439,7 @@ def test_15_w45_fold_at_unity():
 
 def test_16_board_gain_no_double_counting():
     data = fixture(device(power_temp_coeff_ppm_per_k=25000), r_theta_board_k_per_w={"U1": 20.0})
-    rows, state, _, _ = evaluate_thermal_coupling(*data)
+    rows, state, _ = evaluate_thermal_coupling(*data)
     assert state.thermal_runaway_detected and rows[0].t_junction_k == 330.0
 
 
@@ -463,7 +459,7 @@ def test_19_residual_diverges():
     state = None
     for pad in (310.0, 311.0, 313.0):
         data[2].thermal_field.pad_temperatures_k["U1"] = pad
-        _, state, _, _ = evaluate_thermal_coupling(*data, prior_state=state)
+        _, state, _ = evaluate_thermal_coupling(*data, prior_state=state)
     assert state.residual_k == 2 and state.thermal_runaway_detected
 
 
@@ -606,6 +602,53 @@ def test_signed_bipolar():
     assert evaluate_operating_points(b, f)[1].verdict == Verdict.FAILED
 
 
+@pytest.mark.parametrize(
+    "source_mv, limit_mv, expected",
+    [(0, None, OK), (0, 100, OK), (0, 99, Verdict.FAILED), (99, None, Verdict.FAILED)],
+)
+def test_kelvin_drop_and_source_limits(source_mv, limit_mv, expected):
+    b, c, f = fixture(dc=True, thermal=False)
+    # 0.5 A through 0.2 ohm gives a 100 mV drop, even with a zero-volt reference.
+    b.contract.dc_rails[0] = change(
+        b.contract.dc_rails[0], source_voltage_mv=source_mv, max_ir_drop_mv=limit_mv
+    )
+    result = simulate_operating_point(b, c, f)
+    case = result.operating_points[0]
+    assert case.node_voltages_v["load"] == pytest.approx(source_mv / 1000 - 0.1)
+    if source_mv == 0:
+        assert case.device_powers_w == {}
+    assert case.verdict == result.overall_verdict == expected
+
+
+@pytest.mark.parametrize("source_mv", [0, 12000])
+def test_single_net_rail_does_not_drive_spice(source_mv):
+    b, _, f = fixture(dc=True, thermal=False)
+    rail = change(b.contract.dc_rails[0], source_voltage_mv=source_mv, return_net_id=1, return_terminals=[1])
+    b.contract.dc_rails[:] = [rail]
+    f.dc_rails[:] = [change(f.dc_rails[0], return_net_id=1)]
+
+    (case,), voltages = _rails(b, f)
+    assert case.verdict == OK
+    assert case.node_voltages_v["load"] == pytest.approx(source_mv / 1000 - 0.1)
+    assert voltages == {}
+
+
+def test_kelvin_probes_sharing_a_net_do_not_drive_spice():
+    b, _, f = fixture(dc=True, thermal=False)
+    # Net 1 is the first probe's supply and the second probe's return.
+    first, second = b.contract.dc_rails
+    b.contract.dc_rails[:] = [
+        change(first, source_voltage_mv=0),
+        change(second, source_voltage_mv=0, return_net_id=1, return_terminals=[1]),
+    ]
+    f.dc_rails[1] = change(f.dc_rails[1], return_net_id=1)
+
+    cases, voltages = _rails(b, f)
+    assert [case.verdict for case in cases] == [OK, OK]
+    assert [case.node_voltages_v["load"] for case in cases] == pytest.approx([-0.1, -0.1])
+    assert voltages == {}
+
+
 def binding(terminal, *numbers, unit=1):
     return pb.SubcktPinBinding(
         subckt_terminal=terminal, role=terminal, package_pin_numbers=list(numbers), unit_index=unit
@@ -738,13 +781,33 @@ def test_roundtrip_and_repeatability():
 
     result = run()
     assert result.overall_verdict == OK and result.final_coupled_state.converged
-    assert result.thermal_token.energy_balance_residual == 0
+    assert result.final_coupled_state.energy_balance_residual <= 1e-6
+    (device_result,) = result.device_thermals
+    assert device_result.refdes == "U1"
+    assert device_result.t_junction_k == result.final_coupled_state.temperature_field_k["U1"] == 330.0
+    assert device_result.margin_k == 70.0
     assert {m.domain for m in result.metrics} == {"thermal", "dc", "pi"}
+    assert all(m.executed_fidelity_mode == FidelityMode.TWO_D_ONLY for m in result.metrics)
+    assert all(NUMERIC_ONLY_NOTE in m.notes for m in result.metrics if m.domain == "dc")
     assert all(m.error_bounds and m.unit == m.error_bounds.unit for m in result.metrics)
     assert result.metrics[0].error_bounds.e_model == 0.04
     serialized = result.model_dump_json()
     assert serialized == run().model_dump_json()
     assert PhysicsMetrics.model_validate_json(serialized) == result
+
+
+def test_executed_fidelity_tracks_each_extraction_and_circuit(stub_ibis_ngspice):
+    full, roi, two_d = FidelityMode.FULL_3D, FidelityMode.TWO_D_PLUS_3D_ROI, FidelityMode.TWO_D_ONLY
+    b, c, f = pdn_data(dc=True, max_board_temp_k=315.0, fidelity_mode=full, executed_fidelity_mode=roi)
+    f = change(f, fidelity_mode=full)
+    f.pdn_ports[0] = change(f.pdn_ports[0], fidelity_mode=roi, executed_fidelity_mode=two_d)
+    result = simulate_operating_point(b, c, f, parts=cap_parts() | ibis())
+    modes = {m.key: (m.fidelity_mode, m.executed_fidelity_mode) for m in result.metrics}
+    for key in (f.thermal_field.observable_key, "thermal:U1:tj", "thermal:U1:margin"):
+        assert modes[key] == (full, roi)
+    assert modes["pdn:p"] == (roi, two_d)
+    assert modes["pos:load"] == (two_d, two_d)
+    assert {m.executed_fidelity_mode for m in result.metrics if m.domain == "si"} == {two_d}
 
 
 def test_no_activity():
@@ -790,6 +853,14 @@ def test_thermal_terminal_to_logical_group():
     data = fixture(device(thermal_pad_group_id=22))
     data[0].contract.terminals.append(change(data[0].contract.terminals[1], terminal_group_id=22))
     assert evaluate_thermal_coupling(*data)[0][0].t_junction_k == 314.0
+
+
+def test_explicit_thermal_group_excludes_nc_pads():
+    component = device(thermal_pad_group_id=2)
+    component.pads[1] = change(component.pads[1], is_nc=True)
+    with pytest.raises(AssumptionViolation, match="unresolved thermal pad group 2") as exc:
+        evaluate_thermal_coupling(*fixture(component))
+    assert exc.value.hypothesis_id == HypothesisId.H11
 
 
 def test_board_only_and_bound_provenance():
@@ -924,13 +995,17 @@ def test_spice_primitive_live(tmp_path, model, nets, stimuli):
     )
 
 
-def test_bare_ngspice_version(monkeypatch):
+@pytest.fixture
+def stub_ibis_ngspice(monkeypatch):
     def fake(argv, **kwargs):
         output = b"44.2\n" if "--version" in argv else b"v(pin) = 2.2\ni(vcc) = -0.044\nv(clamp) = 1.1\n"
         return subprocess.CompletedProcess(argv, 0, output)
 
     monkeypatch.setattr(shutil, "which", lambda _: "/test/ngspice")
     monkeypatch.setattr(subprocess, "run", fake)
+
+
+def test_bare_ngspice_version(stub_ibis_ngspice):
     b, _, f = fixture()
     case = evaluate_operating_points(b, f, parts=ibis())[0]
     assert case.verdict == OK and "44.2" in case.notes
@@ -1069,13 +1144,19 @@ def test_h07_skip_reasons_no_phantom_values():
     dc_reason = SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
     pdn_reason = SkipReason.FIDELITY_MODE_EXCLUDED
     f.dc_rails[0] = change(f.dc_rails[0], verdict=Verdict.SKIPPED, skip_reason=dc_reason, voltage_drop_v=23.0)
-    f.pdn_ports[0] = change(f.pdn_ports[0], verdict=Verdict.SKIPPED, skip_reason=pdn_reason)
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0], verdict=Verdict.SKIPPED, skip_reason=pdn_reason, fidelity_mode=FidelityMode.FULL_3D
+    )
     result = simulate_operating_point(b, c, f)
     case = result.operating_points[0]
     assert case.verdict == Verdict.SKIPPED and not case.node_voltages_v
     assert not case.device_powers_w and not case.device_currents_a
     skipped = [m for m in result.metrics if m.verdict == Verdict.SKIPPED]
     assert {m.key: m.skip_reason for m in skipped} == {"pos": dc_reason, "pdn:p": pdn_reason}
+    assert {m.key: m.executed_fidelity_mode for m in skipped} == {
+        "pos": FidelityMode.TWO_D_ONLY,
+        "pdn:p": FidelityMode.FULL_3D,
+    }
     assert all(m.value is None and m.error_bounds is None for m in skipped)
     assert all(m.value is not None and m.key.startswith("neg:") for m in result.metrics if m.verdict == OK)
     assert result.overall_verdict == Verdict.INCONCLUSIVE
@@ -1752,7 +1833,7 @@ def test_picard_keeps_superposed_heat_and_device_reference():
     for watts in (0.14, 0.15):
         heat = [fm.SpatialHeatCell(layer_id=1, x_nm=1, y_nm=2, power_w=watts)]
         f = change(f, multi_rail_superposed_heat_map=heat, multi_rail_cross_term_power_w=watts - 0.1)
-        devices, state, _, _ = evaluate_thermal_coupling(b, c, f, prior_state=prior, damping_alpha=1.0)
+        devices, state, _ = evaluate_thermal_coupling(b, c, f, prior_state=prior, damping_alpha=1.0)
         assert state.spatial_joule_heat_map == heat
         assert state.device_power_map_w["U1"] == pytest.approx(1 + 0.001 * (devices[0].t_junction_k - 320))
         prior = state

@@ -231,9 +231,17 @@ def _rails(board, field_model):
             notes.append("Source only. Load voltage unavailable.")
         else:
             nodes["load"] = source - math.copysign(drop, source)
-            if (rail.max_ir_drop_mv is not None and drop > rail.max_ir_drop_mv / 1000) or drop > abs(source):
+            # A zero-volt Kelvin reference sets no source-voltage ceiling.
+            if (rail.max_ir_drop_mv is not None and drop > rail.max_ir_drop_mv / 1000) or (
+                rail.source_voltage_mv != 0 and drop > abs(source)
+            ):
                 verdict = Verdict.FAILED
-            if e.verdict == Verdict.VERIFIED:
+            # A Kelvin drop alone does not set a SPICE net voltage.
+            if (
+                e.verdict == Verdict.VERIFIED
+                and rail.source_voltage_mv != 0
+                and rail.supply_net_id != rail.return_net_id
+            ):
                 for net, v in ((rail.supply_net_id, nodes["load"]), (rail.return_net_id, 0.0)):
                     require(net not in voltages or voltages[net] == v, "Conflicting DC net excitations")
                     voltages[net] = v
@@ -246,7 +254,9 @@ def _rails(board, field_model):
                 verdict=verdict,
                 node_voltages_v=nodes,
                 device_currents_a={"load": current},
-                device_powers_w={"load": current * nodes["load"]} if drop is not None else {},
+                device_powers_w={"load": current * nodes["load"]}
+                if drop is not None and rail.source_voltage_mv != 0
+                else {},
                 error_bounds=bounds("V", nodes.get("load", source), upstream),
                 notes=notes,
             )
