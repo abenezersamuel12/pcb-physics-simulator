@@ -260,6 +260,8 @@ class FieldModel(StrictSchemaModel):
     dc_token: DcConductanceModel | None = None
     field_3d_token: Deterministic3DFieldModel | None = None
     dc_rails: list[DcRailExtraction] = Field(default_factory=list)
+    multi_rail_superposed_heat_map: list[SpatialHeatCell] = Field(default_factory=list)
+    multi_rail_cross_term_power_w: float = 0.0
     thermal_field: ThermalFieldExtraction | None = None
     si_lines: list[SiLineExtraction] = Field(default_factory=list)
     pdn_ports: list[PdnExtraction] = Field(default_factory=list)

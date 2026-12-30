@@ -26,7 +26,7 @@ from schemas.errors import (
 )
 from schemas.tokens import StrictProvenanceTier, StrictSchemaModel
 
-MAX_BOARD_IR_BYTES: int = 16 * 1024 * 1024
+MAX_BOARD_IR_BYTES: int = 256 * 1024 * 1024
 
 
 class PointNm(StrictSchemaModel):
@@ -132,6 +132,7 @@ class VoltageDomainMap(StrictSchemaModel):
 
     domains: list[VoltageDomainSpec] = Field(default_factory=list)
     galvanic_barriers: list[GalvanicBarrierSpec] = Field(default_factory=list)
+    voltage_regime: Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"] = "UNSPECIFIED"
 
 
 class ViaTemplateSpec(StrictSchemaModel):

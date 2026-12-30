@@ -8,9 +8,11 @@ from pydantic import Field
 
 from schemas.board_ir import NcPinSpec
 from schemas.canonical_board import NetShortPair
+from schemas.errors import SkipReason
 from schemas.tokens import (
     StrictCandidateViolationCode,
     StrictSchemaModel,
+    StrictSkipReason,
     StrictVerdict,
     VerifiedBuildFacts,
 )
@@ -74,6 +76,9 @@ class InsulationMeasurement(StrictSchemaModel):
     required_creepage_nm: int = Field(gt=0)
     measured_dti_nm: int | None = Field(default=None, ge=0)
     required_dti_nm: int = Field(gt=0)
+    clearance_margin_nm: int | None = None
+    creepage_margin_nm: int | None = None
+    dti_margin_nm: int | None = None
     floating_metal_bridged: bool = False
     slot_grooves_effective: list[int] = Field(default_factory=list)
     slot_grooves_rejected_narrow: list[int] = Field(default_factory=list)
@@ -83,6 +88,9 @@ class InsulationMeasurement(StrictSchemaModel):
 class InsulationFact(StrictSchemaModel):
     """Explicit VoltageDomainMap + 2.5D IEC clearance/creepage/DTI audit (H-08)."""
 
+    voltage_regime: Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"] = "UNSPECIFIED"
+    skip_reason: StrictSkipReason = SkipReason.NONE
+    min_margin_nm: int | None = None
     measurements: list[InsulationMeasurement] = Field(default_factory=list)
     violations: list[ViolationRecord] = Field(default_factory=list)
     verdict: StrictVerdict

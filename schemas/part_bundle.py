@@ -35,9 +35,16 @@ class DatasheetSpec(StrictSchemaModel):
     total_pages: int = Field(ge=1)
     pin_count: int = Field(ge=1)
     height_nm: int | None = Field(default=None, ge=0)
+    body_length_nm: int | None = Field(default=None, gt=0)
+    body_width_nm: int | None = Field(default=None, gt=0)
     r_theta_jc_bot_k_per_w: float | None = Field(default=None, gt=0.0)
+    r_theta_jc_top_k_per_w: float | None = Field(default=None, gt=0.0)
     r_theta_jb_k_per_w: float | None = Field(default=None, gt=0.0)
+    psi_jt_k_per_w: float | None = Field(default=None, gt=0.0)
+    psi_jb_k_per_w: float | None = Field(default=None, gt=0.0)
     tj_max_k: float | None = Field(default=None, gt=273.15, lt=600.0)
+    operating_temp_min_k: float | None = Field(default=None, gt=0.0)
+    operating_temp_max_k: float | None = Field(default=None, gt=0.0)
     max_current_a: float | None = Field(default=None, gt=0.0)
     max_voltage_v: float | None = Field(default=None, gt=0.0)
     rds_on_ohm: float | None = Field(default=None, gt=0.0)
@@ -45,6 +52,7 @@ class DatasheetSpec(StrictSchemaModel):
     nominal_capacitance_f: float | None = Field(default=None, gt=0.0)
     nominal_inductance_h: float | None = Field(default=None, gt=0.0)
     nominal_resistance_ohm: float | None = Field(default=None, ge=0.0)
+    page_citations: dict[str, list[int]] = Field(default_factory=dict)
     verdict: StrictVerdict
 
 
