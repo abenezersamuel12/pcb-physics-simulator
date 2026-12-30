@@ -5,7 +5,7 @@ from hashlib import sha256
 from schemas.board_ir import BoardIR, dumps_canonical_board_ir
 from schemas.build_facts import BuildFacts
 from schemas.canonical_board import CanonicalBoard
-from schemas.errors import AssumptionViolation, HypothesisId, Verdict
+from schemas.errors import AssumptionViolation, HypothesisId, SkipReason, Verdict
 from schemas.tokens import VerifiedBuildFacts
 
 from .connectivity import check_connectivity
@@ -24,6 +24,18 @@ def check_buildability(board: BoardIR, canonical: CanonicalBoard) -> BuildFacts:
     dfm = check_dfm(board, canonical)
     rf = check_rf_keepouts(board, canonical)
     violations = connectivity.violations + insulation.violations + dfm.violations + rf.violations
+    required = [connectivity, dfm, rf]
+    if not (
+        insulation.verdict == Verdict.SKIPPED
+        and insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+        and insulation.voltage_regime == "SELV_NO_BARRIER"
+    ):
+        required.append(insulation)
+    overall = Verdict.VERIFIED
+    if any(v.severity == "fatal" for v in violations) or any(f.verdict == Verdict.FAILED for f in required):
+        overall = Verdict.FAILED
+    elif any(f.verdict != Verdict.VERIFIED for f in required):
+        overall = Verdict.INCONCLUSIVE
     return BuildFacts(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
@@ -33,7 +45,5 @@ def check_buildability(board: BoardIR, canonical: CanonicalBoard) -> BuildFacts:
         dfm=dfm,
         rf_keepouts=rf,
         all_violations=violations,
-        overall_verdict=Verdict.FAILED
-        if any(v.severity == "fatal" for v in violations)
-        else Verdict.VERIFIED,
+        overall_verdict=overall,
     )

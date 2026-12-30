@@ -514,6 +514,9 @@ def test_outline_chord_error_against_known_radius():
     result = compile_fixture([fill(1, 1, rect(0, 0, 10 * MM, 8 * MM))], analytic_arcs=[arc])
     fab = result.exact_fab_view
     (poly,) = fab.pre_drill_copper[0].polygons
+    assert fab.outline.analytic_arcs == []
+    assert fab.preserved_arcs[0].mid in fab.outline.outer_ring
+    assert set(fab.outline.outer_ring) == set(poly.exterior)
     boundary = geometry(poly).boundary
     assert 0 <= 5 * MM - boundary.distance(Point(5 * MM, 0)) <= fab.max_arc_chord_margin_nm <= 100
     assert not geometry(poly).covers(Point(5 * MM, MM))

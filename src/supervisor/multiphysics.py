@@ -45,6 +45,14 @@ def _build_states(board, build, states, events):
     for name in _BUILD:
         value = getattr(build, name).verdict
         states["build:" + name] = value if value in (_OK, _FAIL) else _INVALID
+    if (
+        build.insulation.verdict == Verdict.SKIPPED
+        and build.insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+        and build.insulation.voltage_regime == "SELV_NO_BARRIER"
+        and not board.voltage_domains.galvanic_barriers
+        and board.voltage_domains.voltage_regime != "BARRIER_RATED"
+    ):
+        states["build:insulation"] = SkipReason.NOT_APPLICABLE_SELV
     for key in states:
         if not key.startswith(("build:", "dc:")):
             states[key] = None

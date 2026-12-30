@@ -14,7 +14,16 @@ import tempfile
 import time
 import uuid
 
-from supervisor.worker_pool import group_status, path_key, reap
+from schemas.board_ir import MAX_BOARD_IR_BYTES
+from supervisor.worker_pool import group_status, path_key, reap, receipt_for
+
+
+def _config(request):
+    from schemas.interfaces import SimulationRequestConfig
+
+    options = dict(request["config"])
+    workspace = request["workspace"] if options.pop("render_enabled") else None
+    return SimulationRequestConfig(**options, render_out_dir=workspace, timeout_s=request["timeout_s"])
 
 
 def _solve(request):
@@ -24,12 +33,10 @@ def _solve(request):
 
         while True:
             signal.pause()
-    from schemas.interfaces import SimulationRequestConfig
     from supervisor.runner import run_pipeline_stages
 
-    options = dict(request["config"])
-    workspace = request["workspace"] if options.pop("render_enabled") else None
-    config = SimulationRequestConfig(**options, render_out_dir=workspace, timeout_s=request["timeout_s"])
+    config = _config(request)
+    workspace = config.render_out_dir
     raw = base64.b64decode(request["raw"], validate=True)
     bundle = run_pipeline_stages(
         raw,
@@ -92,18 +99,20 @@ def _disposable(request, control):
     return json.loads(output)
 
 
-_FAST_REJECT_B64_LIMIT = 2_500_000
+_FAST_REJECT_B64_LIMIT = 4 * ((MAX_BOARD_IR_BYTES + 2) // 3)
 
 
 def _try_fast_reject(request):
-    """Reject malformed BoardIR inputs within the fast-path size limit in pure Python without spawning native solvers."""
+    """Validate BoardIR without loading native geometry or repeating a failed decode."""
     config = request.get("config") or {}
     raw_b64 = request.get("raw")
-    if (
-        config.get("fault_injection", "none") != "none"
-        or not isinstance(raw_b64, str)
-        or len(raw_b64) > _FAST_REJECT_B64_LIMIT
-    ):
+    if not isinstance(raw_b64, str):
+        return {"error": "CV-SCHEMA: expected a base64 BoardIR string"}
+    # +1 and +2 bytes can occupy the same final quartet as a legal payload.
+    padding = 2 if raw_b64.endswith("==") else int(raw_b64.endswith("="))
+    if len(raw_b64) > _FAST_REJECT_B64_LIMIT or len(raw_b64) // 4 * 3 - padding > MAX_BOARD_IR_BYTES:
+        return {"error": "CV-SCHEMA: oversized BoardIR frame"}
+    if config.get("fault_injection", "none") != "none":
         return None
     try:
         from geometry_compiler.compiler import decode_board_ir
@@ -113,11 +122,17 @@ def _try_fast_reject(request):
     try:
         raw = base64.b64decode(raw_b64, validate=True)
     except ValueError:
-        return None
+        return {"error": "CV-SCHEMA: malformed base64 BoardIR"}
     try:
         decode_board_ir(raw, require_canonical_bytes=bool(config.get("require_canonical_bytes", False)))
-    except (CandidateViolation, AssumptionViolation):
-        return _solve(request)
+    except (CandidateViolation, AssumptionViolation) as exc:
+        from supervisor.sealing import seal_decode_failure
+
+        receipt = receipt_for(
+            raw, _config(request), platform.machine(), request["container_digest"], request["git_commit_sha"]
+        )
+        bundle = seal_decode_failure(receipt, exc)
+        return {"bundle": bundle.model_dump(mode="json"), "files": {}}
     return None
 
 

@@ -10,6 +10,15 @@ from schemas.errors import AssumptionViolation, CandidateViolation, CandidateVio
 from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken
 
 
+def board_size_violation(byte_length: int) -> CandidateViolation:
+    """The wire limit is a schema constraint, independent of caller-supplied complexity caps."""
+    return CandidateViolation(
+        CandidateViolationCode.CV_SCHEMA,
+        f"BoardIR byte size {byte_length} exceeds hard cap {MAX_BOARD_IR_BYTES}",
+        context={"byte_length": byte_length, "max_bytes": MAX_BOARD_IR_BYTES},
+    )
+
+
 def decode_board_ir(
     raw: bytes | str,
     *,
@@ -18,6 +27,9 @@ def decode_board_ir(
     max_vias: int = 20_000,
     require_canonical_bytes: bool = False,
 ) -> tuple[BoardIR, StrictBoardIRToken]:
+    byte_length = len(raw.encode() if isinstance(raw, str) else raw)
+    if byte_length > MAX_BOARD_IR_BYTES:
+        raise board_size_violation(byte_length)
     try:
         board, digest = loads_strict_board_ir(
             raw, max_bytes=max_bytes, require_canonical_bytes=require_canonical_bytes
@@ -30,9 +42,7 @@ def decode_board_ir(
             "BoardIR geometry cap exceeded",
             context={"primitives": len(board.copper), "drills": len(board.drills)},
         )
-    return board, StrictBoardIRToken(
-        canonical_sha256=digest, byte_length=len(raw.encode() if isinstance(raw, str) else raw)
-    )
+    return board, StrictBoardIRToken(canonical_sha256=digest, byte_length=byte_length)
 
 
 def compile_board(
@@ -64,7 +74,9 @@ def _compile_verified(board, token, via_polygon_sides, render_out_dir):
     with geometry_session():
         sources = {}
         fab = lower_board(board, sources=sources)
-        topology, dc = reconstruct(board, fab, via_polygon_sides, sources=sources)
+        # Use the same expanded vertices in the topology witness without changing the signed input.
+        physical = board.model_copy(update={"outline": fab.outline})
+        topology, dc = reconstruct(physical, fab, via_polygon_sides, sources=sources)
     canonical = CanonicalBoard(
         board_id=board.board_id,
         board_ir_sha256=digest,
