@@ -362,7 +362,7 @@ def _bookmark_pages(pdf_path, total_pages):
     return pages
 
 
-def _page_plan(pdf_path, total, hint, tdir):
+def _page_plan(pdf_path, total, hint, tdir, max_pages=10):
     if total <= 6:
         return {"pages": list(range(1, total + 1))}
     long = total > 32
@@ -405,7 +405,7 @@ def _page_plan(pdf_path, total, hint, tdir):
         candidates = cover + anchors[:5] + choices + anchors[5:]
         if not choices:
             candidates += [n + 1 for n in anchors if n < total] + fallback[name]
-        plan[name] = sorted(list(dict.fromkeys(candidates))[:10])
+        plan[name] = sorted(list(dict.fromkeys(candidates))[:max_pages])
     return plan
 
 
@@ -510,7 +510,14 @@ def _merge_packages(packages, entries):
                 raise ValueError(f"Conflicting {field} across passes for {name}")
 
 
-def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str, Any]:
+def extract_one_pdf(
+    pdf_path: Path,
+    expected_hint: str,
+    sha256: str,
+    *,
+    extract_dpi: int | None = None,
+    max_pass_pages: int = 10,
+) -> dict[str, Any]:
     total_pages = _pdf_page_count(pdf_path)
     if not total_pages:
         return {
@@ -533,8 +540,11 @@ def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str
     notes = []
     with tempfile.TemporaryDirectory(prefix="luna_pdf_") as td:
         tdir = Path(td)
-        for name, pages in _page_plan(pdf_path, total_pages, expected_hint, tdir).items():
-            rendered = _render_pages(pdf_path, pages, dpi=180 if total_pages > 64 else 115, out_dir=tdir)
+        for name, pages in _page_plan(
+            pdf_path, total_pages, expected_hint, tdir, max_pages=max_pass_pages
+        ).items():
+            dpi = extract_dpi if extract_dpi is not None else (180 if total_pages > 64 else 115)
+            rendered = _render_pages(pdf_path, pages, dpi=dpi, out_dir=tdir)
             if not rendered:
                 return {
                     "sha256": sha256,
@@ -617,6 +627,18 @@ def main() -> int:
         action="store_true",
         help="Refresh cached PDFs over 32 pages with a package lacking JEDEC thermal metrics",
     )
+    ap.add_argument(
+        "--extract-dpi",
+        type=int,
+        default=None,
+        help="Override extraction render DPI (default: 180 for >64p, 115 otherwise)",
+    )
+    ap.add_argument(
+        "--max-pass-pages",
+        type=int,
+        default=10,
+        help="Max pages per extraction pass (default: 10)",
+    )
     args = ap.parse_args()
 
     export = json.loads(args.ulgp_export.read_text(encoding="utf-8"))
@@ -688,7 +710,16 @@ def main() -> int:
     def _run(item: tuple[str, Path, str, int]) -> tuple[str, dict[str, Any] | None, str | None, int]:
         sha, pfile, hint, nparts = item
         try:
-            rec = extract_one_pdf(pfile, hint, sha)
+            if args.extract_dpi is not None or args.max_pass_pages != 10:
+                rec = extract_one_pdf(
+                    pfile,
+                    hint,
+                    sha,
+                    extract_dpi=args.extract_dpi,
+                    max_pass_pages=args.max_pass_pages,
+                )
+            else:
+                rec = extract_one_pdf(pfile, hint, sha)
             return sha, rec, None, nparts
         except Exception as exc:
             return sha, None, str(exc), nparts
