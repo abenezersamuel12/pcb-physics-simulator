@@ -39,7 +39,8 @@ def disc(x, y, r):
 
 def fixture(kind="bar", failed=False):
     dense = kind == "dense"
-    dual = kind in ("return", "shared")
+    shared = kind in ("shared", "three_returns")
+    dual = kind == "return" or shared
     via = kind in ("bridge", "array", "dense", "stadium")
     length, width = (42, 27) if dense else (82, 0.6) if kind == "bridge" else (12, 4)
     outline = rect(0, 0, length, width)
@@ -54,7 +55,7 @@ def fixture(kind="bar", failed=False):
         shapes = [(1, 1, rect(0, 0, 41.3, width)), (2, 1, rect(40.7, 0, length, width))]
     elif via or dual:
         shapes.append((2, 2 if dual else 1, outline))
-    if kind == "shared":
+    if shared:
         shapes[0] = (1, 1, rect(0, 0, 12, 1.5))
         shapes.append((1, 3, rect(0, 2.5, 12, 4)))
     if kind == "neck":
@@ -144,7 +145,7 @@ def fixture(kind="bar", failed=False):
                 (4, 2, 2, 2, "return", rect(length - 1, 0, length, width)),
             ]
         )
-    if kind == "shared":
+    if shared:
         groups[:2] = [
             (1, 1, 1, 1, "source", rect(0, 0, 1, 1.5)),
             (2, 2, 1, 1, "load", rect(11, 0, 12, 1.5)),
@@ -155,6 +156,8 @@ def fixture(kind="bar", failed=False):
                 (6, 2, 1, 3, "load", rect(11, 2.5, 12, 4)),
             ]
         )
+    if kind == "three_returns":
+        groups.append((7, 7, 2, 2, "return", rect(5, 0, 6, 4)))
     pairs = []
     if kind in ("bar", "transverse"):
         probes = [(6, 1), (6, 3)] if kind == "transverse" else [(3.125, 1.2), (8.875, 1.2)]
@@ -425,6 +428,16 @@ def test_hole_and_concavity():
     )
     m = gmsh_mesher.triangulate(sheet, [])
     assert all(sh.covered_by(sh.polygons(m.p.T[m.t.T] * 1e9), sheet.buffer(1e-6)))
+
+
+@pytest.mark.parametrize("right_edge", [1, 1.5])
+def test_distinct_pad_seams(right_edge):
+    sheet = sh.box(0, 0, 12 * MM, 4 * MM)
+    pads = [sh.box(0, 0, right_edge * MM, 4 * MM), sh.box(MM, 0, 2 * MM, 4 * MM)]
+    mesh = gmsh_mesher.triangulate(sheet, pads)
+    x = mesh.p[0, mesh.t] * 1000
+    for seam in {1, right_edge}:
+        assert not np.any((x.min(axis=0) < seam - 1e-12) & (x.max(axis=0) > seam + 1e-12))
 
 
 def test_post_drill_projection():
@@ -1646,8 +1659,8 @@ def test_shared_return_strip(reverse):
 
 
 def test_distinct_electrodes_partial_overlap():
-    # Ideal interior contacts remove two 1 mm intervals from the outer path.
-    # Only the intervening 2 mm sees both 1 A basis currents.
+    # The outer current traverses both inner pads. Only the intervening
+    # 2 mm sees both 1 A basis currents.
     args = fixture("tapped")
     add_sense(args, [1], rect(4, 0, 5, 4), 3, 3)
     add_sense(args, [1], rect(7, 0, 8, 4), 4, 4)
@@ -1656,15 +1669,108 @@ def test_distinct_electrodes_partial_overlap():
         update=dict(rail_id="inner", source_terminals=[3], load_terminals=[4], return_terminals=[4])
     )
     model = extract_fields(*with_rails(args, [outer, inner]))
-    for row, length in zip(model.dc_rails, [8, 2], strict=True):
+    for row, length in zip(model.dc_rails, [10, 2], strict=True):
         conserved(row)
         assert row.copper_loss_w == pytest.approx(SQUARE * length / 4, rel=1e-7)
-    assert model.multi_rail_cross_term_power_w == pytest.approx(2 * SQUARE * 2 / 4, rel=1e-7)
+    assert model.multi_rail_cross_term_power_w == pytest.approx(4 * SQUARE / 4, rel=1e-7)
     cells = model.multi_rail_superposed_heat_map
-    assert math.fsum(c.power_w for c in cells) == pytest.approx(14 * SQUARE / 4, rel=1e-7)
+    assert math.fsum(c.power_w for c in cells) == pytest.approx(16 * SQUARE / 4, rel=1e-7)
     assert math.fsum(c.power_w for c in cells if 5 * MM < c.x_nm < 7 * MM) == pytest.approx(
         4 * SQUARE * 2 / 4, rel=0.03
     )
+
+
+def test_microamp_peer_preserves_resistance_and_kelvin_voltage():
+    args = fixture("bar")
+    baseline = extract_fields(*args).dc_rails[0]
+    outer = args[0].contract.dc_rails[0].model_copy(deep=True)
+    add_sense(args, [1], rect(4, 0, 5, 4), 5, 5)
+    add_sense(args, [1], rect(7, 0, 8, 4), 6, 6)
+    inner = outer.model_copy(
+        update=dict(
+            rail_id="inner",
+            source_terminals=[5],
+            load_terminals=[6],
+            return_terminals=[6],
+            sense_pairs=[],
+            load_current_ua=1,
+        )
+    )
+    row, peer = extract_fields(*with_rails(args, [outer, inner])).dc_rails
+    assert peer.load_current_a == 1e-6
+    assert row.loop_resistance_ohm == pytest.approx(baseline.loop_resistance_ohm, rel=1e-8)
+    assert row.sense_voltages[0].voltage_diff_v == pytest.approx(SQUARE * 5.75 / 4, rel=1e-8)
+
+
+def test_inactive_multipad_group_does_not_bridge_copper():
+    args = fixture("tapped")
+    add_sense(args, [1], rect(2, 0, 3, 4), 3, 3)
+    add_sense(args, [1], rect(9, 0, 10, 4), 3, 4)
+    outer = args[0].contract.dc_rails[0].model_copy(update=dict(sense_pairs=[]))
+    inner = outer.model_copy(update=dict(rail_id="inner", source_terminals=[3]))
+    row, peer = extract_fields(*with_rails(args, [outer, inner])).dc_rails
+    assert row.loop_resistance_ohm == pytest.approx(10 * SQUARE / 4, rel=1e-8)
+    assert peer.loop_resistance_ohm == pytest.approx(SQUARE / 4, rel=1e-8)
+
+
+def test_overlapping_return_groups_do_not_short_three_pad_ground():
+    args = fixture("three_returns")
+    # The first rail drives between 3 and 7. Only the second ties 3 and 7
+    # together at its source, with 4 at its load.
+    a = args[0].contract.dc_rails[0].model_copy(update=dict(return_terminals=[3, 7]))
+    b = a.model_copy(
+        update=dict(
+            rail_id="second",
+            supply_net_id=3,
+            source_terminals=[5],
+            load_terminals=[6],
+            return_terminals=[3, 7, 4],
+        )
+    )
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    for row, length in zip(model.dc_rails, [4, 5], strict=True):
+        conserved(row)
+        assert row.return_resistance_ohm == pytest.approx(length * SQUARE / 4, rel=1e-8)
+
+
+def test_opposite_supply_polarities_cancel_shared_ground():
+    args = shared_strip()
+    a, b = args[0].contract.dc_rails
+    b = b.model_copy(update=dict(source_voltage_mv=-5000))
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    cells = model.multi_rail_superposed_heat_map
+    assert {c.layer_id for c in cells} == {1}
+    assert math.fsum(c.power_w for c in cells) == pytest.approx(2 * 25 * SQUARE * 10 / 1.5)
+    assert model.multi_rail_cross_term_power_w == pytest.approx(-2 * 25 * SQUARE * 10 / 4)
+
+
+def test_exact_barrel_cancellation_emits_no_heat_cells():
+    args = fixture("bridge")
+    a = args[0].contract.dc_rails[0]
+    b = a.model_copy(update=dict(rail_id="negative", source_voltage_mv=-5000))
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    assert [r.via_currents[0].current_a for r in model.dc_rails] == pytest.approx([1, -1])
+    assert model.multi_rail_superposed_heat_map == []
+
+
+def test_shared_barrel_rings_stay_tied_with_inactive_virtual_nodes():
+    board, canonical, _ = fixture("bridge")
+    view = canonical.solver_views.dc_view
+    source, load = canonical.topology.resolved_terminals
+    net = dc_2d._network(board, view, 1, [[source], [load]] * 2, True, {})
+    assembly = dc_2d._assemble(net)
+    wall = dc_2d._polygon(view.via_barrels[0].outer_disc_polygon).exterior
+    for port, inactive in [(0, [2, 3]), (2, [0, 1])]:
+        sol = dc_2d._solve(net, *assembly, current=1.0, port=port)
+        assert not sol.active[inactive].any()
+        assert np.all(sol.v[inactive] == 0)
+        for sheet, (values, _, _) in zip(net.sheets, sol.elements, strict=True):
+            ring = sh.dwithin(sh.points(sheet.mesh.p.T * 1e9), wall, 1e-3)
+            assert ring.sum() >= view.via_polygon_sides
+            assert np.ptp(values[ring]) == 0
 
 
 @pytest.mark.parametrize("sign", [1, -1])

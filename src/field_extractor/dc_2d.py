@@ -25,7 +25,7 @@ from schemas.field_model import (
     SpatialHeatCell,
     ViaCurrentEntry,
 )
-from .gmsh_mesher import polygons, refine, triangulate
+from .gmsh_mesher import pads_intersect, polygons, refine, triangulate
 
 
 def _require(condition, message):
@@ -252,8 +252,8 @@ def _network(board, view, net, electrode_groups, hollow, rho_scales):
         _require(region.layer_id in z, f"Invalid copper layer {region.layer_id} in DC view")
         if region.net_id == net:
             copper[region.layer_id].extend(_polygon(p) for p in region.polygons)
-    # Congruent planes can share an initial mesh. Split at the union of
-    # their electrode outlines, then impose ties on each layer separately.
+    # Congruent planes can share an initial mesh. Split at each electrode
+    # outline, then impose ties on each layer separately.
     regions = defaultdict(list)
     for lid, layer in sorted(layers_by_id.items()):
         if not copper[lid]:
@@ -290,9 +290,8 @@ def _network(board, view, net, electrode_groups, hollow, rho_scales):
             masks.append(poly)
             for lid in contacts:
                 electrodes[lid].append((j, side, clipped))
-        # A projected electrode on another layer must not erase an
-        # overlapping pad boundary. Mesh those planes separately.
-        if len(layers) > 1 and any(a.intersects(b) for j, a in enumerate(masks) for b in masks[:j]):
+        # Avoid introducing intersections between pads on different layers.
+        if len(layers) > 1 and pads_intersect(masks):
             for lid, g in layers:
                 local = [pads[j][2] for j, _, _ in electrodes[lid]]
                 sheets.append(Sheet(lid, g, triangulate(region, local), electrodes[lid]))
@@ -387,9 +386,20 @@ def _contract_laplacian(
     return reduced, upper.tocoo()
 
 
+@dataclass
+class _Ties:
+    ring_ties: np.ndarray
+    electrode_ties: list[np.ndarray]
+
+    def for_port(self, port):
+        # Unselected virtual nodes stay isolated. Their pads conduct as ordinary copper.
+        return np.vstack((self.ring_ties, self.electrode_ties[port], self.electrode_ties[port + 1]))
+
+
 def _assemble(net: Network):
-    """Find exact equivalence classes, including ties between pads and barrel contacts."""
-    matrices, ties = [], []
+    """Assemble shared copper and barrel conductances, keeping terminal constraints per side."""
+    matrices, ring_ties = [], []
+    electrode_ties = [[] for _ in range(net.electrode_count)]
     ring_edges = defaultdict(lambda: defaultdict(list))
     coverage = defaultdict(float)
     touched = set()
@@ -403,7 +413,7 @@ def _assemble(net: Network):
             nodes = tree.query(poly, predicate="dwithin", distance=1e-3)
             if len(nodes):
                 touched.add(j)
-                ties.append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
+                electrode_ties[side].append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
         rings = net.rings[sheet.layer]
         if rings:
             # Count actual boundary edges, not isolated vertices. Tiling and
@@ -433,7 +443,7 @@ def _assemble(net: Network):
         for layer in layers:
             group = _ring_nodes(ring_edges[i][layer], v.drill_id, layer)
             terminals[layer] = group[0]
-            ties.append(np.column_stack((group, np.full(len(group), group[0]))))
+            ring_ties.append(np.column_stack((group, np.full(len(group), group[0]))))
         for top, bottom in zip(layers, layers[1:]):
             r = (net.z[top] - net.z[bottom]) * 1e-9 * net.barrel_rho[i] / net.areas[i]
             _require(r > 0, "Coincident copper layer centers")
@@ -443,7 +453,11 @@ def _assemble(net: Network):
     if links:
         a, b, g = np.array([(link.a, link.b, 1 / link.resistance) for link in links]).T
         K += sparse.coo_matrix((np.r_[g, g, -g, -g], (np.r_[a, b, a, b], np.r_[a, b, b, a])), shape=K.shape)
-    return _symmetrize_zero_row_sum(K), np.vstack(ties), links
+    ties = _Ties(
+        np.vstack(ring_ties) if ring_ties else np.empty((0, 2), dtype=np.intp),
+        [np.vstack(side) for side in electrode_ties],
+    )
+    return _symmetrize_zero_row_sum(K), ties, links
 
 
 @dataclass
@@ -494,14 +508,12 @@ def spsolve(matrix, rhs, *, residual_fn=None, **_):
     return x
 
 
-def _solve(net, K, ties, links, current, port=0):
-    K = _symmetrize_zero_row_sum(K)
+def _solve(net, K, ties: _Ties, links, current, port=0):
     k_triu = sparse.triu(K, k=1, format="coo")
+    edges = ties.for_port(port)
     count, dof = connected_components(
-        sparse.coo_matrix((np.ones(len(ties)), ties.T), shape=K.shape), directed=False
+        sparse.coo_matrix((np.ones(len(edges)), edges.T), shape=K.shape), directed=False
     )
-    # All ideal pad groups stay equipotential. Only the selected pair
-    # injects current, leaving every other electrode floating (zero net flux).
     drive, ground = dof[port : port + 2]
     _require(drive != ground, "Electrodes shorted by a rigid tie")
     P = sparse.csr_matrix((np.ones(len(dof)), (np.arange(len(dof)), dof)), shape=(len(dof), count))
@@ -657,7 +669,8 @@ def _bounded_group(net, assembly, sol, current, terminals):
         for j in g[1:]
         for end in ("a", "b")
     ]
-    trial = _solve(net, K, np.vstack([ties, extra]), links, current)
+    grouped = _Ties(np.vstack([ties.ring_ties, extra]), ties.electrode_ties)
+    trial = _solve(net, K, grouped, links, current)
     if (
         abs(trial.drop - sol.drop) >= 0.002 * sol.drop
         or np.max(abs(trial.currents - sol.currents)) >= 0.002 * current
@@ -669,9 +682,11 @@ def _bounded_group(net, assembly, sol, current, terminals):
 def _bin_heat(net, links, currents, elements, heat):
     # Split segment loss equally between the two adjacent planes.
     for link, i in zip(links, currents):
-        p = net.vias[link.via].center
-        for layer in (link.top, link.bottom):
-            heat[layer, p.x_nm, p.y_nm] += float(i * i * link.resistance / 2)
+        barrel_power = float(i * i * link.resistance / 2)
+        if barrel_power:
+            p = net.vias[link.via].center
+            for layer in (link.top, link.bottom):
+                heat[layer, p.x_nm, p.y_nm] += barrel_power
     for sheet, (_, _, loss) in zip(net.sheets, elements):
         centers = sheet.mesh.p.T[sheet.mesh.t.T].mean(axis=1)
         bins, ids = np.unique(np.floor(centers * 1000).astype(int), axis=0, return_inverse=True)
