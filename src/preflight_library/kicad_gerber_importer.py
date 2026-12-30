@@ -19,7 +19,6 @@ from shapely.affinity import rotate
 import schemas.board_ir as ir
 from schemas.board_ir import BoardIR, SchematicAndTerminalContract, StackupSpec, VoltageDomainMap
 from schemas.errors import AssumptionViolation, CandidateViolation, CandidateViolationCode
-from schemas.tokens import PreFlightBoardToken
 
 from .preflight_audit import (
     MM,
@@ -35,6 +34,7 @@ from .preflight_audit import (
     thermal_label,
     place,
     point,
+    sample_arc,
     slot_ring,
     stack,
     xy,
@@ -83,25 +83,13 @@ def _at(vals):
     return point(_nm(vals[0]), -_nm(vals[1]))
 
 
-def _three(a, m, b):
-    x, y = xy(a)
-    u, v = m.x_nm - x, m.y_nm - y
-    w, h = b.x_nm - x, b.y_nm - y
-    det = 2 * (u * h - v * w)
-    if not det:
-        fail("Collinear arc control points")
-    r = u * u + v * v
-    s = w * w + h * h
-    return circular(a, b, (x + (r * h - s * v) / det, y + (s * u - r * w) / det), det < 0)
-
-
 def _points(node):
     pts = []
     for item in _get(node, "pts"):
         if item[0] == "xy":
             pts.append(_at(item[1:]))
         elif item[0] == "arc":
-            pts.extend(_three(*[_at(_get(item, k)) for k in ("start", "mid", "end")]))
+            pts.extend(sample_arc(*[_at(_get(item, k)) for k in ("start", "mid", "end")]))
     return pts
 
 
@@ -198,7 +186,7 @@ def _graphic(node, sid, a, layers, net, paths, arcs, infer, comp=None):
         pts = list(map(transform, [u, point(u.x_nm, v.y_nm), v, point(v.x_nm, u.y_nm), u]))
     elif kind == "arc":
         start, mid, end = map(world, ("start", "mid", "end"))
-        pts = _three(start, mid, end)
+        pts = sample_arc(start, mid, end)
         if edge:
             arcs.append(ir.ArcSegmentNm(start=start, mid=mid, end=end))
     else:
@@ -245,7 +233,7 @@ def _graphic(node, sid, a, layers, net, paths, arcs, infer, comp=None):
 def _metal_shape(o):
     if o.polygon:
         return Polygon(list(map(xy, o.polygon)), [list(map(xy, h)) for h in o.holes])
-    path = _three(o.start, o.mid, o.end) if o.mid else [o.start, o.end]
+    path = sample_arc(o.start, o.mid, o.end) if o.mid else [o.start, o.end]
     return LineString(list(map(xy, path))).buffer(o.width_nm / 2)
 
 
@@ -551,7 +539,7 @@ def import_kicad_pcb_to_board_ir(
     board_id: str | None = None,
     fab_process_calibration: ir.FabProcessCalibration | None = None,
     thermal_boundary: ir.ThermalBoundarySpec | None = None,
-) -> tuple[BoardIR, PreFlightBoardToken]:
+) -> BoardIR:
     path = Path(path)
     root = _tree(path.read_text(encoding="utf-8-sig"))
     log = []
@@ -942,7 +930,7 @@ def import_gerber_dir_to_board_ir(
     board_id: str | None = None,
     fab_process_calibration: ir.FabProcessCalibration | None = None,
     thermal_boundary: ir.ThermalBoundarySpec | None = None,
-) -> tuple[BoardIR, PreFlightBoardToken]:
+) -> BoardIR:
     from gerbonara import graphic_primitives as gp
     from gerbonara.graphic_objects import Flash
 

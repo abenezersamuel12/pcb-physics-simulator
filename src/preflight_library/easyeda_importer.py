@@ -30,7 +30,6 @@ from shapely import (
 import schemas.board_ir as ir
 from schemas.board_ir import BoardIR, SchematicAndTerminalContract, VoltageDomainMap
 from schemas.errors import AssumptionViolation
-from schemas.tokens import PreFlightBoardToken
 
 from .preflight_audit import (
     Assembly,
@@ -781,26 +780,72 @@ def _profile(edges, rows, log):
 
 
 def import_easyeda_project_to_board_irs(
-    path: str | Path, **options
-) -> list[tuple[BoardIR, PreFlightBoardToken]]:
+    path: str | Path,
+    *,
+    voltage_domains: VoltageDomainMap | None = None,
+    explicit_voltage_mv: Mapping[str, int] | None = None,
+    voltage_regime: VoltageRegime = "UNSPECIFIED",
+    selv_max_voltage_mv: int = 5_000,
+    galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
+    contract: SchematicAndTerminalContract | None = None,
+    board_id: str | None = None,
+    fab_process_calibration: ir.FabProcessCalibration | None = None,
+    thermal_boundary: ir.ThermalBoundarySpec | None = None,
+    library_zip: str | Path | None = None,
+) -> list[BoardIR]:
     """Import every PCB in deterministic archive path and document order."""
     path = Path(path)
     projects = list(_projects(path))
-    base = options.pop("board_id", None) or path.stem
+    base = board_id or path.stem
     return [
         _import_board(
-            *project[1:], board_id=base if len(projects) == 1 else f"{base}/{project[0]}", **options
+            *project[1:],
+            voltage_domains=voltage_domains,
+            explicit_voltage_mv=explicit_voltage_mv,
+            voltage_regime=voltage_regime,
+            selv_max_voltage_mv=selv_max_voltage_mv,
+            galvanic_barriers=galvanic_barriers,
+            contract=contract,
+            board_id=base if len(projects) == 1 else f"{base}/{project[0]}",
+            fab_process_calibration=fab_process_calibration,
+            thermal_boundary=thermal_boundary,
+            library_zip=library_zip,
         )
         for project in projects
     ]
 
 
-def import_easyeda_to_board_ir(path: str | Path, **options) -> tuple[BoardIR, PreFlightBoardToken]:
+def import_easyeda_to_board_ir(
+    path: str | Path,
+    *,
+    voltage_domains: VoltageDomainMap | None = None,
+    explicit_voltage_mv: Mapping[str, int] | None = None,
+    voltage_regime: VoltageRegime = "UNSPECIFIED",
+    selv_max_voltage_mv: int = 5_000,
+    galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
+    contract: SchematicAndTerminalContract | None = None,
+    board_id: str | None = None,
+    fab_process_calibration: ir.FabProcessCalibration | None = None,
+    thermal_boundary: ir.ThermalBoundarySpec | None = None,
+    library_zip: str | Path | None = None,
+) -> BoardIR:
     path = Path(path)
     projects = list(_projects(path))
     if len(projects) != 1:
         fail(f"Expected one PCB, found {len(projects)}. Use import_easyeda_project_to_board_irs")
-    return _import_board(*projects[0][1:], board_id=options.pop("board_id", None) or path.stem, **options)
+    return _import_board(
+        *projects[0][1:],
+        voltage_domains=voltage_domains,
+        explicit_voltage_mv=explicit_voltage_mv,
+        voltage_regime=voltage_regime,
+        selv_max_voltage_mv=selv_max_voltage_mv,
+        galvanic_barriers=galvanic_barriers,
+        contract=contract,
+        board_id=board_id or path.stem,
+        fab_process_calibration=fab_process_calibration,
+        thermal_boundary=thermal_boundary,
+        library_zip=library_zip,
+    )
 
 
 def _part(meta, bom, ref):
@@ -923,7 +968,7 @@ def _import_board(
     fab_process_calibration: ir.FabProcessCalibration | None = None,
     thermal_boundary: ir.ThermalBoundarySpec | None = None,
     library_zip: str | Path | None = None,
-) -> tuple[BoardIR, PreFlightBoardToken]:
+) -> BoardIR:
     lib_path = Path(library_zip) if library_zip is not None else None
     if lib_path is not None and not lib_path.is_file():
         fail(f"Missing footprint library archive: {lib_path}")

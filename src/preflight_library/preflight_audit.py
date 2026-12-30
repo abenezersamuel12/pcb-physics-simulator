@@ -5,20 +5,22 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from math import atan2, ceil, cos, dist, radians, sin, tau
+from math import atan2, cos, dist, pi, radians, sin, tau
 from typing import Literal
 
 from shapely import LineString, Polygon, Point, box, get_parts, polygonize_full, unary_union
 from shapely.affinity import rotate
 
 import schemas.board_ir as ir
-from schemas.errors import AssumptionViolation, HypothesisId, ProvenanceTier
-from schemas.tokens import PreFlightBoardToken
+from common_primitives.outline import arc_points
+from schemas.errors import AssumptionViolation, CandidateViolation, HypothesisId, ProvenanceTier
 
 VoltageRegime = Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"]
 
 MM = 1_000_000
 SNAP = 50_000
+PREFLIGHT_SAGITTA_NM = 2_000
+MAX_ARC_SEGMENTS = 20_000
 FIXES = {
     "SELF_INTERSECTION",
     "SLOT_REPAIR",
@@ -61,22 +63,47 @@ def place(origin, x, y, degrees, mirror=False):
     return point(origin.x_nm + c * x - s * y, origin.y_nm + s * x + c * y)
 
 
+def sample_arc(start: ir.PointNm, mid: ir.PointNm, end: ir.PointNm) -> list[ir.PointNm]:
+    arc = ir.ArcSegmentNm(start=start, mid=mid, end=end)
+    try:
+        points = arc_points(arc, sagitta_nm=PREFLIGHT_SAGITTA_NM)
+    except CandidateViolation as exc:
+        raise AssumptionViolation(HypothesisId.H01, exc.message) from exc
+    if len(points) - 1 > MAX_ARC_SEGMENTS:
+        fail("Implausible arc radius")
+    return points
+
+
 def circular(start, end, center, clockwise):
+    """Convert center-defined sweeps to three-point arcs on the nm lattice."""
     x, y = center
     a = atan2(start.y_nm - y, start.x_nm - x)
     b = atan2(end.y_nm - y, end.x_nm - x)
     sign = -1 if clockwise else 1
     span = sign * (((b - a) * sign) % tau or tau)
     r = dist(xy(start), center)
-    # Even count retains the exact angular midpoint. Bound sagitta near 2 um.
-    n = 2 * max(2, ceil(abs(span) * max(4, (r / 16000) ** 0.5) / 2))
-    if n > 20000:
+    if abs(span) * (r / (8 * PREFLIGHT_SAGITTA_NM)) ** 0.5 > MAX_ARC_SEGMENTS:
         fail("Implausible arc radius")
-    return (
-        [start]
-        + [point(x + r * cos(a + span * i / n), y + r * sin(a + span * i / n)) for i in range(1, n)]
-        + [end]
-    )
+
+    def at(fraction):
+        angle = a + span * fraction
+        return point(x + r * cos(angle), y + r * sin(angle))
+
+    mid = at(0.5)
+    if start == end or abs(span) > pi:
+        # Fitting one circle through nearly coincident endpoints amplifies rounding errors.
+        return sample_arc(start, at(0.25), mid)[:-1] + sample_arc(mid, at(0.75), end)
+    # Rounding the computed midpoint can erase curvature below the nm grid.
+    mx, my = mid.x_nm - start.x_nm, mid.y_nm - start.y_nm
+    dx, dy = end.x_nm - start.x_nm, end.y_nm - start.y_nm
+    if (
+        r > 0
+        and abs(r - dist(xy(end), center)) <= 2.0
+        and mx * dy == my * dx
+        and 2 * r * sin(abs(span) / 4) ** 2 <= 1.0
+    ):
+        return [start, end]
+    return sample_arc(start, mid, end)
 
 
 def outline(paths, log, arcs=()):
@@ -355,7 +382,7 @@ def _check_polygon(label, ring, holes=()):
         fail(f"Invalid polygon: {label}")
 
 
-def certify(board):
+def certify(board: ir.BoardIR) -> ir.BoardIR:
     edge = board.outline
     _check_polygon("board outline", edge.outer_ring)
     for ring in edge.cutouts:
@@ -377,14 +404,8 @@ def certify(board):
         if drill.slot_outline:
             _check_polygon(drill.source_id, drill.slot_outline)
     raw = ir.dumps_canonical_board_ir(board)
-    _, sha = ir.loads_strict_board_ir(raw, require_canonical_bytes=True)
-    fixes = sum(e.category == "out_of_magnitude_fixed" for e in board.preflight_audit)
-    return board, PreFlightBoardToken(
-        board_ir_sha256=sha,
-        source_format=board.source_format,
-        out_of_magnitude_fixes_applied=fixes,
-        human_texture_flags_preserved=len(board.preflight_audit) - fixes,
-    )
+    ir.loads_strict_board_ir(raw, require_canonical_bytes=True)
+    return board
 
 
 class Assembly:
@@ -544,7 +565,7 @@ class Assembly:
         contract=None,
         fab_process_calibration: ir.FabProcessCalibration | None = None,
         thermal_boundary: ir.ThermalBoundarySpec | None = None,
-    ):
+    ) -> ir.BoardIR:
         nets = [ir.NetSpec(net_id=i, name=n) for n, i in self.names.items()]
         if voltage_domains is None:
             mapping = build_domains(
@@ -603,31 +624,3 @@ def slot_ring(center, w, h, angle):
     length = abs(w - h) / 2
     shape = LineString([(-length, 0), (length, 0)]).buffer(min(w, h) / 2, quad_segs=12)
     return [place(center, x, y, angle + (90 if h > w else 0)) for x, y in shape.exterior.coords[:-1]]
-
-
-class Terminals:
-    def __init__(self, board):
-        self.contract = ir.SchematicAndTerminalContract()
-        self.pins = defaultdict(set)
-        for c in board.components:
-            for p in c.pads:
-                self.pins[f"{c.refdes}.{p.pin_number}"].add(
-                    (c.component_id, p.logical_pin_group_id, p.net_id)
-                )
-
-    def bind(self, name, role):
-        matches = self.pins[name]
-        if len(matches) != 1:
-            fail(f"Missing or ambiguous terminal {name}")
-        cid, group, net = next(iter(matches))
-        link = ir.NetPinLink(net_id=net, component_id=cid, logical_pin_group_id=group)
-        if link not in self.contract.expected_net_pins:
-            self.contract.expected_net_pins.append(link)
-        for t in self.contract.terminals:
-            if t.name == name and t.role == role:
-                return t
-        terminal = ir.TerminalGroupSpec(
-            terminal_group_id=len(self.contract.terminals) + 1, name=name, role=role, **link.model_dump()
-        )
-        self.contract.terminals.append(terminal)
-        return terminal
