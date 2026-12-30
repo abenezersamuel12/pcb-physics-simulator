@@ -468,11 +468,12 @@ def test_combined_catalog_namespace(tmp_path, reverse):
         tmp_path,
         pairs,
         aliases={
-            "one": [legacy, legacy.upper(), "ONE"],
+            "one": [legacy, legacy.upper(), "ONE", "", "  "],
             "two": ["dlw21sn900sq2l", "CANONICAL", "Canonical"],
         },
     )
     parts = load_parts_catalog(tmp_path)
+    assert "" not in parts and "  " not in parts
     assert parts[legacy] is parts[legacy.upper()] is parts["one"] is parts["ONE"]
     assert parts["Canonical"].part_id == "Canonical"
     assert parts["other"] is parts["two"]

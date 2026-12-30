@@ -2160,3 +2160,92 @@ def test_projected_diagonal_trace_grid_does_not_skip_the_bend():
     for knots in axes:
         assert np.max(np.diff(sorted(knots))) <= 0.55 * trace.width_nm
     assert rf._track_lines(b, {(2, 1): 185000}, sh.box(0, 0, 8 * MM, 8 * MM)) == (set(), set())
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_stacked_bores_use_only_their_own_foil_span(reverse):
+    _, k = via_coupon()
+    barrels = k.solver_views.dc_view.via_barrels
+    upper = barrels[0]
+    lower = upper.model_copy(update=dict(drill_id=3, start_layer_id=4, end_layer_id=3))
+    barrels[:] = [upper, lower]
+    if reverse:
+        barrels.reverse()
+    foil = roi.sheets(k)[1, 1]
+    z = {i: i * MM for i in range(1, 5)}
+    exact = {(lid, 1): foil for lid in z}
+    metal, _, rims = pdn._mesh_geometry(k, sh.box(0, 0, 8 * MM, 8 * MM), exact, [], (1,), z, [])
+    assert set(rims) == {1, 3}
+    for v in barrels:
+        for lid in (v.start_layer_id, v.end_layer_id):
+            assert metal[lid, 1].covers(rims[v.drill_id])
+
+
+def test_notched_bore_rejects_partial_new_rim():
+    b, k = via_coupon()
+    exact = roi.sheets(k)
+    exact[2, 1] = exact[2, 1].difference(sh.box(3 * MM, 3990000, 4 * MM, 4010000))
+    with pytest.raises(AssumptionViolation, match="barrel connectivity"):
+        pdn._mesh_geometry(k, sh.box(0, 0, 8 * MM, 8 * MM), exact, [], (1, 2), roi.sheet_stack(b)[0], [])
+
+
+def test_overlapping_bottom_feed_refines_driven_artwork_and_vertical_gap():
+    b, k = coupon(rf=True)
+    port = b.contract.rf_ports[0].model_copy(
+        update=dict(feed_net_id=2, return_net_id=1, feed_terminal=2, return_terminal=1)
+    )
+    # Only the bottom foil has the narrow leg. The feed and return lands coincide.
+    bottom = k.exact_fab_view.post_drill_copper[1]
+    bottom.polygons[:] = [rect(2, 2, 3, 6), rect(3.5, 3.5, 4.5, 4.5)]
+    scene = rf._scene(b, k, port, FidelityMode.FULL_3D, False)
+    assert scene.z[2] < scene.z[1] and scene.launches[0].feed == (2, 2)
+    x, _, z = rf._grid(scene, 0.6)
+    assert {1.75 * MM, 2.125 * MM, 2.875 * MM, 3.25 * MM}.issubset(x)
+    assert np.searchsorted(z, scene.z[1]) - np.searchsorted(z, scene.z[2]) >= 3
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_straight_track_yee_edges_share_width_through_launch(axis):
+    b, k = coupon(rf=True)
+    width = 185000
+    track = ir.CopperPrimitive(
+        primitive_id=5,
+        kind="track",
+        layer_id=1,
+        net_id=1,
+        width_nm=width,
+        start=point(4, 2) if axis == 0 else point(2, 4),
+        end=point(4, 6) if axis == 0 else point(6, 4),
+    )
+    b.copper.append(track)
+    b, k = revised_coupon(b, k)
+    scene = rf._scene(b, k, b.contract.rf_ports[0], FidelityMode.FULL_3D, False)
+    for scale in (0.8, 0.6):
+        grid = rf._grid(scene, scale)[axis] - 4 * MM
+        lines = grid[abs(grid) <= width * 0.75]
+        assert np.array_equal(lines, np.arange(-2, 3) * width * 3 / 8)
+        # Three longitudinal PEC lines, only the two joining transverse edges.
+        midpoints = (lines[1:] + lines[:-1]) / 2
+        assert (abs(midpoints) < width / 2).tolist() == [False, True, True, False]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_return_edge_inside_overlapping_feed_has_no_transverse_pec_tine(reverse):
+    b, k = coupon(rf=True)
+    region = k.exact_fab_view.post_drill_copper[1]
+    plane = rect(0, 0, 8, 4.2)
+    if reverse:
+        plane.exterior.reverse()
+    region.polygons[:] = [plane]
+    ret = k.topology.resolved_terminals[1]
+    k.topology.resolved_terminals[1] = ret.model_copy(
+        update=dict(center=point(4, 3.6), polygon=rect(3.5, 3.1, 4.5, 4.1))
+    )
+    scene = rf._scene(b, k, b.contract.rf_ports[0], FidelityMode.FULL_3D, False)
+    _, y, _ = rf._grid(scene, 0.6)
+    center = scene.gaps[0][1][1]
+    adjacent = y[np.searchsorted(y, center) + 1]
+    # The next transverse midpoint must lie beyond the return edge, while
+    # the next parallel line must still land inside the feed pad.
+    assert (center + adjacent) / 2 > 4.2 * MM
+    assert adjacent < 4.5 * MM

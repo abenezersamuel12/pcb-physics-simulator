@@ -555,7 +555,8 @@ def _mesh_geometry(canonical, mask, exact, pads, nets, z, notes):
         r = v.drill_diameter_nm / 2
         x, y = _point(v)
         if all(abs(math.hypot(a - x, b - y) - r) <= 1 for a, b in disc.exterior.coords):
-            by_center[x, y] = v
+            lo, hi = sorted((z[v.start_layer_id], z[v.end_layer_id]))
+            by_center.setdefault((x, y), []).append((lo, hi, v))
     plates = sh.union_all([g for (lid, n), g in exact.items() if n in nets])
     metal = {}
     removed = 0
@@ -576,11 +577,14 @@ def _mesh_geometry(canonical, mask, exact, pads, nets, z, notes):
             for ring in part.interiors:
                 hole = sh.Polygon(ring)
                 center = hole.centroid
-                via = by_center.get((round(center.x), round(center.y)))
-                if via is not None and net == via.net_id and len(ring.coords) > sides + 1:
+                stack = by_center.get((round(center.x), round(center.y)), ())
+                for lo, hi, via in stack:
+                    if not (lo <= z[lid] <= hi and net == via.net_id and len(ring.coords) > sides + 1):
+                        continue
                     replacement = _faceted_bore(part, hole, via, sides)
-                    ring = rims.setdefault(via.drill_id, replacement)
-                    _check(ring.equals(replacement), "Inconsistent bore across Palace foils")
+                    rim = rims.setdefault(via.drill_id, replacement)
+                    _check(rim.equals(replacement), "Inconsistent bore across Palace foils")
+                    ring = rim
                 holes.append(ring)
             updated = _mesh_foil(part, holes, key, exact, pads)
             parts.append(updated)
@@ -597,8 +601,11 @@ def _mesh_geometry(canonical, mask, exact, pads, nets, z, notes):
             if not lo <= z[lid] <= hi:
                 continue
             if n == v.net_id:
+                contact = g.intersection(new).length
                 _check(
-                    bool(g.intersection(new).length) == bool(exact[lid, n].intersection(old).length),
+                    math.isclose(contact, new.length, rel_tol=1e-6)
+                    if exact[lid, n].intersection(old).length > 0
+                    else contact == 0,
                     "Palace barrel connectivity changed",
                 )
             else:

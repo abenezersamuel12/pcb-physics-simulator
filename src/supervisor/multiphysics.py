@@ -272,11 +272,12 @@ def read_catalog(catalog_dir, snapshot=None):
     owners = {}
     for part in parts.values():
         for key in (part.part_id, part.mpn, *part.aliases):
-            owners.setdefault(key.casefold(), set()).add(part.part_id)
+            if key and key.strip():
+                owners.setdefault(key.casefold(), set()).add(part.part_id)
     index = parts.copy()
     for part in parts.values():
         for key in (part.mpn, *part.aliases):
-            if len(owners[key.casefold()]) == 1:
+            if key and key.strip() and len(owners[key.casefold()]) == 1:
                 index.setdefault(key, part)
     return index, hashlib.sha256(raw_manifest).hexdigest()
 
