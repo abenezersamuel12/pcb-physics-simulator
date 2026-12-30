@@ -397,13 +397,15 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
         if contract.thermal and thermal is None:
             # Give B5 an explicit skip so independent PDN and circuit cases still run.
             study = contract.thermal.study_id
+            mode = config.domain_fidelity.get("thermal", config.fidelity_mode)
             thermal = ThermalFieldExtraction(
                 study_id=study,
                 observable_key=f"thermal:{study}",
                 verdict=Verdict.SKIPPED,
                 skip_reason=_OUTAGE,
                 solver_backend="unavailable",
-                fidelity_mode=config.domain_fidelity.get("thermal", config.fidelity_mode),
+                fidelity_mode=mode,
+                executed_fidelity_mode=mode,
                 ambient_temp_k=board.thermal_boundary.ambient_temp_mk / 1000,
                 notes=["B4 returned no thermal field"],
             )

@@ -1145,7 +1145,11 @@ def test_h07_skip_reasons_no_phantom_values():
     pdn_reason = SkipReason.FIDELITY_MODE_EXCLUDED
     f.dc_rails[0] = change(f.dc_rails[0], verdict=Verdict.SKIPPED, skip_reason=dc_reason, voltage_drop_v=23.0)
     f.pdn_ports[0] = change(
-        f.pdn_ports[0], verdict=Verdict.SKIPPED, skip_reason=pdn_reason, fidelity_mode=FidelityMode.FULL_3D
+        f.pdn_ports[0],
+        verdict=Verdict.SKIPPED,
+        skip_reason=pdn_reason,
+        fidelity_mode=FidelityMode.FULL_3D,
+        executed_fidelity_mode=FidelityMode.FULL_3D,
     )
     result = simulate_operating_point(b, c, f)
     case = result.operating_points[0]
@@ -1164,7 +1168,9 @@ def test_h07_skip_reasons_no_phantom_values():
 
 def test_skipped_rail_cannot_inject_stale_joule_heat():
     b, c, f = fixture(dc=True)
-    f.dc_rails[1] = change(f.dc_rails[1], verdict=Verdict.SKIPPED, skip_reason=SkipReason.CONTRACT_EXCLUDED)
+    f.dc_rails[1] = change(
+        f.dc_rails[1], verdict=Verdict.SKIPPED, skip_reason=SkipReason.FIDELITY_MODE_EXCLUDED
+    )
     state = simulate_operating_point(b, c, f).final_coupled_state
     assert [(cell.layer_id, cell.power_w) for cell in state.spatial_joule_heat_map] == [(1, 0.05)]
 

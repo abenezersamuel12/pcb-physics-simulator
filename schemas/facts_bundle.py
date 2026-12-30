@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 
 from schemas.build_facts import BuildFacts
 from schemas.coupled_state import PhysicsMetric, PhysicsMetrics
+from schemas.errors import FidelityMode
 from schemas.field_model import FieldModel
 from schemas.tokens import (
     SealedFactsBundle,
@@ -18,8 +19,6 @@ from schemas.tokens import (
     StrictSchemaModel,
     StrictSkipReason,
     StrictVerdict,
-    SupervisedExecutionReceipt,
-    ThinWaistEnvelope,
 )
 
 
@@ -88,7 +87,7 @@ class DeterministicReceipt(StrictSchemaModel):
     board_ir_sha256: str = Field(min_length=64, max_length=64)
     config_sha256: str = Field(min_length=64, max_length=64)
     fidelity_mode: StrictFidelityMode
-    requested_fidelity_mode: StrictFidelityMode | None = None
+    requested_fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
     network_disabled: bool = False
     orphan_processes_detected: int = Field(default=0, ge=0)
     error_bar_gating: ErrorBarGatingHook = Field(default_factory=ErrorBarGatingHook)
@@ -113,11 +112,9 @@ class FactsBundle(StrictSchemaModel):
 
     schema_version: Literal["facts_bundle.v1"] = "facts_bundle.v1"
     board_id: str = Field(min_length=1)
-    envelope: ThinWaistEnvelope | None = None
     overall_verdict: StrictVerdict
     accounting: AccountingLedger
     receipt: DeterministicReceipt
-    supervisor_token: SupervisedExecutionReceipt | None = None
     sealed_token: SealedFactsBundle | None = None
     build_facts: BuildFacts | None = None
     field_model: FieldModel | None = None

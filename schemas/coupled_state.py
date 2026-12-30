@@ -9,7 +9,6 @@ from pydantic import Field
 from schemas.errors import FidelityMode, ProvenanceTier, SkipReason
 from schemas.field_model import ErrorDecomposition, SpatialHeatCell, SpatialTempCell
 from schemas.tokens import (
-    CoupledThermalResult,
     StrictFidelityMode,
     StrictProvenanceTier,
     StrictSchemaModel,
@@ -60,7 +59,6 @@ class OperatingPointResult(StrictSchemaModel):
 
     case_id: str = Field(min_length=1)
     verdict: StrictVerdict
-    bipolar_supported: bool = True
     node_voltages_v: dict[str, float] = Field(default_factory=dict)
     device_currents_a: dict[str, float] = Field(default_factory=dict)
     device_powers_w: dict[str, float] = Field(default_factory=dict)
@@ -98,7 +96,7 @@ class PhysicsMetric(StrictSchemaModel):
     error_bounds: ErrorDecomposition | None = None
     provenance_tier: StrictProvenanceTier = ProvenanceTier.VENDOR_VERIFIED
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
-    executed_fidelity_mode: StrictFidelityMode | None = None
+    executed_fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
     method: str = Field(min_length=1)
     notes: list[str] = Field(default_factory=list)
 
@@ -109,7 +107,6 @@ class PhysicsMetrics(StrictSchemaModel):
     schema_version: Literal["physics_metrics.v1"] = "physics_metrics.v1"
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
-    thermal_token: CoupledThermalResult | None = None
     metrics: list[PhysicsMetric] = Field(default_factory=list)
     device_thermals: list[DeviceThermalResult] = Field(default_factory=list)
     pdn_impedances: list[PdnImpedanceResult] = Field(default_factory=list)

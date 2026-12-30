@@ -1393,7 +1393,7 @@ def test_docker_inspect_failure_is_container_event(monkeypatch):
     (event,) = b.infra_events
     assert (event.stage, event.code) == ("transport", "IV-CONTAINER")
     assert b.receipt.network_disabled is True and b.receipt.container_digest == "unresolved"
-    assert b.envelope is None and b.supervisor_token is None
+    assert b.receipt.orphan_processes_detected == 0
 
 
 @pytest.mark.parametrize("arch, mismatch", [("aarch64", False), ("x86_64", True)])
@@ -1467,4 +1467,4 @@ def test_local_digest_does_not_imply_network_isolation():
         container_digest="sha256:" + "0" * 64,
     )
     assert not bundle.receipt.network_disabled
-    assert bundle.supervisor_token is None and bundle.envelope is None
+    assert bundle.receipt.orphan_processes_detected == 0

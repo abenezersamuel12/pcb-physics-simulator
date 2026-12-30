@@ -1,11 +1,30 @@
-# Permanent Intent Witnesses (`tests/intent_witnesses/`)
+# Permanent intent witnesses
 
-These tests are the monotonic, assumption-free black-box scoreboard for `blank-slate-pcb-simulator`.
-- **Zero internal `H-id` or solver-internal imports.** Every witness feeds a raw submission + frozen `QualifiedTaskPackage` and asserts top-level Product Intent `R`.
-- **Never delete or weaken a witness.** Every bug fix, hardware discrepancy, or exploit discovery appends a new permanent witness here before code merges.
+These black-box tests submit canonical BoardIR bytes to the public supervisor and
+check sealed results, accounting, and telemetry. Keep existing witnesses when
+adding a regression for a bug, hardware discrepancy, or exploit.
 
-## Witness Suites to Seed First (Before Broad Feature Work)
-1. **`SPEC_L2_50_ACCEPTANCE.md` (`v0` Gate):** End-to-end replay of the `L2-50` severed-via incident (`EX-10601`) + intact baseline + collinear split + no-op + forced solver unavailable + tampered contract.
-2. **Hardware Ground-Truth Witnesses:** Real instrument rows from `~/PCB-Data/raw/` (`atx/padne` 74 Kelvin DC, `ZiadHatab` mTRL SI, `KiTherm` cold-plate thermal, `LC-Linkous` patch RF).
-3. **Adversarial Exploit Witnesses:** Top critical exploit families from the 163-exploit red-team ledger (`EX-001`, `EX-003`, `EX-011`, `EX-014`, `EX-200`, `EX-4401`, `EX-5801`, `EX-10601`, `BP-1A` Palace overhang, `BP-6A` `12 µm` sliver short, `BP-6B` `reward=None` survivorship bias).
-4. **Metamorphic Clean-Board Witnesses (`M0–M6`):** Off-center trace entry, dual USB-C pin ties, multi-drop T-junctions, curved pours, and exact-lattice `23/23` topology mutations.
+## Public API whitelist
+
+Project imports are limited to the following modules.
+
+- `schemas.*` for public input, configuration, result, and error contracts
+- `supervisor.runner` for `simulate_board_bytes` and `close_shared_pools`
+- `preflight_library.easyeda_importer` and `preflight_library.kicad_gerber_importer` for board imports
+- `preflight_library.parts_query` for offline catalog queries
+- `preflight_library.terminals` for terminal binding
+
+Never import solver internals, worker pools, preflight audit internals, or
+`HypothesisId`. Assert observable behavior, including which IDs failed, which
+solver ran, and whether the requested fidelity was delivered.
+
+## Coverage
+
+Board files, hardware benchmarks, and the parts library live under the repository's
+`pcb-data/` directory. See `pcb-data/manifest.json` for source hashes.
+
+- **L2-50** covers the EX-10601 severed-via regression, intact and rewritten boards,
+  cold replays, timeout and outage handling, malformed inputs, dense vias, and Kelvin measurements.
+- **M2** covers calibrated DC, electrothermal coupling, SI, PDN, RF, and the parts catalog.
+- **M3** covers thermal and VNA benchmarks, insulation and outline checks, pure-DC drop
+  limits and Kelvin measurements, shared-rail heating, decap placement, and the board corpus.

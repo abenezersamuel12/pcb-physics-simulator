@@ -18,7 +18,8 @@ def _unit_circle(n):
 
 
 @lru_cache(maxsize=512)
-def _offsets(radius, n):
+def unit_circle_offsets(radius: float, n: int) -> tuple[tuple[int, int], ...]:
+    """Return unique snapped circle offsets, starting at the lexicographic minimum."""
     offsets = tuple(dict.fromkeys((round(radius * x), round(radius * y)) for x, y in _unit_circle(n)))
     if len(offsets) < 3:
         _invalid("Degenerate path")
@@ -32,7 +33,7 @@ def disc_points(center: PointNm, radius: float, sides: int = 48) -> list[PointNm
         _invalid("Disc radius below 1 nm")
     check_precision([center], ceil(radius))
     x, y = xy(center)
-    return [point(x + dx, y + dy) for dx, dy in _offsets(radius, sides)]
+    return [point(x + dx, y + dy) for dx, dy in unit_circle_offsets(radius, sides)]
 
 
 def _checked_exterior(points: list[PointNm]) -> IntPolygonNm:

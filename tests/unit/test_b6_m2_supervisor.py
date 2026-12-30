@@ -14,7 +14,7 @@ import pytest
 from operating_sim import simulator
 from schemas.board_ir import MAX_BOARD_IR_BYTES, dumps_canonical_board_ir, loads_strict_board_ir
 from schemas.coupled_state import PhysicsMetrics
-from schemas.errors import AssumptionViolation, InfraViolation, SkipReason, Verdict
+from schemas.errors import AssumptionViolation, FidelityMode, InfraViolation, SkipReason, Verdict
 from schemas.facts_bundle import dumps_canonical_facts_bundle, seal_facts_bundle
 from schemas.field_model import FieldModel
 from schemas.interfaces import SimulationRequestConfig
@@ -190,8 +190,16 @@ def test_runaway_immediate(state_only):
     assert [v["code"] for v in b.candidate_violations] == ["CV-THERMAL-RUNAWAY"]
 
 
-@pytest.mark.parametrize("missing", [True, False])
-def test_thermal_skipped(missing):
+@pytest.mark.parametrize(
+    "missing, mode",
+    [
+        (True, FidelityMode.TWO_D_ONLY),
+        (False, FidelityMode.TWO_D_ONLY),
+        (True, FidelityMode.FULL_3D),
+        (True, FidelityMode.TWO_D_PLUS_3D_ROI),
+    ],
+)
+def test_thermal_skipped(missing, mode):
     calls = []
 
     def skip(facts, state, modes):
@@ -201,13 +209,16 @@ def test_thermal_skipped(missing):
         else:
             facts["thermal_field"].update(verdict="SKIPPED", skip_reason="FIDELITY_MODE_EXCLUDED")
 
-    b = run(study(), transform=skip)
+    data = study()
+    study_id = data["contract"]["thermal"]["study_id"]
+    b = run(data, transform=skip, config=SimulationRequestConfig(fidelity_mode=mode))
     assert calls == [None] and not b.infra_events
     assert b.overall_verdict == Verdict.INCONCLUSIVE
     assert b.accounting.skip_reasons == {
         "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
-        "thermal:t": SkipReason.INFRA_OUTAGE if missing else SkipReason.FIDELITY_MODE_EXCLUDED,
+        f"thermal:{study_id}": SkipReason.INFRA_OUTAGE if missing else SkipReason.FIDELITY_MODE_EXCLUDED,
     }
+    assert b.field_model.thermal_field.executed_fidelity_mode == mode
 
 
 def mixed_fields(facts, state, modes):
@@ -233,6 +244,7 @@ def mixed_fields(facts, state, modes):
                 supply_net_id=2,
                 return_net_id=1,
                 fidelity_mode=modes["pi"],
+                executed_fidelity_mode=modes["pi"],
                 l_loop_h=1e-9,
                 c_diff_f=1e-10,
                 r_dc_ohm=0.01,
@@ -245,6 +257,7 @@ def mixed_fields(facts, state, modes):
                 port_id="r",
                 observable_key="rf:r",
                 fidelity_mode=modes["rf"],
+                executed_fidelity_mode=modes["rf"],
                 f_res_ghz=2.0,
                 s11_min_db=-18.0,
                 realized_gain_dbi=2.5,

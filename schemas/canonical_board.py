@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field
 
 from schemas.board_ir import ArcSegmentNm, BoardOutline, PointNm, StackupSpec
-from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken, StrictSchemaModel
+from schemas.tokens import StrictSchemaModel
 
 
 class IntPolygonNm(StrictSchemaModel):
@@ -157,8 +157,6 @@ class SolverGeometryViews(StrictSchemaModel):
     """Bounded, witnessed solver geometry projections (separated from ExactFabView)."""
 
     dc_view: DcSolverView
-    thermal_view_ready: bool = False
-    rf_roi_view_ready: bool = False
 
 
 class CanonicalBoard(StrictSchemaModel):
@@ -167,8 +165,6 @@ class CanonicalBoard(StrictSchemaModel):
     schema_version: Literal["canonical_board.v1"] = "canonical_board.v1"
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
-    input_token: StrictBoardIRToken | None = None
-    metal_token: CanonicalMetalBoard | None = None
     stackup: StackupSpec
     exact_fab_view: ExactFabView
     topology: PhysicalTopologyGraph

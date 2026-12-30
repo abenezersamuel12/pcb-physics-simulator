@@ -112,6 +112,7 @@ class VoltageDomainSpec(StrictSchemaModel):
     max_voltage_mv: int
     nominal_voltage_mv: int
     is_mains_or_hv: bool = False
+    # Regulatory provenance metadata for the declared voltage domain.
     overvoltage_category: int = Field(default=2, ge=1, le=4)
     pollution_degree: int = Field(default=2, ge=1, le=4)
 
@@ -131,8 +132,12 @@ class GalvanicBarrierSpec(StrictSchemaModel):
     min_clearance_nm: int = Field(gt=0)
     min_creepage_nm: int = Field(gt=0)
     min_dti_nm: int = Field(gt=0)
+    # Regulatory provenance metadata for the specified barrier minima.
     working_voltage_peak_mv: int = Field(gt=0)
     standard: str = Field(default="IEC-62368-1", min_length=1)
+
+
+VoltageRegime = Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"]
 
 
 class VoltageDomainMap(StrictSchemaModel):
@@ -140,7 +145,7 @@ class VoltageDomainMap(StrictSchemaModel):
 
     domains: list[VoltageDomainSpec] = Field(default_factory=list)
     galvanic_barriers: list[GalvanicBarrierSpec] = Field(default_factory=list)
-    voltage_regime: Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"] = "UNSPECIFIED"
+    voltage_regime: VoltageRegime = "UNSPECIFIED"
 
 
 class ViaTemplateSpec(StrictSchemaModel):
@@ -209,7 +214,6 @@ class PadSpec(StrictSchemaModel):
     height_nm: int = Field(gt=0)
     rotation_mdeg: int = 0
     corner_radius_nm: int | None = Field(default=None, ge=0)
-    die_length_nm: int | None = Field(default=None, ge=0)
     polygon: list[PointNm] = Field(default_factory=list)
     drill_id: int | None = Field(default=None, ge=1)
     is_thermal_pad: bool = False
@@ -372,8 +376,6 @@ class SiRouteContract(StrictSchemaModel):
     net_id: int = Field(ge=1)
     companion_net_id: int | None = Field(default=None, ge=1)
     reference_net_ids: list[int] = Field(default_factory=list)
-    driver_terminal: int | None = Field(default=None, ge=1)
-    receiver_terminal: int | None = Field(default=None, ge=1)
     layer_id: int = Field(ge=1)
     trace_width_nm: int = Field(gt=0)
     trace_spacing_nm: int | None = Field(default=None, gt=0)
@@ -384,8 +386,6 @@ class SiRouteContract(StrictSchemaModel):
     freq_start_hz: int = Field(default=100_000_000, gt=0)
     freq_stop_hz: int = Field(default=10_000_000_000, gt=0)
     freq_points: int = Field(default=51, ge=2, le=1001)
-    data_rate_mbps: int | None = Field(default=None, gt=0)
-    rise_time_ps: int | None = Field(default=None, gt=0)
 
 
 class PdnPortContract(StrictSchemaModel):
@@ -739,13 +739,6 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                 f"SI route {route.route_id} freq_start_hz must be < freq_stop_hz",
                 context={"route_id": route.route_id},
             )
-        for tg_id in (route.driver_terminal, route.receiver_terminal):
-            if tg_id is not None and tg_id not in terminal_ids:
-                raise CandidateViolation(
-                    CandidateViolationCode.CV_SCHEMA,
-                    f"SI route {route.route_id} references unknown terminal_group_id {tg_id}",
-                    context={"route_id": route.route_id},
-                )
 
     for pdn in board.contract.pdn_ports:
         if pdn.supply_net_id not in net_ids or pdn.return_net_id not in net_ids:
