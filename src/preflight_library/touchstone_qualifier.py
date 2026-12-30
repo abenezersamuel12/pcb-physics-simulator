@@ -6,27 +6,15 @@ import tempfile
 import numpy as np
 import skrf
 
-from schemas.errors import Verdict
+from common_primitives.bilinear import bilinear_s_to_y
+from schemas.errors import AssumptionViolation, Verdict
 from schemas.part_bundle import TouchstoneSpec, SourceProvenance
 from .parts_query import read_source, receipt
 
 
-def bilinear_error(s, z0):
-    """Compare power-normalized Y and its inverse map to S.
-
-    I+S can be singular at an ideal short. Move both transforms just
-    inside the unit circle there. Never perturb the passivity test.
-    """
-    eye = np.eye(s.shape[-1])
-    singular = np.linalg.cond(eye + s) > 1e8
-    a = s.copy()
-    a[singular] *= 1 - 1e-7
-    y = np.linalg.solve(eye + a, eye - a)
-    scale = np.sqrt(z0[:, None] * z0[None, :])
-    ref = skrf.network.s2y(a, z0=z0, s_def="power")
-    delta = np.abs(y / scale - ref) / np.maximum(1, np.abs(ref))
-    roundtrip = np.linalg.solve(eye + y, eye - y)
-    return float(max(delta.max(), np.abs(roundtrip - a).max()))
+def bilinear_error(s, z0) -> float:
+    """Return the maximum power-wave S round-trip error used by the PDN solver."""
+    return bilinear_s_to_y(s, z0)[1]
 
 
 def _header_fields(comments, ports, measurement_topology, dc_bias_v, temp_c, dielectric_class):
@@ -107,9 +95,13 @@ def qualify_touchstone(
     receipt(
         source, "network.tsv", "".join(f"{f}\t{v}\t{r}\n" for f, v, r in zip(net.f, sv, reciprocity)).encode()
     )
-    err = bilinear_error(net.s, z)
+    try:
+        err = bilinear_error(net.s, z)
+    except AssumptionViolation:
+        # No usable residual. Record a finite failure sentinel for strict JSON.
+        err = 1.0
     passive = bool(sv.max() <= 1 + 1e-6)
-    passed = passive and reciprocity.max() <= 1e-6 and err <= 1e-6
+    passed = passive and reciprocity.max() <= 1e-6 and err <= 1e-12
     return TouchstoneSpec(
         touchstone_provenance=source,
         port_count=net.nports,

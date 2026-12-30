@@ -128,16 +128,16 @@ def test_live_spice(bundles):
         "opamp",
         "shunt_ref",
         "ldo_reg",
+        "cm_choke",
     }
     held = [s for s in specs if s.verdict != Verdict.VERIFIED]
     assert Counter((s.behavioral_fixture, s.verdict) for s in held) == {
-        ("cm_choke", Verdict.INCONCLUSIVE): 1,
         ("shunt_ref", Verdict.FAILED): 1,
     }
     (reversed_ref,) = [s for s in held if s.behavioral_fixture == "shunt_ref"]
     assert reversed_ref.subckt_terminals == ["1", "2", "3"]
     assert abs(reversed_ref.behavioral_measurements["iref0_a"]) >= 50e-6
-    assert len(verified) == len(specs) - 2
+    assert len(verified) == len(specs) - 1
     assert all(
         s.security_scan_passed and s.qualification_status == "pass_behavioral" and s.behavioral_measurements
         for s in verified
@@ -277,7 +277,7 @@ def test_real_murata(bundles, catalog):
     assert all(
         n.freq_max_hz > n.freq_min_hz
         and len(n.port_z0_ohm) == n.port_count
-        and n.bilinear_s_to_y_max_err < 1e-6
+        and n.bilinear_s_to_y_max_err <= 1e-12
         for n in [*nets, bad]
     )
 
@@ -287,10 +287,33 @@ def test_comment_only_sanitation_and_singular_limit(tmp_path):
     p.write_bytes(b"! vendor \xff\n# MHz S RI R 50\n1 0 0 1 0 1 0 0 0\n")
     n = qualify_touchstone(p)
     assert not n.utf8_comment_hygiene_ok and n.freq_min_hz == 1e6
-    assert bilinear_error(np.array([[[0.0, 1.0], [1.0, 0.0]]]), np.array([50.0, 50.0])) < 1e-6
+    assert n.verdict == Verdict.VERIFIED
+    assert n.bilinear_s_to_y_max_err == bilinear_error([[0, 1], [1, 0]], [50, 50]) <= 1e-12
     p.write_bytes(p.read_bytes() + b"\xff")
     with pytest.raises(UnicodeDecodeError):
         qualify_touchstone(p)
+
+
+@pytest.mark.parametrize("error, verdict", [(1e-12, Verdict.VERIFIED), (2e-12, Verdict.FAILED)])
+def test_touchstone_round_trip_threshold(tmp_path, monkeypatch, error, verdict):
+    path = tmp_path / "matched.s1p"
+    path.write_text("# MHz S RI R 50\n1 0 0\n")
+    monkeypatch.setattr("preflight_library.touchstone_qualifier.bilinear_error", lambda s, z0: error)
+    assert qualify_touchstone(path).verdict == verdict
+
+
+def test_unrepresentable_touchstone_fails_with_finite_error(tmp_path):
+    # Near-short differential mode loses the common mode in double precision Y.
+    a = -0.5 + 2.0**-40
+    path = tmp_path / "near_short.s2p"
+    path.write_text(f"# MHz S RI R 50\n1 {a} 0 {-a} 0 {-a} 0 {a} 0\n")
+    with pytest.raises(AssumptionViolation, match="round-trip"):
+        bilinear_error([[a, -a], [-a, a]], [50, 50])
+    spec = qualify_touchstone(path)
+    assert spec.kurokawa_passive and spec.reciprocity_max_err == 0
+    assert spec.verdict == Verdict.FAILED
+    error = json.loads(spec.model_dump_json())["bilinear_s_to_y_max_err"]
+    assert np.isfinite(error) and error > 1e-12
 
 
 def test_live_routing_and_package_columns(bundles):
@@ -399,8 +422,10 @@ def test_catalog_queries(catalog, bundles):
     assert len(query_parts(catalog, provenance="vendor_verified", has_touchstone=True)) == 23
     assert not query_parts(catalog, mpn="dlw21", has_touchstone=True)
     assert not query_parts(catalog, category="cm_choke", verdict="failed")
-    (held,) = query_parts(catalog, mpn="dlw21", category="cm_choke", verdict="inconclusive")
-    assert get_part_bundle(catalog, held.part_id).mpn.startswith("DLW21")
+    verdict = "verified" if PINNED_SPICE else "inconclusive"
+    (choke,) = query_parts(catalog, mpn="dlw21", category="cm_choke", verdict=verdict)
+    assert choke.has_behavioral_spice == PINNED_SPICE
+    assert get_part_bundle(catalog, choke.part_id).mpn == "DLW21SN900SQ2L"
     assert (
         get_part_bundle(catalog, "MAX232ESE+T").ibis_endpoints[0].ibis_provenance.source_kind
         == "unofficial_community"
@@ -1556,9 +1581,9 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
     assert model.subckt_name == "DLW21SN900SQ2_spice" and model.model_provenance.source_kind == "official_oem"
     assert model.model_provenance.source_path.endswith("DLW21SN900SQ2_murata_official.mod")
     if PINNED_SPICE:
-        assert choke.overall_verdict == Verdict.INCONCLUSIVE and not choke.touchstones
-        assert model.verdict == Verdict.INCONCLUSIVE
-        # Rebuild just the real pair with explicit choke limits, retaining source metadata.
+        assert choke.overall_verdict == model.verdict == Verdict.VERIFIED
+        assert not choke.touchstones
+        # The live parts_metadata.json supplies limits. Isolate the pair to test both cases.
         source = Path(model.model_provenance.source_path)
         network = source.with_name("DLW21SN900SQ2.s4p")
         paths = {source, network}
@@ -1570,6 +1595,10 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
         (tmp_path / index).write_text(json.dumps([row for row in rows if row["filename"] == network.name]))
         entries = [e for e in manifest["entries"] if Path(e["relpath"]) in paths]
         (tmp_path / "manifest.json").write_text(json.dumps(dict(entries=entries)))
+        build_verified_parts_library(tmp_path)
+        held = get_part_bundle(tmp_path / "parts_library", choke.mpn)
+        assert held.overall_verdict == held.spice_models[0].verdict == Verdict.INCONCLUSIVE
+        assert not held.touchstones
         result = build_verified_parts_library(
             tmp_path,
             parts_metadata={
