@@ -15,6 +15,8 @@ from scipy.constants import epsilon_0, mu_0
 from field_extractor.roi_crop import (
     check_geometry,
     domain,
+    drill_reaches,
+    pad_footprint,
     polygon,
     sheets,
     terminal_group,
@@ -79,7 +81,9 @@ def _plane_paths(board, metal, nets, layers):
                     electrical += h / (d.er_ppm * 1e-6)
             _check(thickness == b - a and electrical > 0, "Incomplete dielectric stack")
             cap += epsilon_0 * area * 1e-9 / electrical
-            paths.append((area, b - a, lower, upper))
+            # Retain rail identity even when the supply is above the return.
+            targets = (lower, upper) if n == nets[0] else (upper, lower)
+            paths.append((area, b - a, targets))
     return cap, paths
 
 
@@ -87,18 +91,17 @@ def _partial(length, radius):
     return mu_0 / (2 * math.pi) * (length * math.asinh(length / radius) - math.hypot(length, radius) + radius)
 
 
-def _via_pair(board, layers, vias):
-    """External partial inductances with opposing parallel barrel currents."""
-    lengths = [
-        abs(layers[v.end_layer_id].z_bottom_nm - layers[v.start_layer_id].z_bottom_nm) * 1e-9 for v in vias
-    ]
+def _via_pair(board, layers, paths):
+    """Use only the current-carrying barrel for self L, mutual L and DC resistance."""
+    vias = [v for v, _, _ in paths]
+    spans = [sorted((layers[start].z_bottom_nm, layers[end].z_bottom_nm)) for _, start, end in paths]
+    lengths = [(hi - lo) * 1e-9 for lo, hi in spans]
     radii = [v.drill_diameter_nm * 0.5e-9 for v in vias]
     inductance = sum(map(_partial, lengths, radii))
     if len(vias) == 2:
         a, b = [v.center for v in vias]
         spacing = math.hypot(a.x_nm - b.x_nm, a.y_nm - b.y_nm) * 1e-9
         _check(spacing > sum(radii), "Overlapping PDN vias")
-        spans = [sorted(layers[i].z_bottom_nm for i in (v.start_layer_id, v.end_layer_id)) for v in vias]
         overlap = max(0, min(s[1] for s in spans) - max(s[0] for s in spans))
         inductance -= 2 * _partial(overlap * 1e-9, spacing)
     rho = (board.stackup.via_plating_rho_pohm_m or board.stackup.default_copper_rho_pohm_m) * 1e-12
@@ -114,7 +117,7 @@ def _via_pair(board, layers, vias):
 def _plates(board, metal, nets, pads, layers):
     cap, paths = _plane_paths(board, metal, nets, layers)
     _check(paths, "No adjacent supply/return overlap for parallel plate model")
-    area, h, lower, upper = max(paths, key=lambda item: item[0])
+    area, h, targets = max(paths, key=lambda item: item[0])
     p, q = [pad.center for pad in pads]
     length = max(math.hypot(p.x_nm - q.x_nm, p.y_nm - q.y_nm), math.sqrt(area))
     squares = length**2 / area
@@ -123,29 +126,30 @@ def _plates(board, metal, nets, pads, layers):
         sum(
             (layer.copper_rho_pohm_m * 1e-12 if layer.copper_rho_pohm_m else rho)
             / (layer.thickness_nm * 1e-9)
-            for layer in (lower, upper)
+            for layer in targets
         )
         * squares
     )
     loop = mu_0 * h * 1e-9 * squares
     vias = []
     decaps = {cid for port in board.contract.pdn_ports for cid in port.decap_component_ids}
-    for net, pad in zip(nets, pads):
+    for net, pad, plane in zip(nets, pads, targets):
+        launch, target = pad.layer_ids[0], plane.layer_id
         candidates = [
             v
             for v in board.drills
-            if v.net_id == net and v.plating_thickness_nm > 0 and v.component_id not in decaps
+            if v.net_id == net
+            and v.plating_thickness_nm > 0
+            and v.component_id not in decaps
+            and drill_reaches(v, layers, launch)
+            and drill_reaches(v, layers, target)
         ]
         if candidates:
-            vias.append(
-                min(
-                    candidates,
-                    key=lambda v: (
-                        math.dist((v.center.x_nm, v.center.y_nm), (pad.center.x_nm, pad.center.y_nm)),
-                        v.drill_id,
-                    ),
-                )
-            )
+            via = min(candidates, key=lambda v: (math.dist(_point(v), _point(pad)), v.drill_id))
+            # The two-foil port model represents a full opposing via pair.
+            if len(layers) == 2:
+                launch, target = via.start_layer_id, via.end_layer_id
+            vias.append((via, launch, target))
     if len(vias) == 2:
         via_l, via_r = _via_pair(board, layers, vias)
         loop += via_l
@@ -160,9 +164,9 @@ def _decap_paths(board, port, pads, metal, layers, notes):
     if port.decap_component_ids:
         _, paths = _plane_paths(board, metal, nets, layers)
         if paths:
-            _, height, lower, upper = max(paths, key=lambda item: item[0])
+            _, height, targets = max(paths, key=lambda item: item[0])
         else:
-            lower, upper = [layers[p.layer_ids[0]] for p in pads]
+            targets = [layers[p.layer_ids[0]] for p in pads]
             height = math.dist(_point(pads[0]), _point(pads[1]))
             _check(height > 0, "No plane separation or coplanar port pitch")
             notes.append("No overlapping PDN planes. Spreading estimate uses coplanar port pitch.")
@@ -175,7 +179,7 @@ def _decap_paths(board, port, pads, metal, layers, notes):
             (foil.copper_rho_pohm_m or board.stackup.default_copper_rho_pohm_m)
             * 1e-12
             / (foil.thickness_nm * 1e-9 * scale)
-            for foil in (lower, upper)
+            for foil in targets
         )
         notes.append("Decap estimates use radial plane spreading and pad, fanout and via partial L.")
     components = {c.component_id: c for c in board.components}
@@ -190,31 +194,39 @@ def _decap_paths(board, port, pads, metal, layers, notes):
             _check(choices, f"No decap {cid} pad on net {net}")
             pad = min(choices, key=lambda p: (math.dist(_point(ic), _point(p)), p.pad_id))
             lands.append(pad)
-            candidates = [
-                v
-                for v in board.drills
-                if v.net_id == net
-                and v.plating_thickness_nm
-                and v.kind in ("via", "pth_pad")
-                and v.component_id in (None, cid)
-                and {v.start_layer_id, v.end_layer_id}.intersection(pad.layer_ids)
-            ]
+        pitch = math.dist(_point(lands[0]), _point(lands[1]))
+        for net, pad, plane in zip(nets, lands, targets):
+            target = plane.layer_id
+            launch = (max if comp.side == "top" else min)(
+                pad.layer_ids, key=lambda lid: layers[lid].z_bottom_nm
+            )
+            direct = (
+                target in pad.layer_ids
+                and metal.get((target, net), sh.Polygon()).intersection(pad_footprint(pad)).area > 0
+            )
+            candidates = []
+            for v in board.drills:
+                if (
+                    v.net_id != net
+                    or not v.plating_thickness_nm
+                    or v.kind not in ("via", "pth_pad")
+                    or v.component_id not in (None, cid)
+                    or not drill_reaches(v, layers, launch)
+                    or not drill_reaches(v, layers, target)
+                ):
+                    continue
+                distance = math.dist(_point(v), _point(pad))
+                linked = v.drill_id == pad.drill_id or v.pad_id == pad.pad_id
+                owned = v.component_id == cid
+                if not owned and (distance > max(3_000_000, 2 * pitch) or (direct and not linked)):
+                    continue
+                candidates.append((not linked, not owned, distance, v.drill_id, v))
             if candidates:
-                vias.append(
-                    min(
-                        candidates,
-                        key=lambda v: (
-                            v.drill_id != pad.drill_id,
-                            math.dist(_point(v), _point(pad)),
-                            v.drill_id,
-                        ),
-                    )
-                )
-                # External partial L of the lateral pad-to-via fanout. A
-                # via-in-pad has no additional exposed lead length.
+                _, _, distance, _, via = min(candidates)
+                vias.append((via, launch, target))
+                # A via-in-pad has no exposed lateral lead.
                 radius = min(pad.width_nm, pad.height_nm) / 2
-                lead = max(0.0, math.dist(_point(pad), _point(vias[-1])) - radius)
-                lead_l += _partial(lead * 1e-9, radius * 1e-9)
+                lead_l += _partial(max(0, distance - radius) * 1e-9, radius * 1e-9)
         # Each end contributes one radial sheet integral dr/(2*pi*r).
         # A finite injection radius regularizes coincident ports.
         distance = math.fsum(math.dist(_point(a), _point(b)) for a, b in zip(lands, pads)) / 2
@@ -222,13 +234,12 @@ def _decap_paths(board, port, pads, metal, layers, notes):
         ic_radius = min(math.sqrt(polygon(p.polygon).area / math.pi) for p in pads)
         squares = (math.log1p(distance / radius) + math.log1p(distance / ic_radius)) / (2 * math.pi)
         via_l, via_r = _via_pair(board, layers, vias)
-        pitch = math.dist(_point(lands[0]), _point(lands[1]))
         mounting[cid] = via_l + lead_l + _partial(pitch * 1e-9, radius * 1e-9)
         spreading[cid] = mu_0 * height * 1e-9 * squares
         resistance[cid] = sheet_r * squares + via_r
         notes.append(
-            f"Decap {cid}: mean pad distance {distance:.9g} nm, nearest plated drills "
-            f"{[v.drill_id for v in vias]}, spreading R includes barrel resistance."
+            f"Decap {cid}: mean pad distance {distance:.9g} nm, active drill paths (id, pad layer, plane layer) "
+            f"{[(v.drill_id, start, end) for v, start, end in vias]}, spreading R includes barrel resistance."
         )
     return dict(
         decap_mounting_inductance_h=mounting,

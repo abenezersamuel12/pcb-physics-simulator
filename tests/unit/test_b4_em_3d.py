@@ -1305,6 +1305,183 @@ def test_b2_tight_pitch_pth(shape, width, height, pitch):
         assert result.c_diff_f > 0 and result.l_loop_h > 0
 
 
+def _routed_microstrip(width=360000):
+    b, _ = coupon(line=True)
+    b = b.model_copy(update={"source_format": "kicad"})
+    b.contract.si_routes[0] = b.contract.si_routes[0].model_copy(
+        update={"length_nm": 50 * MM, "trace_width_nm": width}
+    )
+    b.copper[0] = ir.CopperPrimitive(
+        primitive_id=1,
+        layer_id=1,
+        net_id=1,
+        kind="track",
+        start=point(1, 1),
+        end=point(51, 1),
+        width_nm=width,
+    )
+    for cid, (net, x, y) in enumerate([(1, 1, 1), (1, 51, 1), (2, 1, 1.48)], 1):
+        center = point(x, y)
+        pad = ir.PadSpec(
+            component_id=cid,
+            pad_id=cid,
+            logical_pin_group_id=cid,
+            pin_id=cid,
+            pin_number="1",
+            net_id=net,
+            layer_ids=[1],
+            center=center,
+            shape="rect",
+            width_nm=300000,
+            height_nm=300000,
+        )
+        b.components.append(
+            ir.ComponentInstance(
+                component_id=cid,
+                refdes=f"J{cid}",
+                part_id="test",
+                side="top",
+                center=center,
+                pads=[pad],
+            )
+        )
+    return b
+
+
+@pytest.mark.parametrize("pour", [False, True])
+def test_b2_si_ground_requires_sustained_coplanar_copper(pour):
+    b = _routed_microstrip()
+    if pour:
+        b.copper.append(
+            ir.CopperPrimitive(
+                primitive_id=4,
+                kind="pad",
+                net_id=2,
+                layer_id=1,
+                polygon=rect(0.85, 1.33, 1.15, 1.63).exterior,
+            )
+        )
+        b.copper.append(
+            ir.CopperPrimitive(
+                primitive_id=3,
+                kind="pour",
+                net_id=2,
+                layer_id=1,
+                polygon=rect(0, 1.68, 52, 2).exterior,
+            )
+        )
+    b, k = _compile_port_board(b)
+    (row,) = si.extract_si_lines(b, k)
+    assert row.verdict == Verdict.VERIFIED
+    if pour:
+        assert row.cbcpw_2h_z0_ohm == pytest.approx(si.analytical_cbcpw_z0(0.36, 0.5, 0.2, 4.3))
+    else:
+        assert row.cbcpw_2h_z0_ohm is None
+        assert row.z0_ohm == pytest.approx(50, abs=0.5)
+        coarse = si.solve_2d_tem_cross_section(0.36, 0.2, 4.3, thickness_m=0.035, resolution=24)
+        assert row.z0_error_bounds.e_numerical == pytest.approx(abs(row.z0_ohm - coarse.z0_ohm))
+
+
+def test_b2_si_isolated_via_lands_and_short_ground_stub_are_not_coplanar_rails():
+    b = _routed_microstrip()
+    for i in range(1, 10):
+        b.drills.append(
+            ir.DrillHole(
+                drill_id=i,
+                kind="via",
+                net_id=2,
+                center=point(1 + 5 * i, 1.48),
+                drill_diameter_nm=100000,
+                pad_diameter_nm=300000,
+                plating_thickness_nm=25000,
+                start_layer_id=1,
+                end_layer_id=2,
+            )
+        )
+    b, k = _compile_port_board(b)
+    assert si._geometry(b, k, b.contract.si_routes[0], [])[3] is None
+    b.copper.append(
+        ir.CopperPrimitive(
+            primitive_id=3,
+            kind="track",
+            net_id=2,
+            layer_id=1,
+            width_nm=100000,
+            start=point(25, 1.48),
+            end=point(27, 1.48),
+        )
+    )
+    b, k = _compile_port_board(b)
+    assert si._geometry(b, k, b.contract.si_routes[0], [])[3] is None
+
+
+@pytest.mark.parametrize("kind", ["pad", "pour", "fill", None])
+def test_b2_si_no_routed_signal(kind):
+    b = _routed_microstrip()
+    if kind is None:
+        # Leave only an elongated component pad in the canonical signal copper.
+        b.components[1:] = []
+        pads = b.components[0].pads
+        pads[0] = pads[0].model_copy(update={"width_nm": 900000})
+        b.copper.clear()
+    else:
+        b.components.clear()
+        b.copper[0] = ir.CopperPrimitive(
+            primitive_id=1,
+            layer_id=1,
+            net_id=1,
+            kind=kind,
+            polygon=rect(1, 0.82, 51, 1.18).exterior,
+        )
+    b, k = _compile_port_board(b)
+    with pytest.raises(AssumptionViolation, match="Missing trace geometry"):
+        si.extract_si_lines(b, k)
+
+
+@pytest.mark.parametrize("kind", ["track", "pour"])
+def test_b2_si_overlapping_tracks_use_contiguous_physical_width(kind):
+    b = _routed_microstrip(100000)
+    if kind == "track":
+        overlap = b.copper[0].model_copy(
+            update={"primitive_id": 3, "start": point(1, 1.05), "end": point(51, 1.05)}
+        )
+    else:
+        overlap = ir.CopperPrimitive(
+            primitive_id=3, kind="pour", layer_id=1, net_id=1, polygon=rect(1, 1, 51, 1.1).exterior
+        )
+    b.copper.append(overlap)
+    (wide,) = si.extract_si_lines(*_compile_port_board(b))
+    (narrow,) = si.extract_si_lines(*_compile_port_board(_routed_microstrip(100000)))
+    (control,) = si.extract_si_lines(*_compile_port_board(_routed_microstrip(150000)))
+    assert wide.z0_ohm < narrow.z0_ohm
+    assert wide.z0_ohm == pytest.approx(control.z0_ohm)
+    assert wide.delay_ps == pytest.approx(control.delay_ps)
+
+
+def test_b2_si_concentric_arcs_follow_normal_and_share_one_sweep():
+    b = _routed_microstrip(100000)
+    b.components.clear()
+    for i, radius in enumerate((0.60, 0.65)):
+        arc = ir.CopperPrimitive(
+            primitive_id=1 + 2 * i,
+            kind="arc",
+            layer_id=1,
+            net_id=1,
+            width_nm=100000,
+            start=point(1.6 - radius, 1),
+            mid=point(1.6, 1 + radius),
+            end=point(1.6 + radius, 1),
+        )
+        if i:
+            b.copper.append(arc)
+        else:
+            b.copper[0] = arc
+    b, k = _compile_port_board(b)
+    width, length, *_ = si._geometry(b, k, b.contract.si_routes[0], [])
+    assert width == pytest.approx(150000, abs=200)  # faceted B2 arc
+    assert length == pytest.approx(math.pi * 625000)
+
+
 def test_si_layout_edits_override_frozen_contract():
     b, k = coupon(line=True)
     track = ir.CopperPrimitive(
@@ -1432,7 +1609,7 @@ def test_unrelated_metal_is_not_a_reference(magnetic, tmp_path):
     assert attrs == ([2, 3, 4, 5] if magnetic else [2])
 
 
-def test_decap_spreading_and_mounting_geometry():
+def _decap_coupon():
     b, k = elongated(50)
     b.contract.pdn_ports[0].decap_component_ids.extend([3, 4])
     for cid, x in [(3, 3), (4, 43)]:
@@ -1469,6 +1646,50 @@ def test_decap_spreading_and_mounting_geometry():
                     end_layer_id=2,
                 )
             )
+    return b, k
+
+
+@pytest.mark.parametrize("offset", [0.8, 42])
+def test_direct_plane_decap_ignores_unrelated_vcc_via(offset):
+    b, k = _decap_coupon()
+    b.contract.pdn_ports[0].decap_component_ids[:] = [3]
+    supply, ground = b.drills[:2]
+    unrelated = supply.model_copy(update={"component_id": None, "center": point(2.7 + offset, 1)})
+    b.drills[:] = [ground]
+    baseline = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+    b.drills.append(unrelated)
+    row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+    assert row.decap_mounting_inductance_h[3] == pytest.approx(0.22e-9, abs=0.01e-9)
+    assert row.decap_mounting_inductance_h == baseline.decap_mounting_inductance_h
+    assert row.decap_spreading_resistance_ohm == baseline.decap_spreading_resistance_ohm
+
+
+def test_decap_fanout_is_local_and_uses_active_span():
+    b, k = _decap_coupon()
+    b.contract.pdn_ports[0].decap_component_ids[:] = [3]
+    b.stackup.layers[:] = _four_foil_port(tied=False)[0].stackup.layers
+    # Route top-side pads to L2 supply and L3 return. Through tails on L4 are idle.
+    metal = {(2, 1): sh.box(0, 0, 50 * MM, 2 * MM), (3, 2): sh.box(0, 0, 50 * MM, 2 * MM)}
+    layers = {s.layer_id: s for s in b.stackup.layers if s.kind == "copper"}
+    pads = k.topology.resolved_terminals
+
+    def estimate(drills):
+        b.drills[:] = drills
+        return pdn._decap_paths(b, b.contract.pdn_ports[0], pads, metal, layers, [])
+
+    supply, ground = [v.model_copy(update={"component_id": None, "end_layer_id": 4}) for v in b.drills[:2]]
+    through = estimate([supply, ground])
+    blind = estimate(
+        [supply.model_copy(update={"end_layer_id": 2}), ground.model_copy(update={"end_layer_id": 3})]
+    )
+    assert through == blind
+    remote = estimate([supply.model_copy(update={"center": point(44.7, 1)}), ground])
+    assert remote == estimate([ground])
+    assert through["decap_mounting_inductance_h"][3] > remote["decap_mounting_inductance_h"][3]
+
+
+def test_decap_spreading_and_mounting_geometry():
+    b, k = _decap_coupon()
     row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
     assert row.decap_spreading_inductance_h[4] > row.decap_spreading_inductance_h[3] > 0
     assert row.decap_spreading_resistance_ohm[4] > row.decap_spreading_resistance_ohm[3] > 0

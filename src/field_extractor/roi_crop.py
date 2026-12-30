@@ -3,6 +3,7 @@
 from math import isqrt
 
 import shapely as sh
+from shapely.affinity import rotate
 
 from schemas.errors import AssumptionViolation, FidelityMode, HypothesisId
 from schemas.field_model import CropBoxNm
@@ -158,6 +159,30 @@ def polygon(p):
         return [(v.x_nm, v.y_nm) for v in r]
 
     return sh.Polygon(coords(p.exterior), [coords(h) for h in p.holes])
+
+
+def pad_footprint(pad):
+    """Physical land in nm, using the same facet counts as the fab view."""
+    if pad.polygon:
+        return sh.Polygon([(p.x_nm, p.y_nm) for p in pad.polygon])
+    _require(pad.shape != "polygon")
+    x, y = pad.center.x_nm, pad.center.y_nm
+    a, b = pad.width_nm / 2, pad.height_nm / 2
+    if pad.shape == "circle" or (pad.shape == "oval" and a == b):
+        face = sh.Point(x, y).buffer(a, quad_segs=12)
+    else:
+        r = min(a, b) * {"rect": 0, "oval": 1, "roundrect": 0.5}[pad.shape]
+        face = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
+        if r:
+            face = face.convex_hull.buffer(r, quad_segs=10)
+        face = rotate(face, pad.rotation_mdeg / 1000, origin=(x, y))
+    return sh.set_precision(face, 1)
+
+
+def drill_reaches(drill, layers, lid):
+    """Layer IDs need not be in stack order. Include internal barrel contacts."""
+    lo, hi = sorted(layers[i].z_bottom_nm for i in (drill.start_layer_id, drill.end_layer_id))
+    return lo <= layers[lid].z_bottom_nm <= hi
 
 
 def sheets(canonical, *, before_drilling=False, match_barrels=False):

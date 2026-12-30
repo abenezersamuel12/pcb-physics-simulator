@@ -10,7 +10,7 @@ from scipy.special import ellipk
 from skfem import Basis, ElementTriP1, MeshTri, asm, condense, solve
 from skfem.models.poisson import laplace
 
-from .roi_crop import loss_tangent, polygon
+from .roi_crop import drill_reaches, loss_tangent, pad_footprint, polygon
 from schemas.errors import FidelityMode, AssumptionViolation, HypothesisId, Verdict
 from schemas.field_model import SiLineExtraction, ErrorDecomposition
 
@@ -89,7 +89,10 @@ def solve_2d_tem_cross_section(
     xs = _axis([0, inner, edge, last, last + 32], resolution)
     ys = _axis([-1, 0, t, top], resolution)
     mesh = MeshTri.init_tensor(xs, ys)
-    basis = Basis(mesh, ElementTriP1())
+    # P1 gradients are constant on each triangle. A single centroid with
+    # reference-triangle area 1/2 integrates the stiffness exactly.
+    centroid = (np.full((2, 1), 1 / 3), np.array([0.5]))
+    basis = Basis(mesh, ElementTriP1(), quadrature=centroid)
     x, y = mesh.p
     foil = (y >= 0) & (y <= t)
     signal = foil & (x >= inner) & (x <= edge)
@@ -108,7 +111,9 @@ def solve_2d_tem_cross_section(
         fixed = np.flatnonzero(signal | gnd | ((x == 0) & odd))
         caps = []
         for matrix in (vacuum, loaded):
-            potential = solve(*condense(matrix, x=signal.astype(float), D=fixed, b=np.zeros(x.size)))
+            # Symmetric minimum-degree ordering reduces fill on both TEM meshes.
+            system = condense(matrix, x=signal.astype(float), D=fixed, b=np.zeros(x.size))
+            potential = solve(*system, permc_spec="MMD_AT_PLUS_A")
             energy = np.sum(potential * (matrix @ potential))
             _check(
                 np.isfinite(energy) and energy > 0 and np.max(abs(potential)) < 1.00001,
@@ -131,7 +136,7 @@ def _xy(points):
 
 
 def _track(p):
-    """Return footprint and exact centreline length, including major circular arcs."""
+    """Return centreline and exact length, including major circular arcs."""
     _check(p.start and p.end and p.width_nm, "Incomplete trace dimensions")
     line = sh.LineString(_xy([p.start, p.end]))
     length = line.length
@@ -150,13 +155,91 @@ def _track(p):
         angles = np.linspace(start, start + sweep, 1 + max(16, int(abs(sweep) * 180)))
         line = sh.LineString(center + radius * np.c_[np.cos(angles), np.sin(angles)])
     _check(length > 0, "Zero-length trace")
-    return line.buffer(p.width_nm / 2), length
+    return line, length
 
 
 def _shape(p):
     if p.polygon:
         return sh.Polygon(_xy(p.polygon), [_xy(h) for h in p.holes])
-    return _track(p)[0]
+    return _track(p)[0].buffer(p.width_nm / 2)
+
+
+def _land_mask(board, primitives, net, lid):
+    layers = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
+    lands = [_shape(p) for p in primitives if p.kind == "pad" and p.polygon]
+    lands.extend(
+        pad_footprint(p)
+        for comp in board.components
+        for p in comp.pads
+        if p.net_id == net and lid in p.layer_ids
+    )
+    lands.extend(
+        sh.Point(d.center.x_nm, d.center.y_nm).buffer(d.pad_diameter_nm / 2, quad_segs=12)
+        for d in board.drills
+        if d.net_id == net and d.pad_diameter_nm and drill_reaches(d, layers, lid)
+    )
+    # Cover integer rounding at the faceted boundary too.
+    return sh.union_all(lands).buffer(1)
+
+
+def _sections(line, nominal, physical, ground):
+    """Cut only the connected strip containing each centreline sample."""
+    # Exclude launches. Local tangents also handle major arcs and rotated lines.
+    stations = np.linspace(0.1, 0.9, 9)
+
+    def positions(t):
+        return sh.get_coordinates(sh.line_interpolate_point(line, t, normalized=True))
+
+    tangent = positions(stations + 1e-4) - positions(stations - 1e-4)
+    normals = tangent[:, ::-1] * [-1, 1] / np.linalg.norm(tangent, axis=1)[:, None]
+    reach = max(1_000_000, 5 * nominal)
+    extent = reach + nominal
+    if not physical.is_empty:
+        x, y, X, Y = physical.bounds
+        extent = max(extent, hypot(X - x, Y - y))
+    widths, gaps = [], []
+    for xy, normal in zip(positions(stations), normals):
+        center = sh.Point(xy)
+        strip = sh.LineString([xy - normal * nominal / 2, xy + normal * nominal / 2])
+        if not physical.is_empty:
+            ray = sh.LineString([xy - normal * extent, xy + normal * extent])
+            for part in sh.get_parts(physical.intersection(ray)):
+                if part.length and part.distance(center) < 1:
+                    if part.length > 1.05 * nominal:
+                        strip = part
+                    break
+        widths.append(strip.length)
+        gap = np.inf
+        if not ground.is_empty:
+            span = strip.length + reach
+            cut = ground.intersection(sh.LineString([xy - normal * span, xy + normal * span]))
+            if not cut.is_empty:
+                gap = strip.distance(cut)
+        gaps.append(gap if gap <= reach else np.inf)
+    return float(np.median(widths)), gaps
+
+
+def _route_length(tracks, lines, lengths):
+    # Parallel overlapping strokes share the longitudinal run. Count it once.
+    if len(tracks) == 1:
+        return lengths[0]
+    if all(p.kind == "track" for p in tracks):
+        ends = np.array([_xy([p.start, p.end]) for p in tracks], dtype=float)
+        directions = ends[:, 1] - ends[:, 0]
+        axis = directions[0] / lengths[0]
+        if np.all(np.abs(directions @ [-axis[1], axis[0]]) < 1):
+            return min(sum(lengths), np.ptp((ends - ends[0, 0]) @ axis))
+    # For coextensive arcs use the middle radius. Require overlap along the
+    # entire sweep, not just a common endpoint between successive bends.
+    elif all(p.kind == "arc" for p in tracks):
+        i = min(range(len(tracks)), key=lambda j: (lengths[j], tracks[j].primitive_id))
+        if all(
+            sh.hausdorff_distance(lines[i], line) < (tracks[i].width_nm + p.width_nm) / 2
+            for p, line in zip(tracks, lines)
+            if p is not tracks[i]
+        ):
+            return (min(lengths) + max(lengths)) / 2
+    return sum(lengths)
 
 
 def _geometry(board, canonical, route, notes):
@@ -173,30 +256,64 @@ def _geometry(board, canonical, route, notes):
             [polygon(p) for r in regions if r.layer_id == layer and r.net_id == net for p in r.polygons]
         )
 
+    grounds = []
+    for net in sorted(refs):
+        primitives = raw(net)
+        pieces = [
+            _shape(p) for p in primitives if p.kind != "pad" and (p.polygon or p.kind in ("track", "arc"))
+        ]
+        face = sh.union_all(pieces) if pieces else copper(net, lid)
+        grounds.append(face.difference(_land_mask(board, primitives, net, lid)))
+    ground = sh.union_all(grounds)
+    gap_samples = []
+
+    def sample(line, width, length, physical):
+        measured, gaps = _sections(line, width, physical, ground)
+        gap_samples.extend((gap, length / len(gaps)) for gap in gaps)
+        if measured > 1.05 * width:
+            note = f"Post-drill normal width {measured:.9g} nm exceeds nominal {width} nm."
+            if note not in notes:
+                notes.append(note)
+            return measured
+        return width
+
     def trace(net):
         primitives = raw(net)
-        tracks = [p for p in primitives if p.kind in ("track", "arc") and p.start and p.end]
+        tracks = [p for p in primitives if p.kind in ("track", "arc")]
         if tracks:
-            parts, lengths = zip(*map(_track, tracks))
-            path = sh.union_all(parts)
+            lines, lengths = zip(*map(_track, tracks))
+            path = sh.union_all([line.buffer(p.width_nm / 2) for line, p in zip(lines, tracks)])
             _check(path.geom_type == "Polygon", "Disconnected trace segments on SI layer")
-            if len({p.width_nm for p in tracks}) > 1:
+            physical = copper(net, lid).difference(_land_mask(board, primitives, net, lid))
+            widths = [
+                sample(line, p.width_nm, length, physical) for line, p, length in zip(lines, tracks, lengths)
+            ]
+            if np.ptp(widths) > 1:
                 notes.append("Nonuniform trace. Uniform TEM uses length-weighted width.")
-            return path, np.average([p.width_nm for p in tracks], weights=lengths), sum(lengths)
-        # Prefer editable primitives over a stale canonical polygon after a layout edit.
-        shapes = [_shape(p) for p in primitives if p.kind != "pad" and p.polygon]
-        path = sh.union_all(shapes) if shapes else copper(net, lid)
+            return path, np.average(widths, weights=lengths), _route_length(tracks, lines, lengths)
+
+        # Only explicit trace regions may stand in for strokes. Do not promote
+        # pads, fills or pours to routes based on their aspect ratio.
+        if primitives:
+            path = sh.union_all([_shape(p) for p in primitives if p.kind == "region" and p.polygon])
+        else:
+            path = copper(net, lid).difference(_land_mask(board, primitives, net, lid))
         if path.is_empty:
             return None
         box = path.envelope if path.equals(path.envelope) else path.minimum_rotated_rectangle
-        edges = np.linalg.norm(np.diff(np.array(box.exterior.coords), axis=0), axis=1)
+        vertices = np.array(box.exterior.coords)
+        edges = np.linalg.norm(np.diff(vertices, axis=0), axis=1)
         width, length = min(edges), max(edges)
-        if length <= width * 1.001 and all(p.kind in ("pour", "fill") for p in primitives):
-            return None  # A synthetic plane coupon is not a routed line.
+        if length <= width * 1.001:
+            return None
         _check(
             path.geom_type == "Polygon" and path.area >= 0.95 * box.area,
             "Nonuniform SI polygon needs track or arc centrelines",
         )
+        midpoints = (vertices[1:] + vertices[:-1]) / 2
+        i = int(np.argmin(edges))
+        line = sh.LineString([midpoints[i], midpoints[(i + 2) % 4]])
+        sample(line, width, length, sh.Polygon())
         return path, width, length
 
     nets = [route.net_id]
@@ -220,16 +337,20 @@ def _geometry(board, canonical, route, notes):
     spacing = paths[0].distance(paths[1]) if len(paths) == 2 else None
     if len(paths) == 2 and (np.ptp(widths) > 1 or np.ptp(lengths) > 1):
         notes.append("Asymmetric pair. Symmetric TEM uses mean width and length.")
-    grounds = []
-    for net in sorted(refs):
-        pieces = [_shape(p) for p in raw(net) if p.polygon or p.kind in ("track", "arc")]
-        grounds.append(sh.union_all(pieces) if pieces else copper(net, lid))
-    ground = sh.union_all(grounds)
-    gap = None if ground.is_empty else min(path.distance(ground) for path in paths)
+    _check(all(not path.intersects(ground) for path in paths), "Coplanar reference touches signal")
+    # A length-weighted median requires nearby metal over at least half the
+    # sampled interior. A short stub cannot define a uniform CBCPW section.
+    gap = None
+    remaining = sum(weight for _, weight in gap_samples) / 2
+    for distance, weight in sorted(gap_samples):
+        remaining -= weight
+        if remaining <= 0:
+            gap = distance if np.isfinite(distance) else None
+            break
     _check(gap is None or gap > 0, "Coplanar reference touches signal")
     notes.append(
         f"Measured nm: width={np.mean(widths):.9g}, length={np.mean(lengths):.9g}, "
-        f"minimum pair spacing={spacing}, minimum ground gap={gap}."
+        f"minimum pair spacing={spacing}, interior ground gap={gap}."
     )
     return np.mean(widths), np.mean(lengths), spacing, gap, paths, refs
 
@@ -339,15 +460,16 @@ def _extract(board, canonical, route, mode):
     pair = route.companion_net_id is not None
     _check(not pair or spacing, "Missing pair spacing or touching differential traces")
     gap = (gap_nm + removed) * 1e-9 if gap_nm else None
-    section = solve_2d_tem_cross_section(
-        w,
-        h,
-        er,
+    dimensions = dict(
         thickness_m=t,
         coplanar_gap_m=gap,
         spacing_m=(spacing + removed) * 1e-9 if pair else None,
         upper_h_m=upper,
     )
+    coarse = solve_2d_tem_cross_section(w, h, er, resolution=24, **dimensions)
+    section = solve_2d_tem_cross_section(w, h, er, resolution=48, **dimensions)
+    numerical = abs(section.z0_ohm - coarse.z0_ohm)
+    notes.append(f"TEM mesh 24/48 absolute Z0 change {numerical:.9g} ohm.")
     f = np.linspace(route.freq_start_hz, route.freq_stop_hz, route.freq_points)
     omega = 2 * pi * f
     rho = (signal.copper_rho_pohm_m or board.stackup.default_copper_rho_pohm_m) * 1e-12
@@ -372,7 +494,7 @@ def _extract(board, canonical, route, mode):
         return (20 * np.log10(np.maximum(1e-15, abs(s)))).tolist()
 
     z = section.z0_ohm
-    errors = [0.01 * z, 0.03 * z, (0.5 if broken else 0.03) * z, uncertainty * z]
+    errors = [numerical, 0.03 * z, (0.5 if broken else 0.03) * z, uncertainty * z]
     return SiLineExtraction(
         route_id=route.route_id,
         observable_key=f"si:{route.route_id}",
