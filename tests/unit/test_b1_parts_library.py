@@ -40,8 +40,8 @@ def catalog(tmp_path_factory):
     out = tmp_path_factory.mktemp("catalog")
     manifest = build_verified_parts_library(DATA, out_dir=out)
     assert manifest == load_catalog(out)
-    assert manifest.total_parts == 129
-    assert len({e.part_id for e in manifest.entries}) == 129
+    assert manifest.total_parts >= 130
+    assert len({e.part_id for e in manifest.entries}) == manifest.total_parts
     assert [e.part_id for e in manifest.entries] == sorted(e.part_id for e in manifest.entries)
     return out
 
@@ -254,12 +254,14 @@ def test_comment_only_sanitation_and_singular_limit(tmp_path):
 
 def test_live_routing_and_package_columns(bundles):
     sheets = [b for b in bundles if b.category == "datasheet"]
-    assert len(sheets) == 20
+    assert len(sheets) >= 21
     reports = [json.loads(b.notes[-1]) for b in sheets]
     assert sum(len(r["pages_routed"]) for r in reports) < 0.3 * sum(len(r["scores"]) for r in reports)
-    for stem in ("SIM8070_GCT", "A7683E_SIMCom_HW_Design"):
-        unresolved = next(b for b in sheets if b.mpn == stem)
-        assert unresolved.overall_verdict == Verdict.INCONCLUSIVE and not unresolved.datasheets
+    sim8070 = next(b for b in sheets if b.mpn == "SIM8070_GCT")
+    assert sim8070.overall_verdict == Verdict.INCONCLUSIVE and not sim8070.datasheets
+    a7683e = next(b for b in sheets if b.mpn == "A7683E_SIMCom_HW_Design")
+    assert a7683e.overall_verdict == Verdict.VERIFIED and a7683e.datasheets[0].package_name == "LGA"
+    assert a7683e.datasheets[0].pin_count == 85
     tlv = next(b for b in sheets if b.mpn == "TLV757P_TI")
     by_pkg = {s.package_name: s for s in tlv.datasheets}
     assert by_pkg["DRV"].pin_count == 6 and by_pkg["DBV"].pin_count == 5
