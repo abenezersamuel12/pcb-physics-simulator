@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from schemas.tokens import StrictProvenanceTier, StrictSchemaModel, StrictVerdict
 
@@ -41,6 +41,13 @@ class SubcktPinBinding(StrictSchemaModel):
     role: str = Field(min_length=1)
     package_pin_numbers: list[str] = Field(default_factory=list)
     unit_index: int = Field(default=1, ge=1)
+    reference_kind: Literal["package_pin", "spice_ground_ref"] = "package_pin"
+
+    @model_validator(mode="after")
+    def validate_ground_reference(self) -> SubcktPinBinding:
+        if self.reference_kind == "spice_ground_ref" and self.package_pin_numbers:
+            raise ValueError("spice_ground_ref requires empty package_pin_numbers")
+        return self
 
 
 class DatasheetSpec(StrictSchemaModel):
@@ -87,6 +94,9 @@ class DatasheetSpec(StrictSchemaModel):
     operating_temp_max_k: float | None = Field(default=None, gt=0.0)
     max_current_a: float | None = Field(default=None, gt=0.0)
     max_voltage_v: float | None = Field(default=None, gt=0.0)
+    rating_scope: Literal["variant_exact", "family_envelope", "unspecified"] = "unspecified"
+    withstand_voltage_v: float | None = Field(default=None, gt=0.0)
+    variant_ratings: dict[str, dict[str, float]] = Field(default_factory=dict)
     rds_on_ohm: float | None = Field(default=None, gt=0.0)
     esr_ohm: float | None = Field(default=None, ge=0.0)
     nominal_capacitance_f: float | None = Field(default=None, gt=0.0)
@@ -105,6 +115,9 @@ class SpiceModelSpec(StrictSchemaModel):
     pin_bindings: list[SubcktPinBinding] = Field(default_factory=list)
     pin_binding_verified: bool = False
     transitive_closure_files: list[str] = Field(default_factory=list)
+    transitive_closure_sha256: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(
+        default_factory=dict
+    )
     security_scan_passed: bool
     security_flags: list[str] = Field(default_factory=list)
     ngspice_version: str = Field(min_length=1)

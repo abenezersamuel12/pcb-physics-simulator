@@ -170,6 +170,9 @@ class ThermalFieldExtraction(StrictSchemaModel):
     total_input_power_w: float = Field(default=0.0, ge=0.0)
     total_dissipated_power_w: float = Field(default=0.0, ge=0.0)
     energy_balance_residual: float = Field(default=0.0, ge=0.0)
+    air_mass_balance_residual: float | None = Field(default=None, ge=0.0)
+    air_enthalpy_residual: float | None = Field(default=None, ge=0.0)
+    enclosure_internal_air_temp_k: float | None = Field(default=None, gt=0.0)
     pad_temperatures_k: dict[str, float] = Field(default_factory=dict)
     r_theta_board_k_per_w: dict[str, float] = Field(default_factory=dict)
     spatial_temp_map_k: list[SpatialTempCell] = Field(default_factory=list)
@@ -255,6 +258,10 @@ class RfExtraction(StrictSchemaModel):
     freqs_hz: list[float] = Field(default_factory=list)
     s11_db: list[float] = Field(default_factory=list)
     s21_db: list[float] = Field(default_factory=list)
+    s11_re: list[float] = Field(default_factory=list)
+    s11_im: list[float] = Field(default_factory=list)
+    s21_re: list[float] = Field(default_factory=list)
+    s21_im: list[float] = Field(default_factory=list)
     f_res_ghz: float | None = Field(default=None, gt=0.0)
     s11_min_db: float | None = None
     directivity_dbi: float | None = None

@@ -311,6 +311,7 @@ WITNESS_API = {
     "preflight_library.easyeda_importer",
     "preflight_library.kicad_gerber_importer",
     "preflight_library.parts_query",
+    "preflight_library.operating_contract",
     "preflight_library.terminals",
 }
 

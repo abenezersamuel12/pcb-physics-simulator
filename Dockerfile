@@ -55,13 +55,14 @@ RUN set -eu; \
     chmod 755 /opt/ibischk/bin/ibischk7_64; \
     rm -f /tmp/ibischk7.zip
 
-# --- Stage 3: Build pinned ElmerSolver (CHOLMOD + SPQR + HeatSolve/StatCurrentSolve) ---
+# --- Stage 3: Build pinned ElmerSolver (CHOLMOD + SPQR + FlowSolve/HeatSolve/StatCurrentSolve) ---
 FROM base-py AS builder-elmer
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       ca-certificates curl build-essential gfortran cmake ninja-build \
       libblas-dev liblapack-dev libsuitesparse-dev \
     && rm -rf /var/lib/apt/lists/*
+ARG ELMER_BUILD_JOBS=4
 RUN set -eu; \
     curl --fail --location --retry 3 \
       https://codeload.github.com/ElmerCSC/elmerfem/tar.gz/5a8de867068be0568f09af40fb90fee300dfbede \
@@ -70,7 +71,7 @@ RUN set -eu; \
     mkdir /opt/elmer-source; \
     tar xzf /tmp/elmer.tar.gz -C /opt/elmer-source --strip-components=1; \
     rm -f /tmp/elmer.tar.gz; \
-    modules="HeatSolve;HeatSolveVec;FluxSolver;SaveData;ResultOutputSolve"; \
+    modules="FlowSolve;HeatSolve;HeatSolveVec;FluxSolver;SaveData;ResultOutputSolve"; \
     if [ -f /opt/elmer-source/fem/src/modules/StatCurrentSolve.F90 ]; then \
       modules="${modules};StatCurrentSolve"; \
     fi; \
@@ -81,7 +82,7 @@ RUN set -eu; \
       -DCHOLMOD_LIBRARY=/usr/lib/$(gcc -dumpmachine)/libcholmod.so \
       -DSPQR_LIBRARY=/usr/lib/$(gcc -dumpmachine)/libspqr.so \
       "-DINCLUDE_ELMER_MODULES=${modules}" -DBUILD_TESTING=OFF -DHAVE_QP=OFF; \
-    cmake --build /tmp/build --parallel "$(nproc)"; \
+    cmake --build /tmp/build --parallel "${ELMER_BUILD_JOBS}"; \
     cmake --install /tmp/build; \
     mkdir -p /opt/elmer/share/doc/elmer; \
     cp -f /opt/elmer-source/LICENSE* /opt/elmer-source/COPYING* /opt/elmer/share/doc/elmer/ 2>/dev/null || true; \
@@ -197,11 +198,13 @@ WORKDIR /tmp
 USER 65534:65534
 CMD ["python3", "-c", "print('blank-slate-pcb-sim m1 ready')"]
 
+#   docker build --target m2 -t blank-slate-pcb-sim:m4 .
 # --- Target m2: Full Milestone 2 multiphysics offline image ---
 FROM runtime-base AS m2
 COPY --from=builder-elmer /opt/elmer /opt/elmer
 COPY --from=builder-openems /opt/openems /opt/openems
 RUN ln -sf /opt/elmer/bin/ElmerSolver /usr/local/bin/ElmerSolver && \
+    if [ -x /opt/elmer/bin/ViewFactors ]; then ln -sf /opt/elmer/bin/ViewFactors /usr/local/bin/ViewFactors; fi && \
     ln -sf /opt/openems/bin/openEMS /usr/local/bin/openEMS && \
     ln -sf /opt/openems/bin/nf2ff /usr/local/bin/nf2ff
 ENV PATH=/opt/elmer/bin:$PATH \
@@ -215,6 +218,9 @@ COPY src/ src/
 RUN pip install --no-index --no-deps --no-build-isolation . && rm -rf /app/build /app/*.egg-info
 RUN --network=none set -eu; \
     python3 -c 'import ctypes, gmsh, skfem, skrf, shapely, pydantic, gerbonara, PIL, yaml, h5py, palace_solver; lib = ctypes.CDLL("/opt/clipper2/libclipper2_nm.so"); assert hasattr(lib, "clipper2_boolean_polytree64"); print("M2_OFFLINE_SELF_TEST_OK")'; \
+    test -f /opt/elmer/share/elmersolver/lib/FlowSolve.so; \
+    test -x /opt/elmer/bin/ViewFactors; \
+    command -v ViewFactors; \
     palace_bin="$(python3 -c 'from palace_solver import binary_path; print(binary_path())')"; \
     for b in /opt/elmer/bin/ElmerSolver "$palace_bin" /usr/bin/ngspice; do \
       out="$(ldd "$b")"; \
