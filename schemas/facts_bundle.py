@@ -62,7 +62,7 @@ class AccountingLedger(StrictSchemaModel):
 
 
 class ErrorBarGatingHook(StrictSchemaModel):
-    """Isolated metadata hook for external RL scorers (ADR-005, H-03)."""
+    """Read-only external-scorer contract metadata (ADR-005, H-03)."""
 
     enabled_by_default: bool = False
     gating_rule: str = "delta > 2 * e_total"
@@ -88,6 +88,9 @@ class DeterministicReceipt(StrictSchemaModel):
     board_ir_sha256: str = Field(min_length=64, max_length=64)
     config_sha256: str = Field(min_length=64, max_length=64)
     fidelity_mode: StrictFidelityMode
+    requested_fidelity_mode: StrictFidelityMode | None = None
+    network_disabled: bool = False
+    orphan_processes_detected: int = Field(default=0, ge=0)
     error_bar_gating: ErrorBarGatingHook = Field(default_factory=ErrorBarGatingHook)
     render_artifact_relpaths: list[str] = Field(default_factory=list)
 
@@ -110,11 +113,11 @@ class FactsBundle(StrictSchemaModel):
 
     schema_version: Literal["facts_bundle.v1"] = "facts_bundle.v1"
     board_id: str = Field(min_length=1)
-    envelope: ThinWaistEnvelope
+    envelope: ThinWaistEnvelope | None = None
     overall_verdict: StrictVerdict
     accounting: AccountingLedger
     receipt: DeterministicReceipt
-    supervisor_token: SupervisedExecutionReceipt
+    supervisor_token: SupervisedExecutionReceipt | None = None
     sealed_token: SealedFactsBundle | None = None
     build_facts: BuildFacts | None = None
     field_model: FieldModel | None = None

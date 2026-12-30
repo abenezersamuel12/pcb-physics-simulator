@@ -26,6 +26,7 @@ parts-query = "preflight_library.parts_query_cli:main"
 package-dir = {"" = "src", "schemas" = "schemas"}
 packages = [
     "schemas",
+    "common_primitives",
     "preflight_library",
     "geometry_compiler",
     "buildability",
