@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -25,7 +25,7 @@ from schemas.field_model import (
     SpatialHeatCell,
     ViaCurrentEntry,
 )
-from .gmsh_mesher import polygons, refine, triangulate
+from .gmsh_mesher import pads_intersect, polygons, refine, triangulate
 
 
 def _require(condition, message):
@@ -58,6 +58,7 @@ class Network:
     barrel_rho: list[float]
     areas: np.ndarray
     span_resistances: list[float]
+    electrode_count: int = 2
 
 
 @dataclass
@@ -194,7 +195,7 @@ def _rho_scales(board, coupled_state):
     }
 
 
-def _network(board, view, net, drive, ground, hollow, rho_scales):
+def _network(board, view, net, electrode_groups, hollow, rho_scales):
     fab = board.fab_process_calibration or FabProcessCalibration()
     thickness_scale = fab.copper_thickness_scale_ppm / 1_000_000
     layers_by_id = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
@@ -245,14 +246,14 @@ def _network(board, view, net, drive, ground, hollow, rho_scales):
         span_resistances.append(barrel_rho[i] * span * 1e-9 / areas[-1])
         for lid in spanned:
             rings[lid].append((i, disc))
-    pads = [(side, p, _polygon(p.polygon)) for side, group in enumerate([drive, ground]) for p in group]
+    pads = [(side, p, _polygon(p.polygon)) for side, group in enumerate(electrode_groups) for p in group]
     copper = defaultdict(list)
     for region in view.copper_sheets:
         _require(region.layer_id in z, f"Invalid copper layer {region.layer_id} in DC view")
         if region.net_id == net:
             copper[region.layer_id].extend(_polygon(p) for p in region.polygons)
-    # Congruent planes can share an initial mesh. Split at the union of
-    # their electrode outlines, then impose ties on each layer separately.
+    # Congruent planes can share an initial mesh. Split at each electrode
+    # outline, then impose ties on each layer separately.
     regions = defaultdict(list)
     for lid, layer in sorted(layers_by_id.items()):
         if not copper[lid]:
@@ -289,9 +290,8 @@ def _network(board, view, net, drive, ground, hollow, rho_scales):
             masks.append(poly)
             for lid in contacts:
                 electrodes[lid].append((j, side, clipped))
-        # A projected electrode on another layer must not erase an
-        # overlapping pad boundary. Mesh those planes separately.
-        if len(layers) > 1 and any(a.intersects(b) for j, a in enumerate(masks) for b in masks[:j]):
+        # Avoid introducing intersections between pads on different layers.
+        if len(layers) > 1 and pads_intersect(masks):
             for lid, g in layers:
                 local = [pads[j][2] for j, _, _ in electrodes[lid]]
                 sheets.append(Sheet(lid, g, triangulate(region, local), electrodes[lid]))
@@ -299,7 +299,17 @@ def _network(board, view, net, drive, ground, hollow, rho_scales):
         mesh = triangulate(region, masks)
         sheets.extend(Sheet(lid, g, mesh, electrodes[lid]) for lid, g in layers)
     _require(sheets, "No copper on driven net")
-    return Network(sheets, len(pads), vias, rings, z, barrel_rho, np.array(areas), span_resistances)
+    return Network(
+        sheets,
+        len(pads),
+        vias,
+        rings,
+        z,
+        barrel_rho,
+        np.array(areas),
+        span_resistances,
+        len(electrode_groups),
+    )
 
 
 def _ring_nodes(edges, drill_id, layer):
@@ -376,13 +386,24 @@ def _contract_laplacian(
     return reduced, upper.tocoo()
 
 
+@dataclass
+class _Ties:
+    ring_ties: np.ndarray
+    electrode_ties: list[np.ndarray]
+
+    def for_port(self, port):
+        # Unselected virtual nodes stay isolated. Their pads conduct as ordinary copper.
+        return np.vstack((self.ring_ties, self.electrode_ties[port], self.electrode_ties[port + 1]))
+
+
 def _assemble(net: Network):
-    """Find exact equivalence classes, including ties between pads and barrel contacts."""
-    matrices, ties = [], []
+    """Assemble shared copper and barrel conductances, keeping terminal constraints per side."""
+    matrices, ring_ties = [], []
+    electrode_ties = [[] for _ in range(net.electrode_count)]
     ring_edges = defaultdict(lambda: defaultdict(list))
     coverage = defaultdict(float)
     touched = set()
-    offset = 2  # virtual injection and ground nodes
+    offset = net.electrode_count  # one virtual drive/ground pair per rail
     for sheet in net.sheets:
         mesh = sheet.mesh
         matrices.append(sheet.g * asm(laplace, Basis(mesh, ElementTriP1())))
@@ -392,7 +413,7 @@ def _assemble(net: Network):
             nodes = tree.query(poly, predicate="dwithin", distance=1e-3)
             if len(nodes):
                 touched.add(j)
-                ties.append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
+                electrode_ties[side].append(np.column_stack((nodes + offset, np.full(len(nodes), side))))
         rings = net.rings[sheet.layer]
         if rings:
             # Count actual boundary edges, not isolated vertices. Tiling and
@@ -422,16 +443,21 @@ def _assemble(net: Network):
         for layer in layers:
             group = _ring_nodes(ring_edges[i][layer], v.drill_id, layer)
             terminals[layer] = group[0]
-            ties.append(np.column_stack((group, np.full(len(group), group[0]))))
+            ring_ties.append(np.column_stack((group, np.full(len(group), group[0]))))
         for top, bottom in zip(layers, layers[1:]):
             r = (net.z[top] - net.z[bottom]) * 1e-9 * net.barrel_rho[i] / net.areas[i]
             _require(r > 0, "Coincident copper layer centers")
             links.append(Link(i, top, bottom, terminals[top], terminals[bottom], r))
-    K = sparse.block_diag([sparse.csr_matrix((2, 2)), *matrices], format="csr")
+    virtual = sparse.csr_matrix((net.electrode_count, net.electrode_count))
+    K = sparse.block_diag([virtual, *matrices], format="csr")
     if links:
         a, b, g = np.array([(link.a, link.b, 1 / link.resistance) for link in links]).T
         K += sparse.coo_matrix((np.r_[g, g, -g, -g], (np.r_[a, b, a, b], np.r_[a, b, b, a])), shape=K.shape)
-    return _symmetrize_zero_row_sum(K), np.vstack(ties), links
+    ties = _Ties(
+        np.vstack(ring_ties) if ring_ties else np.empty((0, 2), dtype=np.intp),
+        [np.vstack(side) for side in electrode_ties],
+    )
+    return _symmetrize_zero_row_sum(K), ties, links
 
 
 @dataclass
@@ -443,6 +469,7 @@ class Solution:
     kcl: float
     joule: float
     elements: list
+    drop: float
 
 
 def spsolve(matrix, rhs, *, residual_fn=None, **_):
@@ -481,24 +508,25 @@ def spsolve(matrix, rhs, *, residual_fn=None, **_):
     return x
 
 
-def _solve(net, K, ties, links, current):
-    K = _symmetrize_zero_row_sum(K)
+def _solve(net, K, ties: _Ties, links, current, port=0):
     k_triu = sparse.triu(K, k=1, format="coo")
+    edges = ties.for_port(port)
     count, dof = connected_components(
-        sparse.coo_matrix((np.ones(len(ties)), ties.T), shape=K.shape), directed=False
+        sparse.coo_matrix((np.ones(len(edges)), edges.T), shape=K.shape), directed=False
     )
-    _require(dof[0] != dof[1], "Electrodes shorted by a rigid tie")
+    drive, ground = dof[port : port + 2]
+    _require(drive != ground, "Electrodes shorted by a rigid tie")
     P = sparse.csr_matrix((np.ones(len(dof)), (np.arange(len(dof)), dof)), shape=(len(dof), count))
     reduced, reduced_triu = _contract_laplacian(k_triu, dof, count)
     _, islands = connected_components(reduced, directed=False)
-    active = islands == islands[dof[0]]
-    _require(active[dof[1]], "Open circuit in solver geometry")
+    active = islands == islands[drive]
+    _require(active[ground], "Open circuit in solver geometry")
     # Eliminate both high-degree electrodes before factorization. Linearity
     # lets us scale a unit drop to exactly the specified load current.
     free = active.copy()
-    free[dof[:2]] = False
+    free[[drive, ground]] = False
     u = np.zeros(count)
-    u[dof[0]] = 1
+    u[drive] = 1
     if free.any():
         rhs_free = -_edge_flux(reduced_triu, u)[free]
 
@@ -508,21 +536,29 @@ def _solve(net, K, ties, links, current):
             return -_edge_flux(reduced_triu, trial)[free]
 
         u[free] = spsolve(reduced[free][:, free].tocsc(), rhs_free, residual_fn=_free_residual)
-    conductance = float(_edge_flux(reduced_triu, u)[dof[0]])
+    conductance = float(_edge_flux(reduced_triu, u)[drive])
     _require(conductance > 0, "Non-positive conductance")
     u *= current / conductance
     rhs = np.zeros(count)
-    rhs[dof[0]] = current
+    rhs[drive] = current
     v = u[dof]
     reactions = P.T @ _edge_flux(k_triu, v)
-    kcl = abs(reactions[dof[0]] + reactions[dof[1]]) / current
-    rhs[dof[1]] = -current
+    kcl = abs(reactions[drive] + reactions[ground]) / current
+    rhs[ground] = -current
     kcl = max(kcl, float(np.max(abs(reactions - rhs))) / current)
     _require(kcl <= 1e-7, "Nodal KCL failed")
     currents = np.array([(v[link.a] - v[link.b]) / link.resistance for link in links])
+    power, elements = _losses(net, v, links, currents)
+    drop = v[port]
+    joule = abs(power - current * drop) / max(power, 1e-30)
+    _require(drop > 0 and kcl <= 1e-7 and joule <= 1e-7, f"Conservation failed {kcl=} {joule=}")
+    return Solution(v, active[dof], currents, float(power), float(kcl), float(joule), elements, drop)
+
+
+def _losses(net, v, links, currents):
     power = sum(i * i * link.resistance for i, link in zip(currents, links))
     elements = []
-    offset = 2
+    offset = net.electrode_count
     for sheet in net.sheets:
         mesh = sheet.mesh
         values = v[offset : offset + mesh.nvertices]
@@ -534,9 +570,7 @@ def _solve(net, K, ties, links, current):
         losses = density * basis.dx.sum(axis=1)
         power += losses.sum()
         elements.append((values, density, losses))
-    joule = abs(power - current * v[0]) / max(power, 1e-30)
-    _require(v[0] > 0 and kcl <= 1e-7 and joule <= 1e-7, f"Conservation failed {kcl=} {joule=}")
-    return Solution(v, active[dof], currents, float(power), float(kcl), float(joule), elements)
+    return power, elements
 
 
 def _sense(net, sol, pads):
@@ -550,7 +584,7 @@ def _sense(net, sol, pads):
     for pad in pads:
         poly = _polygon(pad.polygon)
         x, y, X, Y = poly.bounds
-        offset = 2
+        offset = net.electrode_count
         contacted = False
         for sheet, (values, _, _) in zip(net.sheets, sol.elements):
             mesh = sheet.mesh
@@ -588,7 +622,7 @@ def _measure(rail, networks, solutions, senses, polarity):
         sol = solutions[n][0]
         value = polarity * _sense(networks[n], sol, pads)
         if n == rail.supply_net_id and len(networks) > 1:
-            value += rail.source_voltage_mv * 1e-3 - polarity * sol.v[0]
+            value += rail.source_voltage_mv * 1e-3 - polarity * sol.drop
         voltages[gid] = value
     return [voltages[p.pos_terminal_group_id] - voltages[p.neg_terminal_group_id] for p in rail.sense_pairs]
 
@@ -618,7 +652,7 @@ def _groups(net, sol, links, terminals):
         g
         for g in bins.values()
         if len(g) > 1
-        and all(np.ptp(sol.v[[getattr(links[j], end) for j in g]]) < 0.0005 * sol.v[0] for end in ("a", "b"))
+        and all(np.ptp(sol.v[[getattr(links[j], end) for j in g]]) < 0.0005 * sol.drop for end in ("a", "b"))
     ]
 
 
@@ -635,27 +669,33 @@ def _bounded_group(net, assembly, sol, current, terminals):
         for j in g[1:]
         for end in ("a", "b")
     ]
-    trial = _solve(net, K, np.vstack([ties, extra]), links, current)
+    grouped = _Ties(np.vstack([ties.ring_ties, extra]), ties.electrode_ties)
+    trial = _solve(net, K, grouped, links, current)
     if (
-        abs(trial.v[0] - sol.v[0]) >= 0.002 * sol.v[0]
+        abs(trial.drop - sol.drop) >= 0.002 * sol.drop
         or np.max(abs(trial.currents - sol.currents)) >= 0.002 * current
     ):
         return sol, []
     return trial, groups
 
 
-def _export(net, sol, links, groups, heat, polarity):
+def _bin_heat(net, links, currents, elements, heat):
     # Split segment loss equally between the two adjacent planes.
-    for link, i in zip(links, sol.currents):
-        p = net.vias[link.via].center
-        for layer in (link.top, link.bottom):
-            heat[layer, p.x_nm, p.y_nm] += float(i * i * link.resistance / 2)
-    for sheet, (_, _, loss) in zip(net.sheets, sol.elements):
+    for link, i in zip(links, currents):
+        barrel_power = float(i * i * link.resistance / 2)
+        if barrel_power:
+            p = net.vias[link.via].center
+            for layer in (link.top, link.bottom):
+                heat[layer, p.x_nm, p.y_nm] += barrel_power
+    for sheet, (_, _, loss) in zip(net.sheets, elements):
         centers = sheet.mesh.p.T[sheet.mesh.t.T].mean(axis=1)
         bins, ids = np.unique(np.floor(centers * 1000).astype(int), axis=0, return_inverse=True)
         for (x, y), power in zip(bins, np.bincount(ids.ravel(), weights=loss)):
             if power:
                 heat[sheet.layer, int(x) * 1_000_000 + 500_000, int(y) * 1_000_000 + 500_000] += float(power)
+
+
+def _via_rows(net, sol, links, groups, polarity):
     rows = []
     connected = {link.via for link in links}
     for i, v in enumerate(net.vias):
@@ -769,53 +809,39 @@ def _ports(rail, canonical):
     return ports, senses
 
 
-def solve_rail(
-    board: BoardIR,
-    canonical: CanonicalBoard,
-    rail: DcRailContract,
-    *,
-    passes: int,
-    tol: float,
-    base: dict,
-    coupled_state: CoupledIterationState | None = None,
-) -> DcRailExtraction:
-    # Solve positive magnitudes for resistance and loss. Negative supplies
-    # reverse both loops, so orient signed probes and barrel currents together.
-    polarity = -1 if rail.source_voltage_mv < 0 else 1
-    current = base["load_current_a"]
-    view = canonical.solver_views.dc_view
-    _require(
-        view.witness.passed and not view.witness.opens_delta and not view.witness.shorts_delta,
-        "Unqualified DC geometry",
-    )
-    _require(
-        view.via_polygon_sides == base["via_polygon_sides"]
-        and all(v.polygon_sides == view.via_polygon_sides for v in view.via_barrels),
-        "Barrel resolution differs from compiled geometry",
-    )
-    ports, senses = _ports(rail, canonical)
-    rho_scales = _rho_scales(board, coupled_state)
-    networks = {
-        n: _network(board, view, n, *port, base["barrel_only"], rho_scales) for n, port in ports.items()
-    }
-    history = []
-    measurements = []
-    notes = []
-    if rho_scales:
-        scales = ", ".join(f"layer:{lid}={s:.12g}" for lid, s in sorted(rho_scales.items()))
-        notes.append(
-            f"Copper rho(T) scales at 0.00393/K relative to 298.15 K: {scales}. "
-            "Barrels use the mean over spanned copper layers."
-        )
-    terminals = canonical.topology.resolved_terminals
-    for iteration in range(1, passes + 1):
-        solutions = {}
-        for n, net in networks.items():
-            assembly = _assemble(net)
-            sol = _solve(net, *assembly, current)
-            solutions[n] = sol, assembly
-        r = sum(sol.v[0] for sol, _ in solutions.values()) / current
-        values = _measure(rail, networks, solutions, senses, polarity)
+def heat_cells(heat):
+    return [
+        SpatialHeatCell(layer_id=layer, x_nm=x, y_nm=y, power_w=p)
+        for (layer, x, y), p in sorted(heat.items())
+    ]
+
+
+@dataclass
+class _RailBasis:
+    rail: DcRailContract
+    base: dict
+    ports: dict
+    senses: dict
+    networks: dict[int, Network] = field(default_factory=dict)
+    solutions: dict[int, tuple[Solution, tuple]] = field(default_factory=dict)
+    history: list[float] = field(default_factory=list)
+    measurements: list[list[float]] = field(default_factory=list)
+
+    @property
+    def current(self):
+        return self.base["load_current_a"]
+
+    @property
+    def polarity(self):
+        # _ports already reverses the return. Negative supplies reverse both legs.
+        return -1 if self.rail.source_voltage_mv < 0 else 1
+
+    def check_pass(self, passes, tol):
+        rail, current = self.rail, self.current
+        networks, solutions = self.networks, self.solutions
+        history, measurements = self.history, self.measurements
+        r = sum(sol.drop for sol, _ in solutions.values()) / current
+        values = _measure(rail, networks, solutions, self.senses, self.polarity)
         # Near symmetry, compare probe changes against one ppm of the rail
         # drop. Only the subtraction roundoff term depends on common mode.
         rail_drop_v = current * r
@@ -828,8 +854,7 @@ def solve_rail(
                 abs(v - prev) <= max(tol * abs(v), sense_floor) for v, prev in zip(values, measurements[-1])
             )
         )
-        final = converged or iteration == passes
-        if final and not converged and passes > 1:
+        if len(history) + 1 == passes and not converged and passes > 1:
             raise AssumptionViolation(
                 HypothesisId.H09,
                 "Adaptive non-convergence",
@@ -842,12 +867,120 @@ def solve_rail(
             )
         history.append(float(r))
         measurements.append(values)
-        if final:
-            break
-        for n, (sol, _) in solutions.items():
-            for sheet, (_, density, loss) in zip(networks[n].sheets, sol.elements):
-                sheet.mesh = refine(sheet.mesh, np.sqrt(density * loss))
+        return converged
 
+
+def _refine_net(net, solutions):
+    # Mark once on the common mesh. Normalize each indicator so a smaller
+    # current can still refine its own hot spots, even under cancellation.
+    for index, sheet in enumerate(net.sheets):
+        indicators = []
+        for sol in solutions:
+            _, density, loss = sol.elements[index]
+            indicator = np.sqrt(density * loss)
+            if len(solutions) > 1 and indicator.any():
+                indicator /= indicator.max()
+            indicators.append(indicator)
+        marked = indicators[0] if len(indicators) == 1 else np.maximum.reduce(indicators)
+        sheet.mesh = refine(sheet.mesh, marked)
+
+
+def _superpose(net, net_id, bases, heat):
+    first, (_, _, links) = bases[0].solutions[net_id]
+    v = np.zeros_like(first.v)
+    currents = np.zeros_like(first.currents)
+    independent = []
+    for basis in bases:
+        sol, _ = basis.solutions[net_id]
+        v += basis.polarity * sol.v
+        currents += basis.polarity * sol.currents
+        independent.append(sol.power)
+    power, elements = _losses(net, v, links, currents)
+    _bin_heat(net, links, currents, elements, heat)
+    return float(power) - math.fsum(independent)
+
+
+def solve_rail(
+    board: BoardIR,
+    canonical: CanonicalBoard,
+    rail: DcRailContract,
+    *,
+    passes: int,
+    tol: float,
+    base: dict,
+    coupled_state: CoupledIterationState | None = None,
+) -> DcRailExtraction:
+    rows, _, _ = solve_rail_group(
+        board, canonical, [(rail, base)], passes=passes, tol=tol, coupled_state=coupled_state, combined=None
+    )
+    return rows[0]
+
+
+def solve_rail_group(board, canonical, requests, *, passes, tol, coupled_state, combined):
+    """Adapt all rails sharing copper together, keeping one assembly per net per pass."""
+    base = requests[0][1]
+    view = canonical.solver_views.dc_view
+    _require(
+        view.witness.passed and not view.witness.opens_delta and not view.witness.shorts_delta,
+        "Unqualified DC geometry",
+    )
+    _require(
+        view.via_polygon_sides == base["via_polygon_sides"]
+        and all(v.polygon_sides == view.via_polygon_sides for v in view.via_barrels),
+        "Barrel resolution differs from compiled geometry",
+    )
+    rho_scales = _rho_scales(board, coupled_state)
+    bases = [_RailBasis(rail, data, *_ports(rail, canonical)) for rail, data in requests]
+    by_net = defaultdict(list)
+    for basis in bases:
+        for n in basis.ports:
+            by_net[n].append(basis)
+    networks = {}
+    for n, members in by_net.items():
+        electrodes = [group for basis in members for group in basis.ports[n]]
+        networks[n] = _network(board, view, n, electrodes, base["barrel_only"], rho_scales)
+    for basis in bases:
+        basis.networks = {n: networks[n] for n in basis.ports}
+
+    for iteration in range(1, passes + 1):
+        for n, net in networks.items():
+            assembly = _assemble(net)
+            for index, basis in enumerate(by_net[n]):
+                sol = _solve(net, *assembly, basis.current, port=2 * index)
+                basis.solutions[n] = sol, assembly
+        # Every rail must record each pass, including those after a peer converges.
+        checks = [basis.check_pass(passes, tol) for basis in bases]
+        if all(checks) or iteration == passes:
+            break
+        for n, net in networks.items():
+            _refine_net(net, [b.solutions[n][0] for b in by_net[n]])
+        for basis in bases:
+            basis.solutions.clear()
+
+    terminals = canonical.topology.resolved_terminals
+    rows = [
+        _rail_result(b, converged, tol, terminals, rho_scales, combined)
+        for b, converged in zip(bases, checks, strict=True)
+    ]
+    cross = math.fsum(
+        _superpose(networks[n], n, members, combined) for n, members in by_net.items() if len(members) > 1
+    )
+    elements = sum(sheet.mesh.nelements for net in networks.values() for sheet in net.sheets)
+    return rows, cross, elements
+
+
+def _rail_result(basis, converged, tol, terminals, rho_scales, combined):
+    rail, current = basis.rail, basis.current
+    networks, solutions = basis.networks, basis.solutions
+    history, measurements = basis.history, basis.measurements
+    r = history[-1]
+    notes = []
+    if rho_scales:
+        scales = ", ".join(f"layer:{lid}={s:.12g}" for lid, s in sorted(rho_scales.items()))
+        notes.append(
+            f"Copper rho(T) scales at 0.00393/K relative to 298.15 K: {scales}. "
+            "Barrels use the mean over spanned copper layers."
+        )
     # Keep the final grouped result within the same convergence test.
     margin = max(0.0, (tol * r - abs(r - history[-2])) / (1 + tol)) if converged else 0.0
     heat = defaultdict(float)
@@ -856,25 +989,33 @@ def solve_rail(
     for n, (sol, assembly) in solutions.items():
         net = networks[n]
         groups = []
-        # Stay explicit on Kelvin rails to preserve the probe convergence test.
-        if not senses and converged:
+        # Shared nets require identical explicit links across every basis.
+        # Kelvin rails also stay explicit to preserve the probe convergence test.
+        if not basis.senses and converged and net.electrode_count == 2:
             trial, proposed = _bounded_group(net, assembly, sol, current, terminals)
-            if proposed and abs(trial.v[0] - sol.v[0]) <= margin * current / len(networks):
+            if proposed and abs(trial.drop - sol.drop) <= margin * current / len(networks):
                 groups = proposed
                 notes.append(
-                    f"Net {n} grouping relative resistance error {abs(trial.v[0] / sol.v[0] - 1):.12g}"
+                    f"Net {n} grouping relative resistance error {abs(trial.drop / sol.drop - 1):.12g}"
                 )
                 members = [[net.vias[assembly[2][j].via].drill_id for j in g] for g in groups]
                 notes.append(f"Net {n} grouped drill IDs {members}")
                 sol = trial
-        rows.extend(_export(net, sol, assembly[2], groups, heat, polarity))
+        rows.extend(_via_rows(net, sol, assembly[2], groups, basis.polarity))
+        include_independent = combined is not None and net.electrode_count == 2
+        local = defaultdict(float) if include_independent else heat
+        _bin_heat(net, assembly[2], sol.currents, sol.elements, local)
+        if include_independent:
+            for key, power in local.items():
+                combined[key] += power
+                heat[key] += power
         results[n] = sol
-    supply = float(results[rail.supply_net_id].v[0] / current)
-    ret = float(results[rail.return_net_id].v[0] / current) if len(results) > 1 else 0.0
+    supply = float(results[rail.supply_net_id].drop / current)
+    ret = float(results[rail.return_net_id].drop / current) if len(results) > 1 else 0.0
     resistance = supply + ret
     previous = history[-2] if len(history) > 1 else None
     notes.append(f"Explicit loop resistance by pass (ohm) {history}")
-    if passes == 1:
+    if not converged:
         notes.append("Single pass requested. Adaptive convergence unverified.")
     if any(len({link.via for link in a[2]}) < len(a[2]) for _, a in solutions.values()):
         notes.append("Repeated drill IDs report consecutive segments from highest to lowest z.")
@@ -888,7 +1029,7 @@ def solve_rail(
             )
         )
     return DcRailExtraction(
-        **base,
+        **basis.base,
         verdict=Verdict.VERIFIED if converged else Verdict.INCONCLUSIVE,
         supply_resistance_ohm=supply,
         return_resistance_ohm=ret,
@@ -897,16 +1038,13 @@ def solve_rail(
         copper_loss_w=sum(s.power for s in results.values()),
         kcl_residual=max(s.kcl for s in results.values()),
         joule_residual=max(s.joule for s in results.values()),
-        adaptive_passes=iteration,
+        adaptive_passes=len(history),
         mesh_element_count=sum(s.mesh.nelements for net in networks.values() for s in net.sheets),
         via_currents=sorted(rows, key=lambda row: row.drill_id),
         max_via_current_density_a_per_mm2=max((row.current_density_a_per_mm2 for row in rows), default=0.0),
         sense_voltages=sense_results,
         notes=notes,
-        spatial_joule_heat_map=[
-            SpatialHeatCell(layer_id=layer, x_nm=x, y_nm=y, power_w=p)
-            for (layer, x, y), p in sorted(heat.items())
-        ],
+        spatial_joule_heat_map=heat_cells(heat),
         resistance_error_bounds=_errors(resistance, previous, "ohm"),
         voltage_drop_error_bounds=_errors(
             current * resistance, previous * current if previous is not None else None, "V"

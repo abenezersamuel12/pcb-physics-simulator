@@ -39,7 +39,8 @@ def disc(x, y, r):
 
 def fixture(kind="bar", failed=False):
     dense = kind == "dense"
-    dual = kind == "return"
+    shared = kind in ("shared", "three_returns")
+    dual = kind == "return" or shared
     via = kind in ("bridge", "array", "dense", "stadium")
     length, width = (42, 27) if dense else (82, 0.6) if kind == "bridge" else (12, 4)
     outline = rect(0, 0, length, width)
@@ -54,6 +55,9 @@ def fixture(kind="bar", failed=False):
         shapes = [(1, 1, rect(0, 0, 41.3, width)), (2, 1, rect(40.7, 0, length, width))]
     elif via or dual:
         shapes.append((2, 2 if dual else 1, outline))
+    if shared:
+        shapes[0] = (1, 1, rect(0, 0, 12, 1.5))
+        shapes.append((1, 3, rect(0, 2.5, 12, 4)))
     if kind == "neck":
         shapes[0] = (
             1,
@@ -80,14 +84,20 @@ def fixture(kind="bar", failed=False):
         )
     copper = []
     regions = []
-    for lid, n, p in shapes:
+    for region_id, (lid, n, p) in enumerate(shapes, 1):
         copper.append(
-            ir.CopperPrimitive(primitive_id=lid, layer_id=lid, net_id=n, kind="pour", polygon=p.exterior)
+            ir.CopperPrimitive(
+                primitive_id=region_id, layer_id=lid, net_id=n, kind="pour", polygon=p.exterior
+            )
         )
         xy = [(a.x_nm, a.y_nm) for a in p.exterior]
         regions.append(
             cb.LayerNetCopperRegion(
-                region_id=lid, layer_id=lid, net_id=n, polygons=[p], total_area_nm2=int(sh.Polygon(xy).area)
+                region_id=region_id,
+                layer_id=lid,
+                net_id=n,
+                polygons=[p],
+                total_area_nm2=int(sh.Polygon(xy).area),
             )
         )
     positions = []
@@ -135,6 +145,19 @@ def fixture(kind="bar", failed=False):
                 (4, 2, 2, 2, "return", rect(length - 1, 0, length, width)),
             ]
         )
+    if shared:
+        groups[:2] = [
+            (1, 1, 1, 1, "source", rect(0, 0, 1, 1.5)),
+            (2, 2, 1, 1, "load", rect(11, 0, 12, 1.5)),
+        ]
+        groups.extend(
+            [
+                (5, 1, 1, 3, "source", rect(0, 2.5, 1, 4)),
+                (6, 2, 1, 3, "load", rect(11, 2.5, 12, 4)),
+            ]
+        )
+    if kind == "three_returns":
+        groups.append((7, 7, 2, 2, "return", rect(5, 0, 6, 4)))
     pairs = []
     if kind in ("bar", "transverse"):
         probes = [(6, 1), (6, 3)] if kind == "transverse" else [(3.125, 1.2), (8.875, 1.2)]
@@ -172,7 +195,7 @@ def fixture(kind="bar", failed=False):
         load_current_ua=1000000,
         source_voltage_mv=5000,
     )
-    nets = [1, 2] if dual else [1]
+    nets = sorted({n for _, n, _ in shapes})
     board = ir.BoardIR(
         board_id=kind,
         source_format="synthetic",
@@ -407,6 +430,16 @@ def test_hole_and_concavity():
     assert all(sh.covered_by(sh.polygons(m.p.T[m.t.T] * 1e9), sheet.buffer(1e-6)))
 
 
+@pytest.mark.parametrize("right_edge", [1, 1.5])
+def test_distinct_pad_seams(right_edge):
+    sheet = sh.box(0, 0, 12 * MM, 4 * MM)
+    pads = [sh.box(0, 0, right_edge * MM, 4 * MM), sh.box(MM, 0, 2 * MM, 4 * MM)]
+    mesh = gmsh_mesher.triangulate(sheet, pads)
+    x = mesh.p[0, mesh.t] * 1000
+    for seam in {1, right_edge}:
+        assert not np.any((x.min(axis=0) < seam - 1e-12) & (x.max(axis=0) > seam + 1e-12))
+
+
 def test_post_drill_projection():
     args = fixture("bridge")
     view = args[1].solver_views.dc_view
@@ -523,7 +556,7 @@ def add_sense(args, layers, shape, gid=3, pad_id=3):
     )
 
 
-def variant(args, **options):
+def rebound(args):
     """Rebind synthetic B2 and B3 fixtures after modifying a BoardIR variant."""
     board, canonical, facts = args
     raw = ir.dumps_canonical_board_ir(board)
@@ -536,6 +569,12 @@ def variant(args, **options):
         )
     )
     facts = facts.model_copy(update={"board_ir_sha256": sha})
+    return board, canonical, facts
+
+
+def variant(args, **options):
+    board, canonical, facts = rebound(args)
+    sha = canonical.board_ir_sha256
     model = extract_fields(board, canonical, facts, **options)
     row = model.dc_rails[0]
     print(
@@ -1563,4 +1602,243 @@ def test_tied_pad_sliver_triangle_does_not_trip_row_sum_check():
     assert sol.v[0] == pytest.approx(SQUARE * (length / width), rel=1e-4)
 
 
+def with_rails(args, rails):
+    board, canonical, facts = args
+    status = facts.connectivity.rail_statuses[0]
+    facts.connectivity.rail_statuses[:] = [
+        status.model_copy(
+            update=dict(rail_id=r.rail_id, supply_net_id=r.supply_net_id, return_net_id=r.return_net_id)
+        )
+        for r in rails
+    ]
+    board.contract.dc_rails[:] = rails
+    return rebound((board, canonical, facts))
 
+
+def shared_strip(*, reverse=False, disjoint=False):
+    """Two independent top feeds, with optional full-width common bottom return."""
+    args = fixture("shared")
+    a = args[0].contract.dc_rails[0].model_copy(update=dict(load_current_ua=5_000_000))
+    source, load = (6, 5) if reverse else (5, 6)
+    b = a.model_copy(
+        update=dict(rail_id="second", supply_net_id=3, source_terminals=[source], load_terminals=[load])
+    )
+    rails = [a, b]
+    if disjoint:
+        rails = [
+            r.model_copy(update=dict(return_net_id=r.supply_net_id, return_terminals=r.load_terminals))
+            for r in rails
+        ]
+    return with_rails(args, rails)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_return_strip(reverse):
+    args = shared_strip(reverse=reverse)
+    model = extract_fields(*args)
+    assert model.overall_verdict == Verdict.VERIFIED
+    single = 5**2 * SQUARE * 10 / 4
+    for row in model.dc_rails:
+        conserved(row)
+        assert row.return_resistance_ohm * 5**2 == pytest.approx(single, rel=1e-7)
+    cells = model.multi_rail_superposed_heat_map
+    keys = [(c.layer_id, c.x_nm, c.y_nm) for c in cells]
+    assert keys == sorted(set(keys))
+    ground = math.fsum(c.power_w for c in cells if c.layer_id == 2)
+    assert ground == pytest.approx(0 if reverse else 4 * single, rel=1e-4, abs=1e-14)
+    assert model.multi_rail_cross_term_power_w == pytest.approx((-2 if reverse else 2) * single, rel=1e-4)
+    assert math.fsum(c.power_w for c in cells if c.layer_id == 1) == pytest.approx(2 * 25 * SQUARE * 10 / 1.5)
+    assert math.fsum(c.power_w for c in cells) == pytest.approx(
+        sum(r.copper_loss_w for r in model.dc_rails) + model.multi_rail_cross_term_power_w
+    )
+    assert model.model_dump_json() == extract_fields(*args).model_dump_json()
+    args[0].contract.dc_rails.reverse()
+    reordered = extract_fields(*rebound(args))
+    assert reordered.multi_rail_superposed_heat_map == cells
+    assert reordered.multi_rail_cross_term_power_w == model.multi_rail_cross_term_power_w
+
+
+def test_distinct_electrodes_partial_overlap():
+    # The outer current traverses both inner pads. Only the intervening
+    # 2 mm sees both 1 A basis currents.
+    args = fixture("tapped")
+    add_sense(args, [1], rect(4, 0, 5, 4), 3, 3)
+    add_sense(args, [1], rect(7, 0, 8, 4), 4, 4)
+    outer = args[0].contract.dc_rails[0].model_copy(update=dict(sense_pairs=[]))
+    inner = outer.model_copy(
+        update=dict(rail_id="inner", source_terminals=[3], load_terminals=[4], return_terminals=[4])
+    )
+    model = extract_fields(*with_rails(args, [outer, inner]))
+    for row, length in zip(model.dc_rails, [10, 2], strict=True):
+        conserved(row)
+        assert row.copper_loss_w == pytest.approx(SQUARE * length / 4, rel=1e-7)
+    assert model.multi_rail_cross_term_power_w == pytest.approx(4 * SQUARE / 4, rel=1e-7)
+    cells = model.multi_rail_superposed_heat_map
+    assert math.fsum(c.power_w for c in cells) == pytest.approx(16 * SQUARE / 4, rel=1e-7)
+    assert math.fsum(c.power_w for c in cells if 5 * MM < c.x_nm < 7 * MM) == pytest.approx(
+        4 * SQUARE * 2 / 4, rel=0.03
+    )
+
+
+def test_microamp_peer_preserves_resistance_and_kelvin_voltage():
+    args = fixture("bar")
+    baseline = extract_fields(*args).dc_rails[0]
+    outer = args[0].contract.dc_rails[0].model_copy(deep=True)
+    add_sense(args, [1], rect(4, 0, 5, 4), 5, 5)
+    add_sense(args, [1], rect(7, 0, 8, 4), 6, 6)
+    inner = outer.model_copy(
+        update=dict(
+            rail_id="inner",
+            source_terminals=[5],
+            load_terminals=[6],
+            return_terminals=[6],
+            sense_pairs=[],
+            load_current_ua=1,
+        )
+    )
+    row, peer = extract_fields(*with_rails(args, [outer, inner])).dc_rails
+    assert peer.load_current_a == 1e-6
+    assert row.loop_resistance_ohm == pytest.approx(baseline.loop_resistance_ohm, rel=1e-8)
+    assert row.sense_voltages[0].voltage_diff_v == pytest.approx(SQUARE * 5.75 / 4, rel=1e-8)
+
+
+def test_inactive_multipad_group_does_not_bridge_copper():
+    args = fixture("tapped")
+    add_sense(args, [1], rect(2, 0, 3, 4), 3, 3)
+    add_sense(args, [1], rect(9, 0, 10, 4), 3, 4)
+    outer = args[0].contract.dc_rails[0].model_copy(update=dict(sense_pairs=[]))
+    inner = outer.model_copy(update=dict(rail_id="inner", source_terminals=[3]))
+    row, peer = extract_fields(*with_rails(args, [outer, inner])).dc_rails
+    assert row.loop_resistance_ohm == pytest.approx(10 * SQUARE / 4, rel=1e-8)
+    assert peer.loop_resistance_ohm == pytest.approx(SQUARE / 4, rel=1e-8)
+
+
+def test_overlapping_return_groups_do_not_short_three_pad_ground():
+    args = fixture("three_returns")
+    # The first rail drives between 3 and 7. Only the second ties 3 and 7
+    # together at its source, with 4 at its load.
+    a = args[0].contract.dc_rails[0].model_copy(update=dict(return_terminals=[3, 7]))
+    b = a.model_copy(
+        update=dict(
+            rail_id="second",
+            supply_net_id=3,
+            source_terminals=[5],
+            load_terminals=[6],
+            return_terminals=[3, 7, 4],
+        )
+    )
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    for row, length in zip(model.dc_rails, [4, 5], strict=True):
+        conserved(row)
+        assert row.return_resistance_ohm == pytest.approx(length * SQUARE / 4, rel=1e-8)
+
+
+def test_opposite_supply_polarities_cancel_shared_ground():
+    args = shared_strip()
+    a, b = args[0].contract.dc_rails
+    b = b.model_copy(update=dict(source_voltage_mv=-5000))
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    cells = model.multi_rail_superposed_heat_map
+    assert {c.layer_id for c in cells} == {1}
+    assert math.fsum(c.power_w for c in cells) == pytest.approx(2 * 25 * SQUARE * 10 / 1.5)
+    assert model.multi_rail_cross_term_power_w == pytest.approx(-2 * 25 * SQUARE * 10 / 4)
+
+
+def test_exact_barrel_cancellation_emits_no_heat_cells():
+    args = fixture("bridge")
+    a = args[0].contract.dc_rails[0]
+    b = a.model_copy(update=dict(rail_id="negative", source_voltage_mv=-5000))
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    assert [r.via_currents[0].current_a for r in model.dc_rails] == pytest.approx([1, -1])
+    assert model.multi_rail_superposed_heat_map == []
+
+
+def test_shared_barrel_rings_stay_tied_with_inactive_virtual_nodes():
+    board, canonical, _ = fixture("bridge")
+    view = canonical.solver_views.dc_view
+    source, load = canonical.topology.resolved_terminals
+    net = dc_2d._network(board, view, 1, [[source], [load]] * 2, True, {})
+    assembly = dc_2d._assemble(net)
+    wall = dc_2d._polygon(view.via_barrels[0].outer_disc_polygon).exterior
+    for port, inactive in [(0, [2, 3]), (2, [0, 1])]:
+        sol = dc_2d._solve(net, *assembly, current=1.0, port=port)
+        assert not sol.active[inactive].any()
+        assert np.all(sol.v[inactive] == 0)
+        for sheet, (values, _, _) in zip(net.sheets, sol.elements, strict=True):
+            ring = sh.dwithin(sh.points(sheet.mesh.p.T * 1e9), wall, 1e-3)
+            assert ring.sum() >= view.via_polygon_sides
+            assert np.ptp(values[ring]) == 0
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_shared_barrel_signed_currents(sign):
+    args = calibrated(fixture("bridge"), via_plating_thickness_nm=20_000)
+    a = args[0].contract.dc_rails[0]
+    b = a.model_copy(update=dict(rail_id="second", load_current_ua=2_000_000, source_voltage_mv=sign * 5000))
+    prior = state(args[0], temperature_field_k={"layer:1": 298.15, "layer:2": 398.15})
+    model = extract_fields(*with_rails(args, [a, b]), coupled_state=prior)
+    resistance = RHO * 1.1965 * 0.0016 / (math.pi * 20e-6 * 380e-6)
+    for row, amps in zip(model.dc_rails, [1, 2 * sign], strict=True):
+        conserved(row)
+        assert row.via_currents[0].current_a == pytest.approx(amps, rel=1e-7)
+    ends = [c for c in model.multi_rail_superposed_heat_map if (c.x_nm, c.y_nm) == (41 * MM, 300_000)]
+    assert [c.layer_id for c in ends] == [1, 2]
+    for cell in ends:
+        assert cell.power_w == pytest.approx((1 + 2 * sign) ** 2 * resistance / 2, rel=1e-7)
+
+
+def test_disjoint_rails_and_mixed_board():
+    args = shared_strip(disjoint=True)
+    rails = list(args[0].contract.dc_rails)
+    disjoint = extract_fields(*args)
+    assert disjoint.multi_rail_cross_term_power_w == 0.0
+    assert disjoint.multi_rail_superposed_heat_map == []
+    for rail, row in zip(rails, disjoint.dc_rails, strict=True):
+        assert row == extract_fields(*with_rails(args, [rail])).dc_rails[0]
+    third = rails[0].model_copy(update=dict(rail_id="third"))
+    mixed = extract_fields(*with_rails(args, [*rails, third]))
+    single = 25 * SQUARE * 10 / 1.5
+    assert mixed.multi_rail_cross_term_power_w == pytest.approx(2 * single)
+    assert math.fsum(c.power_w for c in mixed.multi_rail_superposed_heat_map) == pytest.approx(5 * single)
+
+
+def test_only_verified_rails_superpose():
+    args = shared_strip()
+    one_pass = extract_fields(*args, adaptive_max_passes=1)
+    assert all(r.verdict == Verdict.INCONCLUSIVE for r in one_pass.dc_rails)
+    assert one_pass.multi_rail_superposed_heat_map == []
+    statuses = args[2].connectivity.rail_statuses
+    statuses[1] = statuses[1].model_copy(update=dict(verdict=Verdict.FAILED))
+    model = extract_fields(*args)
+    assert [r.verdict for r in model.dc_rails] == [Verdict.VERIFIED, Verdict.SKIPPED]
+    assert model.multi_rail_superposed_heat_map == []
+    assert model.multi_rail_cross_term_power_w == 0.0
+
+
+def test_three_rails_reversing_supply_and_return_roles():
+    # Each sheet carries 1 A + 2 A - 3 A. Both sheets must contribute to
+    # the cross term, and each mesh should be counted only once.
+    args = fixture("return")
+    a = args[0].contract.dc_rails[0]
+    b = a.model_copy(update=dict(rail_id="second", load_current_ua=2_000_000))
+    c = a.model_copy(
+        update=dict(
+            rail_id="swapped",
+            load_current_ua=3_000_000,
+            supply_net_id=2,
+            return_net_id=1,
+            source_terminals=[3],
+            load_terminals=[4],
+            return_terminals=[1, 2],
+        )
+    )
+    model = extract_fields(*with_rails(args, [a, b, c]))
+    assert model.overall_verdict == Verdict.VERIFIED
+    assert model.multi_rail_cross_term_power_w == pytest.approx(-2 * (1 + 4 + 9) * SQUARE * 10 / 4)
+    assert math.fsum(cell.power_w for cell in model.multi_rail_superposed_heat_map) < 1e-14
+    for row in model.dc_rails:
+        conserved(row)
+        assert row.mesh_element_count == model.diagnostics.total_mesh_elements

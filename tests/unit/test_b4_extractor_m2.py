@@ -21,7 +21,7 @@ from schemas.field_model import (
 )
 from schemas.tokens import Deterministic3DFieldModel
 
-from test_b4_dc_2d import MM, SQUARE, disc, fixture, point, rect, state
+from test_b4_dc_2d import MM, SQUARE, disc, fixture, point, rect, shared_strip, state
 from test_b4_em_3d import coupon, revised_coupon, via_coupon
 from test_b4_thermal import case, cold
 
@@ -149,13 +149,50 @@ def test_dc_joule_and_power_coupling(monkeypatch):
     assert all(r.fidelity_mode == TWO for r in model.dc_rails)
     assert model.dc_rails[0].loop_resistance_ohm == pytest.approx(1.393 * 10 / 4 * SQUARE)
     assert solver.call_args.kwargs["device_power_map_w"] == prior.device_power_map_w
-    assert solver.call_args.kwargs["spatial_joule_heat_map"] == [
-        cell for rail in model.dc_rails for cell in rail.spatial_joule_heat_map
-    ]
-    assert model.thermal_field.total_input_power_w == pytest.approx(
-        0.05 + sum(r.copper_loss_w for r in model.dc_rails)
-    )
+    assert solver.call_args.kwargs["spatial_joule_heat_map"] == model.multi_rail_superposed_heat_map
+    resistance = 1.393 * 10 / 4 * SQUARE
+    assert model.multi_rail_cross_term_power_w == pytest.approx(2 * 1.0 * 0.5 * resistance)
+    assert model.thermal_field.total_input_power_w == pytest.approx(0.05 + 1.5**2 * resistance)
     assert model.overall_verdict == Verdict.VERIFIED and model.field_3d_token is None
+
+
+def test_shared_ground_electrothermal_peak():
+    def solve(reverse):
+        args = inputs(*shared_strip(reverse=reverse), thermal=ir.ThermalContract())
+        model = ex.extract_fields(*args)
+        assert model.overall_verdict == Verdict.VERIFIED
+        field = model.thermal_field
+        assert field.energy_balance_residual <= 1e-6
+        assert field.total_input_power_w == pytest.approx(
+            2 * 5**2 * SQUARE * 10 / 1.5 + (0 if reverse else 10**2 * SQUARE * 10 / 4)
+        )
+        return field.max_board_temp_k
+
+    assert solve(False) > solve(True)
+
+
+@pytest.mark.parametrize("couple", [True, False])
+def test_elmer_shared_heat_dispatch(monkeypatch, couple):
+    solver = Mock(side_effect=mock_thermal)
+    monkeypatch.setattr(ex, "extract_thermal_elmer_3d", solver)
+    args = inputs(*shared_strip(), thermal=ir.ThermalContract(couple_dc_joule_heat=couple))
+    model = ex.extract_fields(*args, domain_fidelity={"thermal": FULL})
+    assert model.multi_rail_superposed_heat_map
+    expected = model.multi_rail_superposed_heat_map if couple else None
+    assert solver.call_args.kwargs["spatial_joule_heat_map"] == expected
+
+
+def test_complete_cancellation_does_not_restore_independent_heat():
+    b, c, facts = fixture()
+    rail = b.contract.dc_rails[0]
+    reverse = rail.model_copy(update=dict(rail_id="reverse", source_voltage_mv=-5000))
+    facts.connectivity.rail_statuses.append(
+        facts.connectivity.rail_statuses[0].model_copy(update=dict(rail_id="reverse"))
+    )
+    args = inputs(b, c, facts, dc_rails=[rail, reverse], thermal=ir.ThermalContract())
+    model = ex.extract_fields(*args)
+    assert model.multi_rail_cross_term_power_w == pytest.approx(-2 * SQUARE * 10 / 4)
+    assert model.thermal_field.total_input_power_w == 0
 
 
 @pytest.mark.parametrize("couple", [True, False])

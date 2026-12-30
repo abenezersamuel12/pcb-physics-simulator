@@ -185,11 +185,27 @@ def _tiles(faces, bounds, pitch):
     return [sh.box(x0, y0, x1, y1) for x0, x1 in zip(xs, xs[1:]) for y0, y1 in zip(ys, ys[1:])]
 
 
+def pads_intersect(pads):
+    if len(pads) < 2:
+        return False
+    tree = sh.STRtree(pads)
+    # Each nonempty pad also matches itself.
+    return any(len(tree.query(pad, predicate="intersects")) > 1 for pad in pads)
+
+
 def triangulate(sheet: sh.Polygon, pads: list[sh.Polygon]) -> MeshTri:
     """Partition at electrode boundaries so exact nodal elimination covers the full pad."""
     sheet = sh.normalize(sheet)
     faces = [sheet]
-    if pads:
+    pads = list(dict.fromkeys(pads))
+    if pads_intersect(pads):
+        # Node the original outlines together once. Unioning the pad areas
+        # would erase seams needed when only one of the pads is driven.
+        lines = sh.union_all([sheet.boundary, *sh.boundary(pads)])
+        cells = sh.get_parts(sh.polygonize([lines]))
+        inside = sh.covers(sheet, sh.point_on_surface(cells))
+        faces = list(sh.normalize(cells[inside]))
+    elif pads:
         mask = sh.union_all(pads)
         faces = [sh.normalize(f) for side in (sheet - mask, sheet & mask) for f in polygons(side)]
 
