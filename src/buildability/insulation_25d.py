@@ -26,6 +26,7 @@ from .dfm_checker import coords, copper_polygons, floating_parts
 from .outline import expanded_outline
 
 GRID = 1.0  # nm, for incidence predicates only. Never move the substrate or round a length.
+SELV_LIMIT_MV = 60_000
 
 
 @lru_cache(maxsize=128)
@@ -89,7 +90,7 @@ def _turns(base):
         incoming = xy - np.roll(xy, 1, axis=0)
         outgoing = np.roll(incoming, -1, axis=0)
         turns.append(xy[incoming[:, 0] * outgoing[:, 1] < incoming[:, 1] * outgoing[:, 0]])
-    return np.concatenate(turns)
+    return np.concatenate(turns) if turns else np.empty((0, 2))
 
 
 def _plane(base, terminals, *, single_pair=False):
@@ -492,13 +493,41 @@ def _measure(spec, domains, stack, copper, floating, geometry, groove_min):
     ), violations
 
 
+def _validate_barriers(mapping, domains):
+    if mapping.voltage_regime == "BARRIER_RATED" and not mapping.galvanic_barriers:
+        raise AssumptionViolation(HypothesisId.H08, "BARRIER_RATED requires explicit galvanic_barriers")
+    if mapping.voltage_regime == "SELV_NO_BARRIER" and mapping.galvanic_barriers:
+        raise AssumptionViolation(HypothesisId.H08, "SELV_NO_BARRIER conflicts with galvanic_barriers")
+
+    covered = set()
+    for spec in mapping.galvanic_barriers:
+        if spec.domain_a_id == spec.domain_b_id:
+            raise AssumptionViolation(HypothesisId.H08, f"Barrier {spec.barrier_id} requires distinct domains")
+        endpoints = {spec.domain_a_id, spec.domain_b_id}
+        if not endpoints <= domains.keys():
+            raise AssumptionViolation(HypothesisId.H08, f"Unknown domain on barrier {spec.barrier_id}")
+        covered.update(endpoints)
+
+    voltages = []
+    for domain in mapping.domains:
+        levels = (domain.min_voltage_mv, domain.max_voltage_mv, domain.nominal_voltage_mv)
+        high = domain.is_mains_or_hv or any(abs(v) > SELV_LIMIT_MV for v in levels)
+        if high and domain.domain_id not in covered:
+            raise AssumptionViolation(
+                HypothesisId.H08,
+                f"High-voltage or mains domain {domain.domain_id} requires explicit galvanic_barriers",
+            )
+        voltages.extend(levels)
+    if not mapping.galvanic_barriers and voltages and max(voltages) - min(voltages) > SELV_LIMIT_MV:
+        raise AssumptionViolation(HypothesisId.H08, "Unbarriered voltage span exceeds 60 V")
+
+
 def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFact:
     mapping = board.voltage_domains
-    if any(d.name == "UNRATED" for d in mapping.domains):
+    if any(d.name.strip().upper() == "UNRATED" for d in mapping.domains):
         raise AssumptionViolation(
             HypothesisId.H08,
-            "Unrated voltage domains cannot pass insulation evaluation; "
-            "rate all nets or declare SELV_NO_BARRIER in Pre-Flight (B1)",
+            "Unrated voltage domains cannot pass insulation evaluation. Rate all nets in Pre-Flight (B1).",
         )
     domains = {d.domain_id: set(d.net_ids) for d in mapping.domains}
     assigned = set().union(*domains.values())
@@ -509,14 +538,8 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
         raise AssumptionViolation(
             HypothesisId.H08, f"Missing voltage domains for {missing}", context={"missing_net_ids": missing}
         )
+    _validate_barriers(mapping, domains)
     if not mapping.galvanic_barriers:
-        if any(
-            d.is_mains_or_hv or d.max_voltage_mv > 60_000 or abs(d.min_voltage_mv) > 60_000
-            for d in mapping.domains
-        ):
-            raise AssumptionViolation(
-                HypothesisId.H08, "High-voltage or mains domain (>60 V) requires explicit galvanic_barriers"
-            )
         return InsulationFact(
             voltage_regime="SELV_NO_BARRIER",
             skip_reason=SkipReason.NOT_APPLICABLE_SELV,
@@ -561,8 +584,6 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
         groups[root].append((lid, part))
     facts, errors = [], []
     for spec in mapping.galvanic_barriers:
-        if not {spec.domain_a_id, spec.domain_b_id} <= domains.keys():
-            raise AssumptionViolation(HypothesisId.H08, f"Unknown domain on barrier {spec.barrier_id}")
         geometry = solid, surface, voids, plated, effective, rejected
         fact, issues = _measure(spec, domains, stack, copper, list(groups.values()), geometry, groove_min)
         facts.append(fact)

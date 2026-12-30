@@ -159,8 +159,19 @@ def _arc_points(arc):
 
 def expanded_outline(outline):
     """Replace chords or pre-flight samples, including arcs across the ring seam."""
-    if not outline.analytic_arcs:
-        return outline
+    if outline.analytic_arcs:
+        outline = _expand_arcs(outline)
+    for ring in (outline.outer_ring, *outline.cutouts):
+        _check_precision(ring)
+        if len(ring) < 3:
+            invalid("Outline ring requires at least three vertices")
+        polygon = Polygon(list(map(xy, ring)))
+        if not polygon.is_valid or polygon.area <= 0:
+            invalid("Outline ring must be a simple polygon with positive area")
+    return outline
+
+
+def _expand_arcs(outline):
     rings = [outline.outer_ring, *outline.cutouts]
     positions = [{p: i for i, p in enumerate(ring)} for ring in rings]
     replacements = [{} for _ in rings]
@@ -177,11 +188,14 @@ def expanded_outline(outline):
             choices.sort(key=lambda item: (item[1] - item[0]) % len(ring) == 1)
             for i, j, vertices in choices:
                 span = (j - i) % len(ring)
-                if i in edits or any(
+                if any(
                     curve.distance(Point(xy(ring[(i + k) % len(ring)]))) > _CHORD_SAGITTA_NM + 2
                     for k in range(1, span)
                 ):
                     continue
+                # A matched span cannot fall back to its closing chord on conflict.
+                if any((i + k) % len(ring) in edits for k in range(span)):
+                    invalid("Overlapping analytic arcs on outline")
                 edits[i] = vertices[:-1]
                 for k in range(1, span):
                     edits[(i + k) % len(ring)] = ()

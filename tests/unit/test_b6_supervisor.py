@@ -757,9 +757,9 @@ def test_excluded_required_rail_never_verifies():
     )
 
 
-def pipeline_with(compile_fn=compile_fixture, check_fn=check_fixture, extract_fn=extract_fixture):
+def pipeline_with(compile_fn=compile_fixture, check_fn=check_fixture, extract_fn=extract_fixture, *, raw=None):
     return run_pipeline_stages(
-        board_input(),
+        board_input() if raw is None else raw,
         SimulationRequestConfig(),
         platform_arch="fixture",
         git_commit_sha="fixture",
@@ -780,6 +780,36 @@ def test_non_selv_insulation_skip_is_held():
     assert b.overall_verdict == Verdict.INCONCLUSIVE
     assert b.accounting.held_ids == ["build:insulation"]
     assert b.accounting.contract_excluded_ids == []
+
+
+@pytest.mark.parametrize("conflict", ["fact", "board", "barrier"])
+def test_contradictory_selv_skip_is_held(conflict):
+    data = json.loads(board_input())
+    mapping = data["voltage_domains"]
+    if conflict == "board":
+        mapping["voltage_regime"] = "BARRIER_RATED"
+    elif conflict == "barrier":
+        domain = mapping["domains"][0]
+        domain["net_ids"] = [1, 2]
+        mapping["domains"].append(dict(domain, domain_id=2, name="Secondary", net_ids=[3]))
+        mapping["galvanic_barriers"] = [
+            dict(
+                barrier_id=1, domain_a_id=1, domain_b_id=2, min_clearance_nm=100_000,
+                min_creepage_nm=100_000, min_dti_nm=100_000, working_voltage_peak_mv=5_000,
+            )
+        ]
+
+    def skip(board, canonical):
+        facts = check_fixture(board, canonical).model_dump()
+        if conflict == "fact":
+            facts["insulation"]["voltage_regime"] = "UNSPECIFIED"
+        return BuildFacts.model_validate(facts)
+
+    bundle = pipeline_with(check_fn=skip, raw=json.dumps(data).encode())
+    assert bundle.overall_verdict == Verdict.INCONCLUSIVE
+    assert bundle.accounting.skip_reasons == {"build:insulation": SkipReason.SCHEMA_INVALID}
+    assert bundle.accounting.held_ids == ["build:insulation"]
+    assert bundle.accounting.contract_excluded_ids == []
 
 
 @pytest.mark.parametrize("method", ["pair", "violation"])

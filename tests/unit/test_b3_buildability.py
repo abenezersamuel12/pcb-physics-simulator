@@ -16,6 +16,7 @@ from buildability.rf_keepouts import check_rf_keepouts
 from schemas import board_ir as ir, canonical_board as cb
 from schemas.errors import (
     AssumptionViolation,
+    CandidateViolation,
     CandidateViolationCode as CV,
     HypothesisId,
     SkipReason,
@@ -429,7 +430,14 @@ def test_explicit_domains_required_even_without_barriers():
 
 
 @pytest.mark.parametrize(
-    "override", [{"max_voltage_mv": 60_001}, {"min_voltage_mv": -60_001}, {"is_mains_or_hv": True}]
+    "override",
+    [
+        {"max_voltage_mv": 60_001},
+        {"min_voltage_mv": -60_001},
+        {"nominal_voltage_mv": 60_001},
+        {"nominal_voltage_mv": -60_001},
+        {"is_mains_or_hv": True},
+    ],
 )
 def test_hv_requires_barrier(override):
     b = board()
@@ -453,10 +461,11 @@ def barrier(i=1, clearance=3_000_000, creep=3_200_000, dti=1_500_000):
 
 
 @pytest.mark.parametrize("rated", [False, True])
-def test_unrated_even_with_barrier(rated):
+@pytest.mark.parametrize("name", ["UNRATED", "unrated", " UNRATED "])
+def test_unrated_even_with_barrier(rated, name):
     b = board()
     domains = b.voltage_domains.domains
-    domains[1] = domains[1].model_copy(update={"name": "UNRATED"})
+    domains[1] = domains[1].model_copy(update={"name": name})
     if rated:
         b.voltage_domains.galvanic_barriers.append(barrier())
     with pytest.raises(AssumptionViolation, match="Unrated voltage domains") as error:
@@ -464,16 +473,89 @@ def test_unrated_even_with_barrier(rated):
     assert error.value.hypothesis_id == HypothesisId.H08
 
 
-def test_selv_inclusive_voltage_bounds():
+@pytest.mark.parametrize(
+    "regime,barriers,high",
+    [
+        ("BARRIER_RATED", [], False),
+        ("SELV_NO_BARRIER", [barrier()], False),
+        ("SELV_NO_BARRIER", [], True),
+        ("BARRIER_RATED", [barrier().model_copy(update={"domain_b_id": 1})], False),
+    ],
+)
+def test_inconsistent_regime_or_self_barrier(regime, barriers, high):
+    b = board()
+    mapping = b.voltage_domains.model_copy(update={"voltage_regime": regime, "galvanic_barriers": barriers})
+    if high:
+        mapping.domains[0] = mapping.domains[0].model_copy(update={"is_mains_or_hv": True})
+    b = b.model_copy(update={"voltage_domains": mapping})
+    with pytest.raises(AssumptionViolation) as error:
+        check_buildability(b, canonical(b))
+    assert error.value.hypothesis_id == HypothesisId.H08
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"max_voltage_mv": 400_000},
+        {"min_voltage_mv": -70_000},
+        {"nominal_voltage_mv": 70_000},
+        {"is_mains_or_hv": True},
+    ],
+)
+def test_unrelated_barrier_cannot_cover_third_domain(override):
+    b = board()
+    b.nets.append(ir.NetSpec(net_id=3, name="N3"))
+    mapping = b.voltage_domains
+    mapping.domains.append(
+        mapping.domains[0].model_copy(update={"domain_id": 3, "name": "D3", "net_ids": [3], **override})
+    )
+    mapping.galvanic_barriers.append(barrier())
+    with pytest.raises(AssumptionViolation) as error:
+        check_insulation(b, canonical(b))
+    assert error.value.hypothesis_id == HypothesisId.H08
+    mapping.galvanic_barriers.append(barrier(2).model_copy(update={"domain_b_id": 3}))
+    assert len(check_insulation(b, canonical(b)).measurements) == 2
+
+
+@pytest.mark.parametrize("low,high", [(-40_000, 40_000), (-60_000, 60_000), (-30_000, 30_001)])
+def test_unbarriered_voltage_span(low, high):
     b = board()
     domains = b.voltage_domains.domains
-    domains[0] = domains[0].model_copy(update={"min_voltage_mv": -60_000, "max_voltage_mv": 60_000})
+    domains[0] = domains[0].model_copy(update={"min_voltage_mv": low})
+    domains[1] = domains[1].model_copy(update={"max_voltage_mv": high})
+    with pytest.raises(AssumptionViolation) as error:
+        check_insulation(b, canonical(b))
+    assert error.value.hypothesis_id == HypothesisId.H08
+
+
+@pytest.mark.parametrize("low,high", [(0, 60_000), (-60_000, 0), (-30_000, 30_000)])
+def test_selv_inclusive_voltage_bounds(low, high):
+    b = board()
+    domains = b.voltage_domains.domains
+    for i, voltage in enumerate((low, high)):
+        domains[i] = domains[i].model_copy(
+            update={"min_voltage_mv": voltage, "max_voltage_mv": voltage, "nominal_voltage_mv": voltage}
+        )
     result = check_buildability(b, canonical(b))
     assert result.overall_verdict == Verdict.VERIFIED
     fact = result.insulation
     assert fact.verdict == Verdict.SKIPPED and fact.skip_reason == SkipReason.NOT_APPLICABLE_SELV
     assert fact.voltage_regime == "SELV_NO_BARRIER" and fact.min_margin_nm is None
     assert fact.measurements == fact.violations == []
+
+
+def test_skip_reason_alone_cannot_exclude_insulation(monkeypatch):
+    b = board()
+    view = canonical(b)
+    fact = check_insulation(b, view).model_copy(update={"voltage_regime": "BARRIER_RATED"})
+    monkeypatch.setattr("buildability.checker.check_insulation", lambda *_: fact)
+    assert check_buildability(b, view).overall_verdict == Verdict.INCONCLUSIVE
+
+
+def test_empty_polygon_turns():
+    from buildability.insulation_25d import _turns
+
+    assert _turns(Polygon()).shape == (0, 2)
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -503,6 +585,45 @@ def test_no_route_has_negative_surface_margins():
     m = safety(GAP[:1])
     assert (m.clearance_margin_nm, m.creepage_margin_nm, m.dti_margin_nm) == (-3 * MM, -6 * MM, None)
     assert not m.passed
+
+
+@pytest.mark.parametrize("stage", ["B2", "direct B3"])
+@pytest.mark.parametrize("cutout", [False, True])
+@pytest.mark.parametrize("case", ["overlap", "overlap reversed", "duplicate D", "crossing", "zero area"])
+def test_invalid_outline_parity(stage, cutout, case):
+    from geometry_compiler.compiler import compile_board_bytes
+
+    def p(x, y):
+        return ir.PointNm(x_nm=x * MM, y_nm=y * MM)
+
+    a, b, c, d, e = p(5, 0), p(3, 4), p(0, 5), p(-3, 4), p(-5, 0)
+    ring = [a, b, c, d, e]
+    arc = ir.ArcSegmentNm
+    if case.startswith("overlap"):
+        arcs = [arc(start=a, mid=b, end=c), arc(start=b, mid=c, end=d)]
+        if case == "overlap reversed":
+            arcs.reverse()
+    elif case == "duplicate D":
+        arcs = [arc(start=a, mid=c, end=e), arc(start=e, mid=c, end=a)]
+    elif case == "crossing":
+        # Replacing the chord with a semicircle crosses the opposite side twice.
+        ring = [a, e, p(-5, 2), p(5, 2)]
+        arcs = [arc(start=a, mid=c, end=e)]
+    else:
+        ring = [a, ORIGIN, e]
+        arcs = []
+    outline = ir.BoardOutline(
+        outer_ring=points(box(-10, -10, 10, 10)) if cutout else ring,
+        cutouts=[ring] if cutout else [],
+        analytic_arcs=arcs,
+    )
+    fixture = board(outline=outline)
+    with pytest.raises(CandidateViolation) as error:
+        if stage == "B2":
+            compile_board_bytes(ir.dumps_canonical_board_ir(fixture))
+        else:
+            check_dfm(fixture, canonical(fixture))
+    assert error.value.violation_code == CV.CV_SCHEMA
 
 
 @pytest.mark.parametrize("sampled", [False, True])

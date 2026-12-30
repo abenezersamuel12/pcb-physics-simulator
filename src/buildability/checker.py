@@ -26,7 +26,9 @@ def check_buildability(board: BoardIR, canonical: CanonicalBoard) -> BuildFacts:
     violations = connectivity.violations + insulation.violations + dfm.violations + rf.violations
     required = [connectivity, dfm, rf]
     if not (
-        insulation.verdict == Verdict.SKIPPED and insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+        insulation.verdict == Verdict.SKIPPED
+        and insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+        and insulation.voltage_regime == "SELV_NO_BARRIER"
     ):
         required.append(insulation)
     overall = Verdict.VERIFIED
