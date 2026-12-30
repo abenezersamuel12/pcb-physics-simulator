@@ -15,8 +15,9 @@ from scipy import sparse
 from scipy.integrate import BDF, solve_ivp
 from scipy.sparse.linalg import cg, splu
 import shapely as sh
-from shapely.affinity import rotate
+from shapely.affinity import scale
 
+from common_primitives.pads import pad_shapely_nm, resolve_thermal_pads
 from schemas.board_ir import FabProcessCalibration, ThermalBoundarySpec
 from schemas.errors import (
     AssumptionViolation,
@@ -49,34 +50,22 @@ def _poly(p):
 
 
 def _pad(p):
-    if p.polygon:
-        return sh.Polygon(list(map(_xy, p.polygon)))
-    _require(p.shape != "polygon", f"Missing pad polygon {p.pad_id}")
-    x, y = _xy(p.center)
-    a, b = p.width_nm / (2 * MM), p.height_nm / (2 * MM)
-    r = min(a, b) * {"circle": 1, "oval": 1, "roundrect": 0.5, "rect": 0}[p.shape]
-    if p.shape == "roundrect" and p.corner_radius_nm is not None:
-        r = p.corner_radius_nm / MM
-        _require(r <= min(a, b), f"Invalid corner radius on pad {p.pad_id}")
-    shape = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
-    if r:
-        shape = shape.convex_hull.buffer(r, quad_segs=16)
-    return rotate(shape, p.rotation_mdeg / 1000, origin=(x, y))
+    return scale(pad_shapely_nm(p), xfact=1e-6, yfact=1e-6, origin=(0, 0))
 
 
 def resolve_pad_group(board, comp):
-    """Mirror physical pin expansion without importing B2."""
-    pads = sorted(comp.pads, key=lambda p: p.pad_id)
-    group = comp.thermal_pad_group_id
-    if group is not None:
-        matches = [
-            t
-            for t in board.contract.terminals
-            if t.component_id == comp.component_id and t.terminal_group_id == group
-        ]
-        logical = matches[0].logical_pin_group_id if matches else group
-        return [p for p in pads if p.logical_pin_group_id == logical]
-    return [p for p in pads if p.is_thermal_pad] or pads
+    return resolve_thermal_pads(board, comp, require_explicit_group=True, fallback_to_non_nc=True)
+
+
+def validate_thermal_inputs(board):
+    """Reject unsupported thermal inputs before dispatch or solver discovery."""
+    for comp in board.components:
+        _require(
+            comp.thermal_capacitance_uj_per_k is None,
+            f"{comp.refdes}: unsupported thermal_capacitance_uj_per_k",
+        )
+    if board.thermal_boundary is not None:
+        _require(board.thermal_boundary.ambient_max_temp_mk is None, "Unsupported ambient_max_temp_mk")
 
 
 @dataclass
@@ -919,6 +908,7 @@ def _result(d, mode, crop, backend, peak, mean, pout, pads, numerical, notes, th
         observable_key="thermal:" + d.study,
         verdict=Verdict.VERIFIED,
         fidelity_mode=mode,
+        executed_fidelity_mode=mode,
         solver_backend=backend,
         ambient_temp_k=d.ambient,
         max_board_temp_k=peak,
@@ -956,6 +946,7 @@ def extract_thermal_2d(
     spatial_joule_heat_map=None,
     crop_box=None,
 ) -> ThermalFieldExtraction:
+    validate_thermal_inputs(board)
     _require(fidelity_mode == FidelityMode.TWO_D_ONLY, "2D solver requires 2d_only")
     d = _domain(board, canonical, device_power_map_w, spatial_joule_heat_map, crop_box)
 

@@ -2,7 +2,6 @@
 
 import importlib.util
 import math
-import platform
 import shutil
 from unittest.mock import Mock
 
@@ -11,7 +10,14 @@ import pytest
 from field_extractor import extractor as ex, thermal_2d
 from operating_sim.pdn_skrf import evaluate_pdn_impedances
 from schemas import board_ir as ir, build_facts as bf, canonical_board as cb
-from schemas.errors import AssumptionViolation, CandidateViolationCode, FidelityMode, SkipReason, Verdict
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolationCode,
+    FidelityMode,
+    HypothesisId,
+    SkipReason,
+    Verdict,
+)
 from schemas.field_model import (
     ErrorDecomposition,
     PdnExtraction,
@@ -19,7 +25,6 @@ from schemas.field_model import (
     SpatialHeatCell,
     ThermalFieldExtraction,
 )
-from schemas.tokens import Deterministic3DFieldModel
 
 from test_b4_dc_2d import MM, SQUARE, disc, fixture, point, rect, shared_strip, state
 from test_b4_em_3d import coupon, revised_coupon, via_coupon
@@ -49,8 +54,8 @@ def test_m1_dc_only():
     args = fixture()
     model = ex.extract_fields(*args)
     assert model.overall_verdict == Verdict.VERIFIED
-    assert model.field_token.fidelity_mode == "2d_only" and model.dc_token
-    assert model.field_3d_token is None and model.thermal_field is None
+    assert model.fidelity_mode == model.requested_fidelity_mode == TWO
+    assert model.thermal_field is None
     assert not (model.si_lines or model.pdn_ports or model.rf_ports)
     assert model.dc_rails[0].loop_resistance_ohm == pytest.approx(10 / 4 * SQUARE, rel=1e-8)
     assert (
@@ -84,8 +89,9 @@ def test_mixed_fidelity_real_2d():
     args = inputs(*coupon(), si_routes=routes, thermal=ir.ThermalContract())
     modes = dict(dc=TWO, si=TWO, pi=TWO, rf=TWO, thermal=TWO)
     model = ex.extract_fields(*args, fidelity_mode=FULL, domain_fidelity=modes)
-    assert model.field_token.fidelity_mode == FULL.value and model.field_3d_token is None
-    assert model.thermal_field.fidelity_mode == model.si_lines[0].fidelity_mode == TWO
+    assert model.fidelity_mode == model.requested_fidelity_mode == FULL
+    assert model.thermal_field.fidelity_mode == model.thermal_field.executed_fidelity_mode == TWO
+    assert model.si_lines[0].fidelity_mode == model.si_lines[0].executed_fidelity_mode == TWO
     assert model.thermal_field.verdict == model.si_lines[0].verdict == Verdict.VERIFIED
     assert 48 < model.si_lines[0].z0_ohm < 52
     assert model.pdn_ports[0].skip_reason == model.rf_ports[0].skip_reason == EXCLUDED
@@ -98,9 +104,11 @@ def test_live_elmer_dispatch():
     result = ex.extract_fields(*args, fidelity_mode=FULL)
     print(result.model_dump_json())
     assert result.thermal_field.solver_backend == "elmer_3d_conformal"
+    assert result.thermal_field.executed_fidelity_mode == result.thermal_field.fidelity_mode == FULL
+    assert result.diagnostics.gmsh_random_seed == result.diagnostics.gmsh_num_threads == 1
     assert result.thermal_field.energy_balance_residual <= 1e-6
     assert result.thermal_field.r_theta_board_k_per_w["U1"] == pytest.approx(0.001 / 0.3 / 1e-4, rel=0.01)
-    assert result.overall_verdict == Verdict.VERIFIED and result.field_3d_token
+    assert result.overall_verdict == Verdict.VERIFIED
 
 
 @pytest.mark.skipif(not importlib.util.find_spec("palace_solver"), reason="Palace unavailable")
@@ -113,7 +121,9 @@ def test_live_palace_dispatch():
     assert port.r_dc_ohm == pytest.approx(2 * SQUARE)
     sweep = check_pdn_sweep(args, result)
     print(sweep.model_dump_json())
-    assert result.field_3d_token.convergence_delta_pct == port.convergence_delta_pct < 1
+    assert port.convergence_delta_pct < 1
+    assert port.executed_fidelity_mode == port.fidelity_mode == ROI
+    assert result.diagnostics.gmsh_random_seed == result.diagnostics.gmsh_num_threads == 1
     assert result.overall_verdict == Verdict.VERIFIED
 
 
@@ -123,8 +133,10 @@ def test_live_openems_dispatch():
     result = ex.extract_fields(*args, domain_fidelity={"rf": ROI})
     print(result.model_dump_json())
     (port,) = result.rf_ports
+    assert port.executed_fidelity_mode == port.fidelity_mode == ROI
+    assert result.diagnostics.gmsh_random_seed is result.diagnostics.gmsh_num_threads is None
     assert port.kurokawa_max_sv <= 1.02 and len(port.s11_db) == 11
-    assert result.overall_verdict == Verdict.VERIFIED and result.field_3d_token
+    assert result.overall_verdict == Verdict.VERIFIED
 
 
 def test_dc_joule_and_power_coupling(monkeypatch):
@@ -153,7 +165,7 @@ def test_dc_joule_and_power_coupling(monkeypatch):
     resistance = 1.41265 * 10 / 4 * SQUARE
     assert model.multi_rail_cross_term_power_w == pytest.approx(2 * 1.0 * 0.5 * resistance)
     assert model.thermal_field.total_input_power_w == pytest.approx(0.05 + 1.5**2 * resistance)
-    assert model.overall_verdict == Verdict.VERIFIED and model.field_3d_token is None
+    assert model.overall_verdict == Verdict.VERIFIED
 
 
 def test_shared_ground_electrothermal_peak():
@@ -253,8 +265,11 @@ def test_all_blocked_no_solver_invocations(monkeypatch):
         monkeypatch.setattr(ex, name, Mock(side_effect=AssertionError(name)))
     model = ex.extract_fields(*args, fidelity_mode=FULL)
     for rows in (model.dc_rails, model.si_lines, model.pdn_ports, model.rf_ports):
-        assert rows[0].skip_reason == BLOCKED and rows[0].fidelity_mode == FULL
-    assert model.overall_verdict == Verdict.SKIPPED and model.field_3d_token is None
+        assert rows[0].skip_reason == BLOCKED
+    assert model.dc_rails[0].executed_fidelity_mode == model.si_lines[0].executed_fidelity_mode == TWO
+    assert model.pdn_ports[0].fidelity_mode == model.rf_ports[0].fidelity_mode == FULL
+    assert model.diagnostics.gmsh_random_seed is model.diagnostics.gmsh_num_threads is None
+    assert model.overall_verdict == Verdict.SKIPPED
 
 
 def mock_thermal(board, canonical, *, fidelity_mode, crop_box, **kwargs):
@@ -274,15 +289,14 @@ def roi_case():
 
 
 @pytest.mark.parametrize("mode", [ROI, FULL])
-def test_thermal_3d_crop_and_token(monkeypatch, mode):
+def test_thermal_3d_crop_and_mode(monkeypatch, mode):
     args = inputs(*roi_case(), thermal=ir.ThermalContract())
     solver = Mock(side_effect=mock_thermal)
     monkeypatch.setattr(ex, "extract_thermal_elmer_3d", solver)
     prior = state(args[0], device_power_map_w={"U1": 1.0})
     model = ex.extract_fields(*args, domain_fidelity={"thermal": mode}, coupled_state=prior)
-    assert model.field_3d_token == Deterministic3DFieldModel(
-        platform_arch=platform.machine(), convergence_delta_pct=0.0
-    )
+    assert model.thermal_field.fidelity_mode == mode
+    assert model.diagnostics.gmsh_random_seed is model.diagnostics.gmsh_num_threads is None
     assert solver.call_args.kwargs["device_power_map_w"] == prior.device_power_map_w
     box = model.thermal_field.crop_box
     if mode == ROI:
@@ -317,7 +331,7 @@ def test_roi_unsafe_or_redundant_uses_full_outline(monkeypatch, reason):
 
 
 @pytest.mark.parametrize("verdict", [Verdict.VERIFIED, Verdict.FAILED, Verdict.INCONCLUSIVE])
-def test_3d_filtered_ports_max_convergence_and_verdict(monkeypatch, verdict):
+def test_3d_filtered_ports_convergence_and_verdict(monkeypatch, verdict):
     b, c = coupon()
     (port,) = b.contract.pdn_ports
     (rf,) = b.contract.rf_ports
@@ -361,10 +375,7 @@ def test_3d_filtered_ports_max_convergence_and_verdict(monkeypatch, verdict):
     assert [p.port_id for p in model.pdn_ports] == ["PI", "bad", "second"]
     assert [p.port_id for p in model.rf_ports] == ["bad", "RF"]
     assert model.overall_verdict == (Verdict.FAILED if verdict == Verdict.FAILED else Verdict.INCONCLUSIVE)
-    if verdict == Verdict.VERIFIED:
-        assert model.field_3d_token.convergence_delta_pct == 0.7
-    else:
-        assert model.field_3d_token is None
+    assert [model.pdn_ports[i].convergence_delta_pct for i in (0, 2)] == [0.4, 0.7]
 
 
 @pytest.mark.parametrize("by_kind", [True, False])
@@ -524,6 +535,8 @@ def test_palace_uses_matching_verified_dc_and_sweeps_through_resonance(monkeypat
     assert "r_dc_ohm coupled from dc:return" in row.notes and "PEC" in row.notes
     sweep = check_pdn_sweep(args, model)
     assert sweep.f_peak_hz == pytest.approx(1e9 / math.tau, rel=1e-6)
+    peak = ex.bare_pdn_peak_ohm(port, row.r_dc_ohm, row.l_loop_h, row.c_diff_f)
+    assert peak == pytest.approx(sweep.z_peak_ohm, rel=1e-6)
 
 
 @pytest.mark.parametrize("geometry", ["planes", "vias", "coplanar"])
@@ -589,3 +602,58 @@ def test_dispatch_crop_uses_board_healing_length():
     crop = ex._thermal_crop(*args[:2], {})
     assert crop.halo_nm == math.ceil(math.sqrt((385 * 70e-6 + 0.8 * 0.001) / 60) * 1e9)
     assert crop.min_x_nm == 25 * MM - crop.halo_nm
+
+
+def test_global_full_3d_keeps_dc_and_si_2d():
+    dc = ex.extract_fields(*fixture(), fidelity_mode=FULL)
+    si = ex.extract_fields(*inputs(*coupon(line=True)), fidelity_mode=FULL)
+    for model, row in [(dc, dc.dc_rails[0]), (si, si.si_lines[0])]:
+        assert model.requested_fidelity_mode == model.fidelity_mode == FULL
+        assert row.verdict == Verdict.VERIFIED
+        assert row.executed_fidelity_mode == row.fidelity_mode == TWO
+
+
+@pytest.mark.parametrize("domain", ["dc", "si"])
+@pytest.mark.parametrize("mode", [ROI, FULL])
+def test_explicit_3d_override_rejected(domain, mode):
+    with pytest.raises(AssumptionViolation) as exc:
+        ex.extract_fields(*fixture(), domain_fidelity={domain: mode})
+    assert exc.value.hypothesis_id == HypothesisId.H06
+    assert exc.value.message == (
+        f"Unsupported 3D fidelity override for {domain}: {mode.value}; 2d_only is required"
+    )
+
+
+def test_gmsh_diagnostics_follow_dc_backend(monkeypatch):
+    for mesher, expected in [("scipy_constrained_2d_host", None), ("gmsh_2d", 1)]:
+        monkeypatch.setattr(ex, "backend", lambda: mesher)
+        diag = ex.extract_fields(*fixture()).diagnostics
+        assert diag.gmsh_random_seed == diag.gmsh_num_threads == expected
+        unused = ex.extract_fields(*fixture(failed=True)).diagnostics
+        assert unused.gmsh_random_seed is unused.gmsh_num_threads is None
+
+
+def test_thermal_guard_precedes_dc_and_roi_dispatch(monkeypatch):
+    board, canonical, facts = fixture()
+    board = board.model_copy(update={"thermal_boundary": cold(ambient_max_temp_mk=320000)})
+    args = inputs(board, canonical, facts, thermal=ir.ThermalContract())
+    monkeypatch.setattr(ex, "solve_rail", Mock(side_effect=AssertionError("DC solver called")))
+    with pytest.raises(AssumptionViolation, match="H-11.*ambient_max_temp_mk"):
+        ex.extract_fields(*args, fidelity_mode=ROI)
+
+
+@pytest.mark.parametrize("domain", ["thermal", "pi"])
+def test_gmsh_diagnostics_from_3d_backend_without_dc(monkeypatch, domain):
+    if domain == "thermal":
+        args = inputs(*case(cold()), thermal=ir.ThermalContract())
+        result = mock_thermal(*args[:2], fidelity_mode=FULL, crop_box=None)
+        result = result.model_copy(update={"solver_backend": "elmer_3d_conformal"})
+        monkeypatch.setattr(ex, "extract_thermal_elmer_3d", Mock(return_value=result))
+    else:
+        args = inputs(*coupon(), rf_ports=[])
+        (result,) = pec_result(*args[:2], fidelity_mode=FULL)
+        result = result.model_copy(update={"solver_backend": "Palace 0.20"})
+        monkeypatch.setattr(ex, "extract_pdn_ports", Mock(return_value=[result]))
+    diag = ex.extract_fields(*args, fidelity_mode=FULL).diagnostics
+    assert diag.mesher_backend == "gmsh_3d"
+    assert diag.gmsh_random_seed == diag.gmsh_num_threads == 1

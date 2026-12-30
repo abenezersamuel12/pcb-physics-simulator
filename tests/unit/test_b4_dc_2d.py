@@ -18,7 +18,6 @@ from field_extractor import dc_2d, gmsh_mesher
 from schemas import board_ir as ir, canonical_board as cb, build_facts as bf
 from schemas.coupled_state import CoupledIterationState
 from schemas.errors import AssumptionViolation, FidelityMode, SkipReason, Verdict
-from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken, VerifiedBuildFacts
 
 MM = 1_000_000
 RHO = 1.724e-8
@@ -229,8 +228,6 @@ def fixture(kind="bar", failed=False):
     meta = dict(board_id=kind, board_ir_sha256=sha)
     canonical = cb.CanonicalBoard(
         **meta,
-        input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
-        metal_token=CanonicalMetalBoard(board_sha256=sha),
         stackup=stack,
         exact_fab_view=cb.ExactFabView(outline=board.outline, pre_drill_copper=regions),
         topology=cb.PhysicalTopologyGraph(
@@ -266,7 +263,6 @@ def fixture(kind="bar", failed=False):
     status = Verdict.FAILED if failed else ok
     facts = bf.BuildFacts(
         **meta,
-        build_token=VerifiedBuildFacts(),
         overall_verdict=status,
         connectivity=bf.ConnectivityFact(
             total_expected_links=0,
@@ -315,6 +311,8 @@ def run(kind, **options):
     assert model.diagnostics.mesher_backend == (
         "gmsh_2d" if gmsh_mesher.gmsh is not None else "scipy_constrained_2d_host"
     )
+    expected = 1 if gmsh_mesher.gmsh is not None else None
+    assert model.diagnostics.gmsh_random_seed == model.diagnostics.gmsh_num_threads == expected
     assert row.kcl_residual <= 1e-7 and row.joule_residual <= 1e-7
     assert sum(c.power_w for c in row.spatial_joule_heat_map) == pytest.approx(
         row.copper_loss_w, rel=1e-9, abs=1e-15
@@ -375,12 +373,14 @@ def test_open_rail_and_fidelity(monkeypatch):
     assert model.dc_rails[0].verdict == Verdict.SKIPPED
     assert model.dc_rails[0].skip_reason == SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
     assert model.diagnostics.skipped_rails == 1
-    assert model.dc_token is None and model.diagnostics.mesher_backend == "unused"
+    assert model.diagnostics.mesher_backend == "unused"
     for mode in [FidelityMode.FULL_3D, FidelityMode.TWO_D_PLUS_3D_ROI]:
         skipped = extract_fields(*args, fidelity_mode=mode)
-        assert skipped.dc_rails[0].fidelity_mode == mode
+        assert skipped.requested_fidelity_mode == mode
+        row = skipped.dc_rails[0]
+        assert row.fidelity_mode == row.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
         assert skipped.dc_rails[0].skip_reason == SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
-        assert skipped.overall_verdict == Verdict.SKIPPED and skipped.field_3d_token is None
+        assert skipped.overall_verdict == Verdict.SKIPPED
 
 
 def test_three_cold_runs():
@@ -561,13 +561,7 @@ def rebound(args):
     board, canonical, facts = args
     raw = ir.dumps_canonical_board_ir(board)
     sha = hashlib.sha256(raw).hexdigest()
-    canonical = canonical.model_copy(
-        update=dict(
-            board_ir_sha256=sha,
-            input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
-            metal_token=CanonicalMetalBoard(board_sha256=sha),
-        )
-    )
+    canonical = canonical.model_copy(update={"board_ir_sha256": sha})
     facts = facts.model_copy(update={"board_ir_sha256": sha})
     return board, canonical, facts
 
@@ -1220,12 +1214,12 @@ def test_truncated_wall_is_recut():
     assert sh.Polygon(result.interiors[0]).equals(outer)
 
 
-def test_no_rails_or_unused_token():
+def test_no_rails_unused_mesher():
     board, canonical, facts = fixture("bar")
     board.contract.dc_rails.clear()
     facts.connectivity.rail_statuses.clear()
     model = extract_fields(board, canonical, facts)
-    assert not model.dc_rails and model.dc_token is None
+    assert not model.dc_rails
     assert model.diagnostics.mesher_backend == "unused"
 
 
@@ -1904,3 +1898,100 @@ def test_stackup_plating_and_custom_tcr():
     assert hot.via_currents[0].barrel_resistance_ohm == pytest.approx(
         2.2 * reference.via_currents[0].barrel_resistance_ohm
     )
+
+
+@pytest.mark.parametrize(
+    ("limit", "diagnostic"),
+    [
+        ("max_ir_drop_mv", "exceeds max_ir_drop_mv"),
+        ("source_voltage_mv", "Voltage collapse"),
+        ("max_via_current_density_ma_per_mm2", "superposed density"),
+    ],
+)
+def test_single_pass_limit_breach_stays_inconclusive(limit, diagnostic):
+    args = fixture("bridge")
+    rail = args[0].contract.dc_rails[0].model_copy(update={limit: 1})
+    model = extract_fields(*with_rails(args, [rail]), adaptive_max_passes=1)
+    (row,) = model.dc_rails
+    assert row.verdict == model.overall_verdict == Verdict.INCONCLUSIVE
+    assert any("Adaptive convergence unverified" in note for note in row.notes)
+    assert any(diagnostic in note for note in row.notes)
+
+
+@pytest.mark.parametrize("source_mv", [0, 5000])
+def test_dc_ir_drop_limit_applies_even_without_source_voltage(source_mv):
+    args = fixture("bar")
+    rail = args[0].contract.dc_rails[0].model_copy(update=dict(source_voltage_mv=source_mv, max_ir_drop_mv=1))
+    model = extract_fields(*with_rails(args, [rail]))
+    (row,) = model.dc_rails
+    assert row.voltage_drop_v > 0.001
+    assert row.verdict == model.overall_verdict == Verdict.FAILED
+    assert any("max_ir_drop_mv" in note for note in row.notes)
+    assert not any("collapse" in note for note in row.notes)
+
+
+@pytest.mark.parametrize("source_mv", [-1, 1])
+def test_powered_rail_collapse(source_mv):
+    args = fixture("return")
+    rail = args[0].contract.dc_rails[0].model_copy(update=dict(source_voltage_mv=source_mv))
+    model = extract_fields(*with_rails(args, [rail]))
+    (row,) = model.dc_rails
+    assert row.voltage_drop_v > abs(source_mv) / 1000
+    assert row.verdict == model.overall_verdict == Verdict.FAILED
+    assert any("collapse" in note for note in row.notes)
+
+
+def test_zero_voltage_kelvin_measurement_is_not_collapse():
+    args = fixture("bar")
+    rail = args[0].contract.dc_rails[0].model_copy(update=dict(source_voltage_mv=0))
+    (row,) = extract_fields(*with_rails(args, [rail])).dc_rails
+    assert row.voltage_drop_v > 0 and row.sense_voltages[0].voltage_diff_v > 0
+    assert row.verdict == Verdict.VERIFIED
+
+
+def test_shared_rail_limits_use_superposed_drop():
+    args = fixture("bar")
+    a = args[0].contract.dc_rails[0].model_copy(update=dict(max_ir_drop_mv=2, source_voltage_mv=2))
+    b = a.model_copy(update=dict(rail_id="second"))
+    model = extract_fields(*with_rails(args, [a, b]))
+    for row in model.dc_rails:
+        assert row.voltage_drop_v < 0.002 < model.superposed_rail_voltage_drops_v[row.rail_id]
+        assert row.verdict == Verdict.FAILED
+        assert any("max_ir_drop_mv" in note for note in row.notes)
+        assert any("collapse" in note for note in row.notes)
+    # At a tighter limit each independent drop would fail, but they cancel.
+    a = a.model_copy(update=dict(max_ir_drop_mv=1, source_voltage_mv=1))
+    reverse = b.model_copy(update=dict(max_ir_drop_mv=1, source_voltage_mv=-1))
+    assert extract_fields(*with_rails(args, [a, reverse])).overall_verdict == Verdict.VERIFIED
+
+
+@pytest.mark.parametrize("kind", ["bar", "bridge"])
+@pytest.mark.parametrize("rule", ["rss", "l1"])
+def test_dc_propagated_error_components(monkeypatch, kind, rule):
+    def components(bounds):
+        return bounds.e_numerical, bounds.e_model, bounds.e_dimensional, bounds.e_input
+
+    if rule == "l1":
+        original = dc_2d._errors
+
+        def l1_errors(*args):
+            bounds = original(*args)
+            return bounds.model_copy(update=dict(combination_rule="l1", e_total=sum(components(bounds))))
+
+        monkeypatch.setattr(dc_2d, "_errors", l1_errors)
+
+    args = fixture(kind)
+    rail = args[0].contract.dc_rails[0].model_copy(update=dict(load_current_ua=2_500_000))
+    (row,) = extract_fields(*with_rails(args, [rail])).dc_rails
+    assert row.verdict == Verdict.VERIFIED
+    density = row.max_via_current_density_a_per_mm2
+    assert bool(row.via_currents) == (density > 0) == (kind == "bridge")
+    for bounds, factor, unit in [
+        (row.copper_loss_error_bounds, 2.5**2, "W"),
+        (row.max_via_current_density_error_bounds, density / row.loop_resistance_ohm, "A/mm²"),
+    ]:
+        assert bounds.unit == unit and bounds.combination_rule == rule
+        parts = components(bounds)
+        assert parts == tuple(x * factor for x in components(row.resistance_error_bounds))
+        assert bounds.e_total == (math.hypot(*parts) if rule == "rss" else sum(parts))
+        assert 0 <= bounds.e_total < math.inf

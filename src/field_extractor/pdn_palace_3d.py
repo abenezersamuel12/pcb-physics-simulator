@@ -13,6 +13,7 @@ import shapely as sh
 from shapely.ops import split
 from scipy.constants import epsilon_0, mu_0
 
+from field_extractor.gmsh_mesher import GMSH_LOCKS
 from field_extractor.roi_crop import (
     check_geometry,
     domain,
@@ -35,10 +36,10 @@ from schemas.errors import (
 )
 from schemas.field_model import ErrorDecomposition, PdnExtraction
 
+PALACE_BACKEND = "Palace 0.20"
 THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 OPTIONS = {
-    "General.NumThreads": 1,
-    "Mesh.RandomSeed": 1,
+    **GMSH_LOCKS,
     "Mesh.RandomFactor": 1e-9,
     "Mesh.MshFileVersion": 2.2,
     "General.Terminal": 0,
@@ -1084,7 +1085,7 @@ def _extract(board, canonical, port, mode):
                 f"Remote PEC load closure at {closure} nm. Unrelated metal has no PEC or ground constraint. PEC sheets omit DC loss.",
             ]
         )
-        backend = "Palace 0.20"
+        backend = PALACE_BACKEND
         resistance = None
         size = min(math.sqrt(polygon(p.polygon).area) for p in pads) * 1e-6 / 4
         if not direction[2]:
@@ -1139,6 +1140,7 @@ def _extract(board, canonical, port, mode):
         return_net_id=nets[1],
         verdict=Verdict.VERIFIED if crop else Verdict.INCONCLUSIVE,
         fidelity_mode=mode,
+        executed_fidelity_mode=mode,
         solver_backend=backend,
         l_loop_h=loop,
         c_diff_f=cap,

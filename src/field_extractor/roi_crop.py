@@ -3,8 +3,8 @@
 from math import isqrt
 
 import shapely as sh
-from shapely.affinity import rotate
 
+from common_primitives.pads import pad_shapely_nm
 from schemas.errors import AssumptionViolation, FidelityMode, HypothesisId
 from schemas.field_model import CropBoxNm
 
@@ -163,23 +163,7 @@ def polygon(p):
 
 def pad_footprint(pad):
     """Physical land in nm, using the same facet counts as the fab view."""
-    if pad.polygon:
-        return sh.Polygon([(p.x_nm, p.y_nm) for p in pad.polygon])
-    _require(pad.shape != "polygon")
-    x, y = pad.center.x_nm, pad.center.y_nm
-    a, b = pad.width_nm / 2, pad.height_nm / 2
-    if pad.shape == "circle" or (pad.shape == "oval" and a == b):
-        face = sh.Point(x, y).buffer(a, quad_segs=12)
-    else:
-        r = min(a, b) * {"rect": 0, "oval": 1, "roundrect": 0.5}[pad.shape]
-        if pad.shape == "roundrect" and pad.corner_radius_nm is not None:
-            r = pad.corner_radius_nm
-            _require(0 <= r <= min(a, b))
-        face = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
-        if r:
-            face = face.convex_hull.buffer(r, quad_segs=10)
-        face = rotate(face, pad.rotation_mdeg / 1000, origin=(x, y))
-    return sh.set_precision(face, 1)
+    return pad_shapely_nm(pad)
 
 
 def drill_reaches(drill, layers, lid):

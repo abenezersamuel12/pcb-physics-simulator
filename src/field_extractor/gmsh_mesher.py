@@ -22,11 +22,11 @@ except ModuleNotFoundError as exc:
     gmsh = None
 
 _BACKEND_LOCK = Lock()
+GMSH_LOCKS = {"General.NumThreads": 1, "Mesh.RandomSeed": 1}
 _OPTIONS = {
+    **GMSH_LOCKS,
     "General.Terminal": 0,
-    "General.NumThreads": 1,
     "Mesh.RandomFactor": 1e-9,
-    "Mesh.RandomSeed": 1,
     "Mesh.Algorithm": 6,
     "Mesh.MeshSizeExtendFromBoundary": 0,
     "Mesh.ElementOrder": 1,

@@ -19,7 +19,7 @@ from skfem.models.poisson import laplace
 from schemas.board_ir import BoardIR, DcRailContract, FabProcessCalibration
 from schemas.canonical_board import CanonicalBoard, IntPolygonNm, SolverViaBarrel
 from schemas.coupled_state import CoupledIterationState
-from schemas.errors import AssumptionViolation, HypothesisId, Verdict
+from schemas.errors import AssumptionViolation, FidelityMode, HypothesisId, Verdict
 from schemas.field_model import (
     DcRailExtraction,
     ErrorDecomposition,
@@ -796,14 +796,29 @@ def _errors(value, previous, unit):
     v = abs(value)
     numerical = max(abs(value - previous), 1e-4 * v) if previous is not None else 0.05 * v
     parts = numerical, 0.03 * v, 0.02 * v, 0.02 * v
+    return _error_bounds(parts, unit, "rss")
+
+
+def _error_bounds(parts, unit, rule):
     return ErrorDecomposition(
         e_numerical=parts[0],
         e_model=parts[1],
         e_dimensional=parts[2],
         e_input=parts[3],
-        e_total=math.hypot(*parts),
+        e_total=math.hypot(*parts) if rule == "rss" else sum(parts),
+        combination_rule=rule,
         unit=unit,
     )
+
+
+def _scaled_errors(bounds: ErrorDecomposition, factor: float, unit: str) -> ErrorDecomposition:
+    parts = (
+        bounds.e_numerical * factor,
+        bounds.e_model * factor,
+        bounds.e_dimensional * factor,
+        bounds.e_input * factor,
+    )
+    return _error_bounds(parts, unit, bounds.combination_rule)
 
 
 def _ports(rail, canonical):
@@ -1056,20 +1071,33 @@ def solve_rail_group(board, canonical, requests, *, passes, tol, coupled_state, 
                 total.vias.extend(v for v in row.via_currents if v.net_id == n)
                 total.drops[row.rail_id] += basis.solutions[n][0].drop
     for i, (basis, row) in enumerate(zip(bases, rows, strict=True)):
-        limit = basis.rail.max_via_current_density_ma_per_mm2
-        if limit is None:
-            continue
-        worst = max(
-            (v for v in total.vias[start:] if v.net_id in basis.ports),
-            key=lambda v: v.current_density_a_per_mm2,
-            default=None,
-        )
-        if worst and worst.current_density_a_per_mm2 * 1000 > limit:
-            row.notes.append(
-                f"Drill {worst.drill_id} superposed density "
-                f"{worst.current_density_a_per_mm2 * 1000:.9g} exceeds {limit} mA/mm²."
+        rail = basis.rail
+        # A single rail may have grouped barrels. Use its final reported drop.
+        drop_v = total.drops[row.rail_id] if len(bases) > 1 else row.voltage_drop_v
+        failures = []
+        if rail.max_ir_drop_mv is not None and drop_v > rail.max_ir_drop_mv / 1000.0:
+            failures.append(f"IR drop {drop_v * 1000:.9g} mV exceeds max_ir_drop_mv={rail.max_ir_drop_mv}.")
+        # A zero source voltage denotes a Kelvin resistance measurement.
+        if rail.source_voltage_mv != 0 and drop_v > abs(rail.source_voltage_mv) / 1000.0:
+            failures.append(
+                f"Voltage collapse: IR drop {drop_v * 1000:.9g} mV exceeds "
+                f"source magnitude {abs(rail.source_voltage_mv)} mV."
             )
-            rows[i] = row.model_copy(update={"verdict": Verdict.FAILED})
+        limit = rail.max_via_current_density_ma_per_mm2
+        if limit is not None:
+            worst = max(
+                (v for v in total.vias[start:] if v.net_id in basis.ports),
+                key=lambda v: v.current_density_a_per_mm2,
+                default=None,
+            )
+            if worst and worst.current_density_a_per_mm2 * 1000 > limit:
+                failures.append(
+                    f"Drill {worst.drill_id} superposed density "
+                    f"{worst.current_density_a_per_mm2 * 1000:.9g} exceeds {limit} mA/mm²."
+                )
+        if failures:
+            verdict = Verdict.FAILED if row.verdict == Verdict.VERIFIED else row.verdict
+            rows[i] = row.model_copy(update={"verdict": verdict, "notes": row.notes + failures})
     elements = sum(sheet.mesh.nelements for net in networks.values() for sheet in net.sheets)
     return rows, cross, elements
 
@@ -1144,8 +1172,14 @@ def _rail_result(basis, converged, tol, terminals, rho_scales, combined):
                 **pair.model_dump(), voltage_diff_v=value, error_bounds=_errors(value, prev, "V")
             )
         )
+    bounds = _errors(resistance, previous, "ohm")
+    density = max((row.current_density_a_per_mm2 for row in rows), default=0.0)
     return DcRailExtraction(
-        **basis.base,
+        **dict(
+            basis.base,
+            fidelity_mode=FidelityMode.TWO_D_ONLY,
+            executed_fidelity_mode=FidelityMode.TWO_D_ONLY,
+        ),
         verdict=Verdict.VERIFIED if converged else Verdict.INCONCLUSIVE,
         supply_resistance_ohm=supply,
         return_resistance_ohm=ret,
@@ -1157,11 +1191,13 @@ def _rail_result(basis, converged, tol, terminals, rho_scales, combined):
         adaptive_passes=len(history),
         mesh_element_count=sum(s.mesh.nelements for net in networks.values() for s in net.sheets),
         via_currents=sorted(rows, key=lambda row: row.drill_id),
-        max_via_current_density_a_per_mm2=max((row.current_density_a_per_mm2 for row in rows), default=0.0),
+        max_via_current_density_a_per_mm2=density,
         sense_voltages=sense_results,
         notes=notes,
         spatial_joule_heat_map=heat_cells(heat),
-        resistance_error_bounds=_errors(resistance, previous, "ohm"),
+        resistance_error_bounds=bounds,
+        copper_loss_error_bounds=_scaled_errors(bounds, current**2, "W"),
+        max_via_current_density_error_bounds=_scaled_errors(bounds, density / resistance, "A/mm²"),
         voltage_drop_error_bounds=_errors(
             current * resistance, previous * current if previous is not None else None, "V"
         ),
