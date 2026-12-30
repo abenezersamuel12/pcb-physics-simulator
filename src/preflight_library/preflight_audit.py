@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 from math import atan2, ceil, cos, dist, radians, sin, tau
+from typing import Literal
 
 from shapely import LineString, Polygon, get_parts, polygonize_full, unary_union
 
 import schemas.board_ir as ir
 from schemas.errors import AssumptionViolation, HypothesisId, ProvenanceTier
 from schemas.tokens import PreFlightBoardToken
+
+VoltageRegime = Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"]
 
 MM = 1_000_000
 SNAP = 50_000
@@ -171,12 +174,44 @@ def stack(log, layers=None):
     return ir.StackupSpec(layers=specs, provenance=ProvenanceTier.BOUNDED_FAMILY_PRIOR)
 
 
-def domains(
+def _validate_regime(mapping: ir.VoltageDomainMap) -> ir.VoltageDomainMap:
+    """Validate declared regimes before inferring one from a complete barrier map."""
+    if mapping.voltage_regime == "SELV_NO_BARRIER":
+        if mapping.galvanic_barriers:
+            raise ValueError("SELV_NO_BARRIER conflicts with galvanic_barriers")
+        # Include zero to bound both absolute voltage and rail-to-rail span.
+        low = high = 0
+        for domain in mapping.domains:
+            if domain.name == "UNRATED" or domain.is_mains_or_hv:
+                raise ValueError(f"SELV_NO_BARRIER requires rated, non-HV domains: {domain.name}")
+            low = min(low, domain.min_voltage_mv, domain.nominal_voltage_mv)
+            high = max(high, domain.max_voltage_mv, domain.nominal_voltage_mv)
+        if high - low > 60_000:
+            raise ValueError("SELV_NO_BARRIER voltage or span exceeds 60000 mV")
+        return mapping
+
+    fully_rated = bool(mapping.galvanic_barriers) and all(d.name != "UNRATED" for d in mapping.domains)
+    if mapping.voltage_regime == "BARRIER_RATED" and not fully_rated:
+        raise ValueError("BARRIER_RATED requires galvanic_barriers and ratings for every net")
+    if mapping.voltage_regime == "UNSPECIFIED" and fully_rated:
+        return mapping.model_copy(update={"voltage_regime": "BARRIER_RATED"})
+    return mapping
+
+
+def build_domains(
     nets: list[ir.NetSpec],
     log: list[ir.PreFlightAuditEntry],
     explicit_voltage_mv: Mapping[str, int] | None = None,
+    voltage_regime: VoltageRegime = "UNSPECIFIED",
+    selv_max_voltage_mv: int = 5_000,
+    galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
 ) -> ir.VoltageDomainMap:
-    """Group exact caller declarations. A declared zero is distinct from an unknown rating."""
+    """Group exact declarations separately from the caller's optional SELV envelope."""
+    if voltage_regime not in ("BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"):
+        raise ValueError("Invalid voltage_regime")
+    if type(selv_max_voltage_mv) is not int or not 0 < selv_max_voltage_mv <= 60_000:
+        raise ValueError("selv_max_voltage_mv must be an integer in 1..60000")
+    selv = voltage_regime == "SELV_NO_BARRIER"
     if explicit_voltage_mv is not None and not isinstance(explicit_voltage_mv, Mapping):
         raise ValueError("explicit_voltage_mv must be a mapping of net names to integer millivolts")
     ratings = dict(explicit_voltage_mv) if explicit_voltage_mv is not None else {}
@@ -185,6 +220,8 @@ def domains(
             raise ValueError(f"Expected a non-empty net name, got {name!r}")
         if type(mv) is not int:
             raise ValueError(f"Expected integer millivolts for {name!r}")
+        if selv and abs(mv) > selv_max_voltage_mv:
+            raise ValueError(f"SELV_NO_BARRIER voltage for {name!r} exceeds selv_max_voltage_mv")
     unknown = set(ratings) - {net.name for net in nets}
     if unknown:
         raise ValueError(f"Unknown net names in explicit_voltage_mv: {sorted(unknown)}")
@@ -193,6 +230,19 @@ def domains(
         groups[ratings.get(net.name)].append(net.net_id)
     result = []
     for i, (rating, ids) in enumerate(groups.items(), 1):
+        if rating is None and selv:
+            result.append(
+                ir.VoltageDomainSpec(
+                    domain_id=i,
+                    name=f"SELV_{selv_max_voltage_mv}mV",
+                    net_ids=ids,
+                    min_voltage_mv=0,
+                    max_voltage_mv=selv_max_voltage_mv,
+                    nominal_voltage_mv=selv_max_voltage_mv,
+                    is_mains_or_hv=False,
+                )
+            )
+            continue
         if rating is None:
             audit(
                 log,
@@ -211,7 +261,14 @@ def domains(
                 nominal_voltage_mv=mv,
             )
         )
-    return ir.VoltageDomainMap(domains=result)
+    mapping = ir.VoltageDomainMap(
+        domains=result, galvanic_barriers=galvanic_barriers or [], voltage_regime=voltage_regime
+    )
+    return _validate_regime(mapping)
+
+
+# Preserve the original helper name for existing callers.
+domains = build_domains
 
 
 def certify(board):
@@ -364,21 +421,39 @@ class Assembly:
         *,
         voltage_domains: ir.VoltageDomainMap | None = None,
         explicit_voltage_mv: Mapping[str, int] | None = None,
+        voltage_regime: VoltageRegime = "UNSPECIFIED",
+        selv_max_voltage_mv: int = 5_000,
+        galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
         contract=None,
         fab_process_calibration: ir.FabProcessCalibration | None = None,
         thermal_boundary: ir.ThermalBoundarySpec | None = None,
     ):
-        if voltage_domains is not None and explicit_voltage_mv is not None:
-            raise ValueError("Specify only one of voltage_domains or explicit_voltage_mv")
         nets = [ir.NetSpec(net_id=i, name=n) for n, i in self.names.items()]
-        mapping = (
-            voltage_domains if voltage_domains is not None else domains(nets, self.log, explicit_voltage_mv)
-        )
+        if voltage_domains is None:
+            mapping = build_domains(
+                nets,
+                self.log,
+                explicit_voltage_mv,
+                voltage_regime=voltage_regime,
+                selv_max_voltage_mv=selv_max_voltage_mv,
+                galvanic_barriers=galvanic_barriers,
+            )
+        else:
+            if (
+                explicit_voltage_mv is not None
+                or voltage_regime != "UNSPECIFIED"
+                or selv_max_voltage_mv != 5_000
+                or galvanic_barriers is not None
+            ):
+                raise ValueError("Specify only one of voltage_domains or voltage declarations")
+            mapping = _validate_regime(voltage_domains)
         flags = {
             nid: dict(
                 is_ground=domain.name != "UNRATED"
                 and domain.min_voltage_mv == domain.max_voltage_mv == domain.nominal_voltage_mv == 0,
-                is_power=domain.nominal_voltage_mv != 0,
+                # A shared SELV envelope does not make every signal a supply.
+                is_power=domain.nominal_voltage_mv != 0
+                and not (mapping.voltage_regime == "SELV_NO_BARRIER" and domain.name.startswith("SELV_")),
             )
             for domain in mapping.domains
             for nid in domain.net_ids

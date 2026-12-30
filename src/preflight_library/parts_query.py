@@ -5,13 +5,27 @@ import hashlib
 import os
 from pathlib import Path
 
-from schemas.errors import InfraViolation, InfraViolationCode
+from schemas.errors import AssumptionViolation, HypothesisId, InfraViolation, InfraViolationCode
 from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest, SourceProvenance
 
 
-def read_source(path: Path, provenance: SourceProvenance | None):
+def unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError(f"Duplicate metadata key {key}")
+        result[key] = value
+    return result
+
+
+def read_source(path: Path, provenance: SourceProvenance | None, *, visual_sha256: str | None = None):
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
+    if visual_sha256 is not None and digest != visual_sha256:
+        raise AssumptionViolation(
+            HypothesisId.H02,
+            f"Visual metadata SHA-256 mismatch for {path}: expected {visual_sha256}, got {digest}",
+        )
     if provenance is None:
         provenance = SourceProvenance(
             source_kind="unofficial_community",

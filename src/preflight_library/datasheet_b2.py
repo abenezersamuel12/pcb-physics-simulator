@@ -1,6 +1,8 @@
 """Method B2. Page numbers are one-based. Never infer a column by cover order."""
 
 from dataclasses import dataclass, field
+import hashlib
+import json
 import math
 from pathlib import Path
 import re
@@ -8,9 +10,9 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 
-from schemas.errors import InfraViolation, InfraViolationCode, Verdict
+from schemas.errors import AssumptionViolation, HypothesisId, InfraViolation, InfraViolationCode, Verdict
 from schemas.part_bundle import DatasheetSpec, SourceProvenance
-from .parts_query import read_source, receipt
+from .parts_query import read_source, receipt, unique_keys
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,9 @@ class RoutedSheet:
     specs: list[DatasheetSpec]
     read_failed: bool = False
     package_dimensions_nm: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    mpn: str | None = None
+    manufacturer: str | None = None
+    visual_metadata_sha256: str | None = None
 
     @property
     def verdict(self):
@@ -281,6 +286,117 @@ def _vision_fields(extractor, path, num, package):
     return values
 
 
+def _visual_record(path: Path, expected_sha256: str | None):
+    sidecar = path.with_name("visual_metadata.json")
+    if not sidecar.exists() and expected_sha256 is None:
+        return None, None
+    if not sidecar.is_file():
+        raise AssumptionViolation(HypothesisId.H02, f"Missing visual metadata: {sidecar}")
+    data = sidecar.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise AssumptionViolation(HypothesisId.H02, f"Visual metadata SHA-256 mismatch: {sidecar}")
+    metadata = json.loads(data, object_pairs_hook=unique_keys)
+    if metadata.get("schema_version") != "visual_datasheet_metadata.v1":
+        raise AssumptionViolation(HypothesisId.H02, f"Unsupported visual metadata schema: {sidecar}")
+    records = metadata["records"]
+    if not isinstance(records, dict):
+        raise ValueError("Expected visual records keyed by PDF filename")
+    if path.name not in records:
+        return None, None
+    record = records[path.name]
+    if not isinstance(record, dict) or not isinstance(record.get("sha256"), str):
+        raise AssumptionViolation(HypothesisId.H02, f"Missing visual SHA-256 for {path.name}")
+    return record, digest
+
+
+def _visual_sheet(source, record, digest, target, pins, ratings):
+    """Bind each package only to its own page citations and measurements."""
+    notes = []
+    specs = []
+    packages = {}
+    mismatch = record["filename_matches_content"] is False
+    if mismatch:
+        notes.append(
+            f"Filename/content mismatch for {source.source_path}: "
+            + (record.get("mismatch_reason") or f"PDF identifies {record['manufacturer']} {record['mpn']}")
+        )
+    elif record["filename_matches_content"] is not True:
+        raise ValueError("Expected boolean filename_matches_content")
+    if record["is_part_datasheet"] is False:
+        if ratings:
+            raise ValueError("Thermal overrides require one resolved package")
+        notes.append(record.get("component_type") or "Not a standalone part datasheet")
+    elif record["is_part_datasheet"] is not True:
+        raise ValueError("Expected boolean is_part_datasheet")
+    else:
+        allowed = DatasheetSpec.model_fields.keys() - {
+            "pdf_provenance",
+            "total_pages",
+            "extraction_method",
+            "pages_routed",
+            "verdict",
+        }
+        selected = [
+            p for p in record["packages"] if not target or _compact(p["package_name"]) == _compact(target)
+        ]
+        if ratings and len(selected) != 1:
+            raise ValueError("Thermal overrides require one resolved package")
+        for package in selected:
+            name = package["package_name"]
+            if name in packages:
+                raise ValueError(f"Duplicate visual package {name}")
+            citations = package["page_citations"]
+            pages = sorted({p for group in citations.values() for p in group})
+            if not pages or any(type(p) is not int or not 1 <= p <= record["total_pages"] for p in pages):
+                raise AssumptionViolation(
+                    HypothesisId.H02, f"Invalid page citations for {source.source_path} {name}"
+                )
+            verdict = Verdict.VERIFIED
+            if pins and pins != package["pin_count"]:
+                notes.append(f"{name}: conflicting pin count")
+                verdict = Verdict.INCONCLUSIVE
+            fields = {key: package[key] for key in allowed & package.keys()}
+            method = "method_b2_hybrid_vision"
+            if ratings:
+                notes.append(f"{name}: explicit thermal metadata for {sorted(ratings)}")
+            for key, value in ratings.items():
+                if fields.get(key) is None:
+                    fields[key] = value
+                    method = "manual_verified"
+                elif fields[key] != value:
+                    raise AssumptionViolation(
+                        HypothesisId.H02, f"{source.source_path} {name}: conflicting {key}"
+                    )
+            specs.append(
+                DatasheetSpec(
+                    pdf_provenance=source,
+                    total_pages=record["total_pages"],
+                    extraction_method=method,
+                    pages_routed=pages,
+                    verdict=Verdict.FAILED if mismatch else verdict,
+                    **fields,
+                )
+            )
+            packages[name] = package["pin_count"]
+        if not packages:
+            notes.append("No matching visual package")
+        elif len(packages) > 1:
+            notes.append("Multiple packages: " + ", ".join(sorted(packages)))
+    return RoutedSheet(
+        source,
+        [],
+        sorted({p for s in specs for p in s.pages_routed}),
+        packages,
+        notes,
+        specs,
+        read_failed=mismatch,
+        mpn=record["mpn"],
+        manufacturer=record["manufacturer"],
+        visual_metadata_sha256=digest,
+    )
+
+
 def extract_datasheet(
     path: str | Path,
     provenance: SourceProvenance | None = None,
@@ -291,6 +407,7 @@ def extract_datasheet(
     expected_pin_count: int | None = None,
     thermal_ratings: Mapping[str, float] | None = None,
     vision_extractor: Callable[[Path, int, str], Mapping] | None = None,
+    visual_metadata_sha256: str | None = None,
 ) -> RoutedSheet:
     """Ask vision for SI fields on routed pages only.
 
@@ -308,7 +425,12 @@ def extract_datasheet(
     if pin_count is not None and package_name is None and target_package is None:
         raise ValueError("pin_count requires package_name")
     path = Path(path)
-    raw, source = read_source(path, provenance)
+    record, digest = _visual_record(path, visual_metadata_sha256)
+    raw, source = read_source(path, provenance, visual_sha256=record["sha256"] if record else None)
+    if record:
+        return _visual_sheet(
+            source, record, digest, target_package or package_name, expected_pin_count or pin_count, ratings
+        )
     binary = shutil.which("pdftotext")
     if not binary:
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, "pdftotext unavailable")

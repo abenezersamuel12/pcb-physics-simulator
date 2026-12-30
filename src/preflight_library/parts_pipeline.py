@@ -3,6 +3,7 @@
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -14,11 +15,12 @@ from schemas.errors import InfraViolation, InfraViolationCode, ProvenanceTier, V
 from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest, SourceProvenance
 from .datasheet_b2 import extract_datasheet
 from .ibis_qualifier import qualify_ibis
+from .parts_query import unique_keys
 from .spice_qualifier import qualify_spice
 from .touchstone_qualifier import qualify_touchstone
 
 _GROUPS = (
-    ("spice", "spice_models", {".lib", ".cir"}),
+    ("spice", "spice_models", {".lib", ".cir", ".mod"}),
     ("ibis", "ibis_endpoints", {".ibs"}),
     ("touchstone", "touchstones", {".s1p", ".s2p", ".s3p", ".s4p"}),
     ("datasheet", "datasheets", {".pdf"}),
@@ -32,6 +34,8 @@ class _PartMetadata(BaseModel):
         extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True, str_min_length=1
     )
     mpn: str | None = None
+    manufacturer: str | None = None
+    package_name: str | None = None
     category: str | None = None
     target_package: str | None = None
     expected_pin_count: int | None = Field(None, gt=0)
@@ -58,22 +62,13 @@ class _PartMetadata(BaseModel):
         return self
 
 
-def _unique_keys(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError(f"Duplicate metadata key {key}")
-        result[key] = value
-    return result
-
-
 def load_parts_metadata(pcb_data_dir: str | Path, parts_metadata: dict | None = None) -> dict:
     """Read a flat part_id or raw_models/... source path mapping, or an explicit replacement."""
     path = Path(pcb_data_dir) / "raw_models" / "parts_metadata.json"
     if parts_metadata is None:
         if not path.exists():
             return {}
-        parts_metadata = json.loads(path.read_bytes(), object_pairs_hook=_unique_keys)
+        parts_metadata = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
     if not isinstance(parts_metadata, dict) or any(
         not isinstance(k, str) or not k.strip() for k in parts_metadata
     ):
@@ -85,28 +80,75 @@ def load_parts_metadata(pcb_data_dir: str | Path, parts_metadata: dict | None = 
 
 def _manifest_sources(path):
     sources = {}
+    manifest = {}
     if path.is_file():
-        for item in json.loads(path.read_bytes())["entries"]:
+        manifest = json.loads(path.read_bytes())
+        for item in manifest["entries"]:
             relpath = item["relpath"]
             if not relpath.startswith("raw_models/"):
                 continue
             if relpath in sources:
                 raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate manifest source {relpath}")
             sources[relpath] = item
-    return sources
+    return sources, manifest.get("schema_version") == "pcb-data-manifest.v1"
+
+
+def _ordering_records(root, sources, *, curated):
+    """Read only identity fields, keyed by both the ordering ID and the exact model bytes."""
+    records = {}
+    for path in sorted(root.glob("ulgp_components_*/ulgp_sqlite_export.json")):
+        rel = path.relative_to(root.parent).as_posix()
+        if curated and rel not in sources:
+            continue
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if rel in sources and sources[rel]["sha256"] != digest:
+            raise InfraViolation(InfraViolationCode.IV_REPLAY_DRIFT, f"Ordering metadata changed: {rel}")
+        for part in json.loads(data, object_pairs_hook=unique_keys)["parts"]:
+            if not part.get("spice_closure_sha256"):
+                continue
+            key = part["part_id"], part["spice_closure_sha256"]
+            if key in records:
+                raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate ordering record {key}")
+            identity = {k: part[k] for k in ("mpn", "manufacturer", "package") if part.get(k)}
+            if "package" in identity:
+                identity["package"] = re.sub(r"^(SOT|SOD|SOP|TO)(?=\d)", r"\1-", identity["package"])
+            records[key] = {**identity, "_ordering_source": f"{rel} sha256={digest}"}
+    return records
 
 
 def _inputs(root):
-    sources = _manifest_sources(root.parent / "manifest.json")
-    # Source format and adjacent indexes determine the reader, independent
-    # of vendor, archive name, sample size or directory nesting.
-    directories = [root, *sorted(p for p in root.rglob("*") if p.is_dir() and not p.is_symlink())]
+    sources, curated = _manifest_sources(root.parent / "manifest.json")
+    orders = _ordering_records(root, sources, curated=curated)
+    # A shared raw_models mount may also contain unregistered staging archives.
+    # Only visit registered directories for a versioned data manifest. Standalone
+    # and partial-index builds retain recursive discovery of loose models.
+    if curated:
+        directories = sorted({(root.parent / rel).parent for rel in sources})
+        for directory in directories:
+            if not directory.resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"Source directory outside raw_models: {directory}")
+    else:
+        directories = [root, *sorted(p for p in root.rglob("*") if p.is_dir() and not p.is_symlink())]
     for directory in directories:
         for kind, field, suffixes in _GROUPS:
-            yield from _directory_inputs(root, directory, kind, field, suffixes, sources)
+            yield from _directory_inputs(root, directory, kind, field, suffixes, sources, orders)
 
 
-def _directory_inputs(root, directory, kind, field, suffixes, sources):
+# The OEM netlist is distributed alongside the separately qualified S-parameters.
+_SPICE_FIXTURES = {
+    "DLW21SN900SQ2_murata_official.mod": dict(
+        part_id="murata_cm_choke_dlw21sn900sq2l_spice",
+        mpn="DLW21SN900SQ2L",
+        manufacturer="Murata",
+        package_name="FILTER-SMD_4P-L2.0-W1.2-BL_DLW21H",
+        category="cm_choke",
+        entry_symbol="DLW21SN900SQ2_spice",
+    )
+}
+
+
+def _directory_inputs(root, directory, kind, field, suffixes, sources, orders):
     index = directory / f"{kind}_source_index.json"
     rows = {}
     if index.exists():
@@ -124,7 +166,10 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources):
             InfraViolationCode.IV_ACCOUNTING, f"Missing sources {sorted(rows.keys() - files.keys())}"
         )
     for name, path in sorted(files.items()):
-        row = rows.get(name, {})
+        row = {**_SPICE_FIXTURES.get(name, {}), **rows.get(name, {})}
+        if kind == "datasheet":
+            sidecar = path.with_name("visual_metadata.json").relative_to(root.parent).as_posix()
+            row["_visual_sha256"] = sources.get(sidecar, {}).get("sha256")
         relpath = path.relative_to(root.parent).as_posix()
         if item := sources.get(relpath):
             for key in ("closure_sha256", "sha256"):
@@ -133,6 +178,9 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources):
                         InfraViolationCode.IV_REPLAY_DRIFT,
                         f"Source index disagrees with manifest: {relpath}",
                     )
+            for key in ("mpn", "manufacturer", "package", "package_name", "part_id"):
+                if item.get(key) and not row.get(key):
+                    row[key] = item[key]
             # Preserve the manifest's origin and rights, never inherit a historical pass.
             row = {
                 **row,
@@ -142,6 +190,11 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources):
                     if item.get(key)
                 },
             }
+        if kind == "spice":
+            order_key = row.get("part_id"), row.get("closure_sha256") or row.get("sha256")
+            for key, value in orders.get(order_key, {}).items():
+                if not row.get(key):
+                    row[key] = value
         yield kind, field, path, {**row, "relpath": relpath}
 
 
@@ -199,14 +252,46 @@ def _source(path, row):
     )
 
 
+_PACKAGE = re.compile(
+    r"_(?:(SOT|SOD|SOIC|SOP|SSOP|MSOP|TSSOP|TO|DO|DIP|LL|PDFN)_?(\d+[A-Z]*)"
+    r"|(SM[ABC]|MBS|0603))(?:_|$)",
+    re.I,
+)
+
+
+def _spice_identity(row):
+    """Recover ordering codes from legacy IDs when the order manifest is unavailable."""
+    part_id = row.get("part_id") or ""
+    prefix = re.match(r"lib(?:v\d+|rev)_(?:diode|transistor|mosfet|ic_active)_", part_id, re.I)
+    # Skip the first token so an ordering code like LL4148 cannot become a package.
+    start = prefix.end() if prefix else 0
+    package = _PACKAGE.search(part_id, start)
+    if not package:
+        return None, None
+    label = package[3] or f"{package[1]}-{package[2]}"
+    if package[1] and package[1].upper() == "SOT":
+        if suffix := re.match(r"(\d+)(?:_|$)", part_id[package.end() :]):
+            label += "-" + suffix[1]
+    if not prefix:
+        return None, label.upper()
+    code = part_id[start : package.start()].upper()
+    symbol = row.get("entry_symbol") or ""
+    # Preserve punctuation (e.g. a decimal point) when the symbol agrees.
+    mpn = symbol.upper() if re.sub(r"\W", "_", symbol.upper()) == code else code.replace("_", "-")
+    return mpn, label.upper()
+
+
 def _bundle(kind, field, path, row):
     source = _source(path, row)
     part_id = row.get("part_id") or f"{kind}_{path.stem}"
-    mpn = row.get("mpn") or row.get("entry_symbol") or path.stem
-    package = row.get("package_name") or row.get("package") or "unknown"
+    order, label = _spice_identity(row) if kind == "spice" else (None, None)
+    mpn = row.get("mpn") or order or row.get("entry_symbol") or path.stem
+    package = row.get("package_name") or row.get("package") or label or "unknown"
     category = row.get("category") or kind
     maker = row.get("manufacturer") or "unknown"
     notes = []
+    if "_ordering_source" in row:
+        notes.append("Ordering identity from " + row["_ordering_source"])
     if "_metadata" in row:
         notes.append("Explicit metadata " + json.dumps(row["_metadata"], sort_keys=True))
     groups = {}
@@ -227,7 +312,7 @@ def _bundle(kind, field, path, row):
             bidirectional="bidir" in bench if row.get("bidirectional") is None else row["bidirectional"],
         )
         category = spec.behavioral_fixture
-        if not row.get("mpn"):
+        if not row.get("mpn") and not order:
             notes.append("Search key from model symbol or filename. Ordering MPN unavailable.")
         if category == "opamp" and rails is None:
             notes.append("Missing supply_rails_v")
@@ -241,7 +326,7 @@ def _bundle(kind, field, path, row):
             notes.append("No identified device category")
         specs = [spec]
     elif kind == "ibis":
-        specs = qualify_ibis(path, source)
+        specs = qualify_ibis(path, source, mpn=row.get("mpn"), package_name=package)
         for e in specs:
             pins = groups.setdefault(f"{e.component_name}/{e.model_name}", [])
             if e.pin_name not in pins:
@@ -250,11 +335,10 @@ def _bundle(kind, field, path, row):
     elif kind == "touchstone":
         specs = [qualify_touchstone(path, source)]
     else:
-        if not row.get("mpn"):
-            notes.append("Filename stem used as search key. Ordering MPN unavailable.")
         sheet = extract_datasheet(
             path,
             source,
+            visual_metadata_sha256=row.get("_visual_sha256"),
             package_name=row["package_name"] if row.get("package_name") is not None else row.get("package"),
             pin_count=row.get("pin_count"),
             target_package=row.get("target_package"),
@@ -263,13 +347,21 @@ def _bundle(kind, field, path, row):
                 k: row[k] for k in ("r_theta_jc_bot_k_per_w", "r_theta_jb_k_per_w", "tj_max_k") if k in row
             },
         )
+        if not sheet.mpn and not row.get("mpn"):
+            notes.append("Filename stem used as search key. Ordering MPN unavailable.")
+        overrides = row.get("_metadata", {})
+        mpn = overrides.get("mpn") or sheet.mpn or mpn
+        maker = overrides.get("manufacturer") or sheet.manufacturer or maker
         specs = sheet.specs
         package = ", ".join(sorted(sheet.packages)) or "unknown"
         notes.extend(sheet.hazards)
         notes.append(
             json.dumps(
                 dict(
-                    reader="pdftotext -layout -enc UTF-8",
+                    reader="visual_metadata.json"
+                    if sheet.visual_metadata_sha256
+                    else "pdftotext -layout -enc UTF-8",
+                    visual_metadata_sha256=sheet.visual_metadata_sha256,
                     scores=sheet.scores,
                     package_dimensions_nm=sheet.package_dimensions_nm,
                     pages_routed=sheet.pages_routed,
@@ -315,6 +407,7 @@ def _write(path, model):
     try:
         with tmp:
             tmp.write(raw)
+        os.chmod(tmp.name, 0o644)
         Path(tmp.name).replace(path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
