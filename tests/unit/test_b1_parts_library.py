@@ -21,7 +21,13 @@ from preflight_library.datasheet_b2 import extract_datasheet, score_page
 from preflight_library.spice_qualifier import qualify_spice
 from preflight_library.touchstone_qualifier import qualify_touchstone, bilinear_error
 from preflight_library.parts_pipeline import build_verified_parts_library
-from preflight_library.parts_query import catalog_stats, get_part_bundle, load_catalog, query_parts
+from preflight_library.parts_query import (
+    _read_bundle,
+    catalog_stats,
+    get_part_bundle,
+    load_catalog,
+    query_parts,
+)
 from preflight_library.parts_query_cli import main
 
 DATA = Path(os.environ.get("PCB_DATA_DIR", Path(sys.prefix).parent / "pcb-data"))
@@ -38,7 +44,11 @@ def catalog(tmp_path_factory):
     if not RAW.exists():
         pytest.skip("Raw library not mounted")
     out = tmp_path_factory.mktemp("catalog")
-    manifest = build_verified_parts_library(DATA, out_dir=out)
+    # Exercise the Wave 4 metadata flags without changing the mounted M3 sources.
+    metadata = pipeline.load_parts_metadata(DATA)
+    for control in ("libv2_diode_tl431bqdbztg4_sot_23", "datasheet_1N4148W_SOD123_Diodes_clean"):
+        metadata.setdefault(control, {})["preserve_as_negative_control"] = True
+    manifest = build_verified_parts_library(DATA, out_dir=out, parts_metadata=metadata)
     assert manifest == load_catalog(out)
     assert manifest.total_parts >= 130
     assert len({e.part_id for e in manifest.entries}) == manifest.total_parts
@@ -106,6 +116,10 @@ def test_transitive_closure_and_wrong_polarity(tmp_path):
     (tmp_path / "model.lib").write_text(".model dx D\n")
     good = qualify_spice(p, category="diode", entry_symbol="dut")
     assert good.transitive_closure_files == ["root.cir", "inner.lib", "model.lib"]
+    assert good.transitive_closure_sha256 == {
+        name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
+        for name in good.transitive_closure_files
+    }
     assert good.verdict == Verdict.VERIFIED
     p.write_text(p.read_text().replace("X1 a b", "X1 b a"))
     assert qualify_spice(p, category="diode", entry_symbol="dut").verdict == Verdict.FAILED
@@ -1623,9 +1637,11 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
 
 def test_choke_qualification_bounds():
     _, _, check = spice._fixture("choke", "X", 5, "cm_choke", "", expected_z_cm_ohm=90, max_r_dc_ohm=0.35)
-    good = dict(r_dc_ohm=0.35, r_dc_2_ohm=0.35, z_cm_100mhz_ohm=90.0)
+    good = dict(r_dc_ohm=0.35, r_dc_2_ohm=0.35, z_cm_100mhz_ohm=90.0, z_dm_100mhz_ohm=18, isolation_a=0)
     assert check(good)
     for key, value in (
+        ("isolation_a", 1.01e-7),
+        ("z_dm_100mhz_ohm", 18.001),
         ("r_dc_ohm", 0.351),
         ("r_dc_2_ohm", 0.351),
         ("z_cm_100mhz_ohm", 62.99),
@@ -1829,7 +1845,7 @@ def test_binding_and_aliases_across_four_artifacts(tmp_path, monkeypatch):
     b = get_part_bundle(catalog, entry.part_id)
     assert b.overall_verdict == Verdict.INCONCLUSIVE
     assert b.engineering_notes == ["Bond the exposed pad."] and b.package_pin_map == b.datasheets[0].pinout
-    assert b.spice_models[0].pin_binding_verified
+    assert b.spice_models[0].pin_bindings and not b.spice_models[0].pin_binding_verified
     assert b.touchstones[0].measurement_topology == "one_port"
     (e,) = b.ibis_endpoints
     assert (e.r_pkg_ohm, e.l_pkg_h, e.c_pkg_f) == pytest.approx((0.025, 2e-9, 1e-12), abs=1e-20)
@@ -1862,11 +1878,11 @@ def test_model_physical_pin_binding(tmp_path, monkeypatch, device, roles, order,
     path.write_text(f".model part {device}\n")
     pins = _pins(*roles)
     s = qualify_spice(path, package_pin_map=pins)
-    assert s.subckt_terminals == list(order) and s.pin_binding_verified
+    assert s.subckt_terminals == list(order) and not s.pin_binding_verified
     assert [b.package_pin_numbers for b in s.pin_bindings] == [[n] for n in numbers]
-    assert not qualify_spice(path, package_pin_map=pins, pin_count=8).pin_binding_verified
+    assert not qualify_spice(path, package_pin_map=pins, pin_count=8).pin_bindings
     pins[-1]["pin_number"] = "1"
-    assert not qualify_spice(path, package_pin_map=pins).pin_binding_verified
+    assert not qualify_spice(path, package_pin_map=pins).pin_bindings
 
 
 def test_parallel_pads_numeric_terminals_and_units(tmp_path, monkeypatch):
@@ -1875,26 +1891,28 @@ def test_parallel_pads_numeric_terminals_and_units(tmp_path, monkeypatch):
     p.write_text(".SUBCKT fet G D\n+ S PARAMS: rs=0.1\n.ends\n")
     pins = _pins("Source", "Source", "Source", "Gate", "Drain", "Drain", "Drain", "Drain")
     s = qualify_spice(p, package_pin_map=pins, category="mosfet")
-    assert s.subckt_terminals == ["G", "D", "S"] and s.pin_binding_verified
+    assert s.subckt_terminals == ["G", "D", "S"] and not s.pin_binding_verified
     assert s.pin_bindings[1].package_pin_numbers == ["5", "6", "7", "8"]
     p.write_text(".subckt fet 4 1 2\n.ends\n")
-    assert not qualify_spice(p, package_pin_map=pins, category="mosfet").pin_binding_verified
-    assert qualify_spice(
+    assert not qualify_spice(p, package_pin_map=pins, category="mosfet").pin_bindings
+    numeric = qualify_spice(
         p, package_pin_map=pins, category="mosfet", terminal_roles={"4": "drain", "1": "gate", "2": "source"}
-    ).pin_binding_verified
+    )
+    assert numeric.pin_bindings and not numeric.pin_binding_verified
     p.write_text(".subckt amp IN+ IN- VCC VEE OUT\n.ends\n")
     pins = _pins("IN+", "IN-", "OUT", "VCC", "VEE", "IN+", "IN-", "OUT")
-    assert not qualify_spice(p, package_pin_map=pins, category="opamp").pin_binding_verified
+    assert not qualify_spice(p, package_pin_map=pins, category="opamp").pin_bindings
     for pin in pins[5:]:
         pin["unit_index"] = 2
     result = qualify_spice(p, package_pin_map=pins, category="opamp")
-    assert result.pin_binding_verified and len(result.pin_bindings) == 10
+    assert not result.pin_binding_verified and len(result.pin_bindings) == 10
     assert result.pin_bindings[-1].package_pin_numbers == ["8"]
     p.write_text(".model pair D\n")
     pins = _pins("Anode", "Cathode", "Anode")
-    assert not qualify_spice(p, package_pin_map=pins).pin_binding_verified
+    assert not qualify_spice(p, package_pin_map=pins).pin_bindings
     pins[-1]["unit_index"] = 2
-    assert qualify_spice(p, package_pin_map=pins).pin_binding_verified
+    pair = qualify_spice(p, package_pin_map=pins)
+    assert pair.pin_bindings and not pair.pin_binding_verified
 
 
 def test_choke_and_semiconductor_metadata():
@@ -1902,8 +1920,9 @@ def test_choke_and_semiconductor_metadata():
     _, _, accept = spice._fixture(
         "coil", "X", 5, "cm_choke", "", expected_z_cm_ohm=120, test_freq_hz=2e8, max_r_dc_ohm=0.6
     )
-    assert accept(dict(r_dc_ohm=0.5, r_dc_2_ohm=0.5, z_cm_ohm=120))
-    assert not accept(dict(r_dc_ohm=0.5, r_dc_2_ohm=0.5, z_cm_ohm=79))
+    other = dict(r_dc_ohm=0.5, r_dc_2_ohm=0.5, z_cm_100mhz_ohm=60, z_dm_100mhz_ohm=5, isolation_a=0)
+    assert accept(dict(other, z_cm_ohm=120))
+    assert not accept(dict(other, z_cm_ohm=79))
     deck, _, check = spice._fixture("d", "D", 2, "diode", "", if_test_a=0.05, vf_max_v=0.8)
     assert "If 0 f 0.05" in deck and not check(dict(vf_v=0.81, reverse_a=0))
     deck, _, check = spice._fixture("fet", "PMOS", 3, "mosfet", "", vgs_test_v=4.5, rds_on_max_ohm=0.5)
@@ -1922,9 +1941,10 @@ def test_choke_120_live(tmp_path):
     raw.mkdir()
     (raw / "coil.mod").write_text(""".subckt coil 1 2 3 4 5
 R1 1 a .4
-L1 a 2 191n
+L1 a 2 100.5n
 R2 3 b .4
-L2 b 4 191n
+L2 b 4 100.5n
+K12 L1 L2 0.9
 .ends
 """)
     meta = {
@@ -1936,6 +1956,12 @@ L2 b 4 191n
     assert s.verdict == Verdict.VERIFIED
     assert s.behavioral_measurements["z_cm_ohm"] == pytest.approx(120, rel=0.01)
     assert not s.pin_binding_verified and any("pin_binding_unverified" in note for note in b.notes)
+
+    for roles in (("w1_in", "w1_out", "w2_in", "w2_out"), ("w1_in", "w2_in", "w2_out", "w1_out")):
+        bound = qualify_spice(
+            raw / "coil.mod", **meta["spice_coil"], terminal_roles=_CHOKE_ROLES, package_pin_map=_pins(*roles)
+        )
+        assert bound.verdict == Verdict.VERIFIED and bound.pin_binding_verified
 
 
 @pytest.mark.parametrize(
@@ -1999,8 +2025,7 @@ def test_live_canonical_orders_have_isolated_package_ratings(catalog):
     (sheet,) = level.datasheets
     assert sheet.package_name == "DCK" and sheet.r_theta_jb_k_per_w == 72
     choke = get_part_bundle(catalog, "murata_cm_choke_dlw21sn900sq2l_spice")
-    with pytest.raises(KeyError, match="found 2"):
-        get_part_bundle(catalog, "DLW21SN900SQ2L")
+    assert get_part_bundle(catalog, "DLW21SN900SQ2L") == choke and choke.datasheets
     assert not choke.touchstones and choke.spice_models
     assert choke.overall_verdict == (Verdict.VERIFIED if PINNED_SPICE else Verdict.INCONCLUSIVE)
 
@@ -2142,28 +2167,19 @@ def test_luna_refresh_flags(tmp_path, monkeypatch):
     assert reader.main() == 0 and sorted(calls) == ["bad", "long", "new"]
 
 
-def test_package_metadata_applies_to_all_models_independent_of_order(tmp_path, monkeypatch):
-    raw = tmp_path / "raw_models"
-    raw.mkdir()
-    monkeypatch.setattr(shutil, "which", lambda _: None)
-    identity = dict(manufacturer="Maker", mpn="Pair", package_name="SOIC-8")
-    for name in ("first", "last"):
-        (raw / f"{name}.lib").write_text(f".model {name} D\n")
+def test_package_metadata_applies_to_all_models_independent_of_order():
     pins = _pins("anode", "cathode")
-    for key in ("spice_first", "spice_last"):
-        metadata = {"spice_first": identity.copy(), "spice_last": identity.copy()}
-        metadata[key]["package_pin_map"] = pins
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
-        b = get_part_bundle(tmp_path / "parts_library", "Pair")
-        assert len(b.spice_models) == 2 and not any(s.pin_binding_verified for s in b.spice_models)
-        for row in metadata.values():
-            row["package_name"] = "SOD-123"
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
-        b = get_part_bundle(tmp_path / "parts_library", "Pair")
-        assert all(s.pin_binding_verified for s in b.spice_models)
-    metadata["spice_first"]["package_pin_map"] = _pins("cathode", "anode")
-    with pytest.raises(ValueError, match="Conflicting package pin maps"):
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    for order in (0, 1):
+        rows = [{}, {}]
+        rows[order]["package_pin_map"] = pins
+        rows[1 - order]["pin_count"] = 2
+        pipeline._package_evidence([], rows)
+        for row in rows:
+            assert row["expected_pin_count"] == 2
+            assert [pin.role for pin in row["package_pin_map"]] == ["anode", "cathode"]
+        rows[order]["package_pin_map"] = _pins("cathode", "anode")
+        with pytest.raises(ValueError, match="Conflicting package pin maps"):
+            pipeline._package_evidence([], rows)
 
 
 def test_split_sheet_verdict_and_quarantine(tmp_path):
@@ -2279,9 +2295,21 @@ def test_shunt_divider_requires_both_voltage_and_reference_current():
     deck, probes, accept = spice._fixture("dut", "X", 3, "shunt_ref", "", expected_voltage_v=2.5)
     assert "Rtop0 out0 div0 10k\nRbot0 div0 0 10k" in deck
     assert "Vref0 div0 ref0 0" in deck and probes["iref0_a"] == "i(vref0)"
-    good = dict(vout_v=5, vout_high_v=5, iref0_a=2e-6, iref1_a=-2e-6, ik0_a=0.002, ik1_a=0.004)
+    good = dict(
+        vout_v=5,
+        vout_high_v=5,
+        iref0_a=2e-6,
+        iref1_a=-2e-6,
+        ik0_a=0.002,
+        ik1_a=0.004,
+        vout_unity_v=2.5,
+        iref2_a=1e-6,
+        ik2_a=0.011,
+    )
     assert accept(good)
     for update in (
+        dict(vout_unity_v=5),
+        dict(iref2_a=50e-6),
         dict(vout_v=2.5),
         dict(vout_high_v=12.1),
         dict(iref0_a=50e-6),
@@ -2488,3 +2516,481 @@ def test_split_local_failure_vs_document_failure(tmp_path, monkeypatch, read_fai
     assert x.provenance_tier == (
         ProvenanceTier.EXPLICIT_HOLD if read_failed else ProvenanceTier.DATASHEET_EXTRACTED
     )
+
+
+@pytest.mark.parametrize(
+    "mpn,makers",
+    [
+        ("AMS1117", ["Advanced Monolithic Systems", "Slkor", "UMW"]),
+        ("DS18B20", ["Maxim", "UMW"]),
+        ("MMBT3904", ["Diodes Incorporated", "ON Semiconductor"]),
+        ("S8050", ["Slkor", "UMW"]),
+    ],
+)
+def test_manufacturer_isolation_permutations(tmp_path, mpn, makers):
+    from itertools import permutations
+
+    inputs = []
+    for i, maker in enumerate(makers):
+        path = tmp_path / f"{i}.s1p"
+        path.write_text(f"# MHz S RI R 50\n1 0.{i} 0\n")
+        row = dict(manufacturer=maker, mpn=mpn, package_name="SOT-23", relpath=path.name)
+        inputs.append(("touchstone", "touchstones", path, row))
+    expected = list(pipeline._unified(inputs, []))
+    assert {b.manufacturer for b in expected} == set(makers)
+    for order in permutations(inputs):
+        assert list(pipeline._unified(order, [])) == expected
+
+
+@pytest.mark.parametrize(
+    "short,long,canonical",
+    [
+        ("AOS", "Alpha & Omega Semiconductor (AOS)", "aos"),
+        ("Murata", "Murata Manufacturing Co., Ltd.", "murata"),
+        ("YANGJIE(Yangjie)", "Yangzhou Yangjie Electronic Technology Co., Ltd. (Yangjie)", "yangjie"),
+        ("HUASHUO", "HUASHUO Semiconductor", "huashuo"),
+        ("FMS", "Formosa MS", "formosa_ms"),
+        ("SMC", "SMC Diode Solutions", "smc"),
+        ("Gcore", "Yangzhou Gcore Semiconductor Co., Ltd.", "gcore"),
+        ("R+O", "Zhuhai Hongjiangcheng Technology Co., Ltd. (R+O; 宏嘉诚科技)", "r_and_o"),
+        ("TI", "Texas Instruments", "texas_instruments"),
+        ("ST", "STMicroelectronics", "stmicroelectronics"),
+        ("ON", "ON Semiconductor", "onsemi"),
+        ("Diodes", "Diodes Incorporated", "diodes_inc"),
+        ("Vishay Siliconix", "Vishay Semiconductors", "vishay"),
+        ("Espressif", "Espressif Systems", "espressif"),
+    ],
+)
+def test_exact_vendor_and_package_aliases(short, long, canonical):
+    assert pipeline._key(short, "Part", "TO-252") == (canonical, "part", "to252")
+    assert pipeline._key(long, "PART", "DPAK (TO-252)") == (canonical, "part", "to252")
+
+
+def test_package_boundaries_and_unresolved_makers():
+    for maker in ("Generic", " unknown ", ""):
+        assert pipeline._key(maker, "Part", "TO-252") is None
+    pkg = pipeline._canonical_package
+    assert pkg("SOP8 (D suffix)") == pkg("SOIC-8") == pkg("SOP-8") == "soic8"
+    assert pkg("DO-35 (DO-204AH)") == pkg("DO-35") == "do35"
+    assert pkg("SOT-23") == pkg("SOT23") == "sot23"
+    packages = ["TO-220", "TO-252", "DIP-8", "SOIC-8", "SOT-23", "SOT-23-5", "DO-35", "SOD-123"]
+    assert len(set(map(pkg, packages))) == len(packages)
+
+
+def test_oem_package_merge_and_conflicts(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / "fet.lib").write_text(".model fet NMOS\n")
+    pdf = raw / "fet.pdf"
+    pdf.write_bytes(b"package")
+    pins = _pins("Gate", "Source", "Drain")
+    _visual_v2(pdf, [dict(package_name="TO-252 (DPAK)", pinout=pins, page_citations={"pins": [1]})])
+    meta = {
+        "datasheet_fet": dict(manufacturer="Alpha & Omega Semiconductor (AOS)", mpn="AOD4185"),
+        "spice_fet": dict(manufacturer="AOS", mpn="aod4185", package_name="TO-252"),
+    }
+    (entry,) = build_verified_parts_library(tmp_path, parts_metadata=meta).entries
+    b = get_part_bundle(tmp_path / "parts_library", entry.part_id)
+    assert b.datasheets and b.spice_models[0].pin_bindings
+    assert b.part_id.startswith("aos_aod4185_to252_")
+    meta["spice_fet"]["pin_count"] = 4
+    with pytest.raises(ValueError, match="Conflicting package pin counts"):
+        build_verified_parts_library(tmp_path, parts_metadata=meta)
+    meta["spice_fet"].update(pin_count=3, package_pin_map=_pins("Source", "Gate", "Drain"))
+    with pytest.raises(ValueError, match="Conflicting package pin maps"):
+        build_verified_parts_library(tmp_path, parts_metadata=meta)
+
+
+@pytest.mark.parametrize(
+    "control,kind,maker,mpn,pkg",
+    [
+        ("libv2_diode_tl431bqdbztg4_sot_23", "spice", "TI", "TL431BQDBZTG4", "SOT-23"),
+        ("datasheet_1N4148W_SOD123_Diodes_clean", "datasheet", "Vishay", "1N4148", "DO-35"),
+    ],
+)
+def test_protected_failure_survives_verified_peer(tmp_path, control, kind, maker, mpn, pkg):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    if kind == "spice":
+        path = raw / "control.lib"
+        path.write_text(".subckt control 1 2 3\n.control\n.endc\n.ends\n")
+    else:
+        path = raw / "control.pdf"
+        path.write_bytes(b"mismatch")
+        _visual_v2(path, [dict(package_name=pkg, page_citations={"pins": [1]})])
+        sidecar = raw / "visual_metadata.json"
+        sidecar.write_text(
+            sidecar.read_text().replace(
+                '"filename_matches_content": true', '"filename_matches_content": false'
+            )
+        )
+    (raw / f"{kind}_source_index.json").write_text(json.dumps([dict(filename=path.name, part_id=control)]))
+    (raw / "peer.s1p").write_text("# MHz S RI R 50\n1 0 0\n")
+    identity = dict(manufacturer=maker, mpn=mpn, package_name=pkg)
+    meta = {control: dict(identity, preserve_as_negative_control=True), "touchstone_peer": identity}
+    manifest = build_verified_parts_library(tmp_path, parts_metadata=meta)
+    assert (manifest.total_parts, manifest.failed_parts, manifest.verified_parts) == (2, 1, 1)
+    catalog = tmp_path / "parts_library"
+    assert get_part_bundle(catalog, control).overall_verdict == Verdict.FAILED
+    assert get_part_bundle(catalog, "touchstone_peer").overall_verdict == Verdict.VERIFIED
+    assert json.loads((catalog / "quarantine_manifest.json").read_bytes())["entries"] == []
+    if kind == "spice":
+        meta[control]["terminal_roles"] = {"1": "ref", "2": "a", "3": "k"}
+        with pytest.raises(ValueError, match="terminal_roles"):
+            build_verified_parts_library(tmp_path, parts_metadata=meta)
+
+
+@pytest.mark.parametrize("field", ["touchstones", "spice_models"])
+@pytest.mark.parametrize(
+    "verdicts",
+    [
+        (Verdict.VERIFIED, Verdict.VERIFIED),
+        (Verdict.VERIFIED, Verdict.INCONCLUSIVE),
+        (Verdict.INCONCLUSIVE, Verdict.INCONCLUSIVE),
+        (Verdict.FAILED, Verdict.FAILED),
+    ],
+)
+def test_merge_rejects_ambiguous_runtime_models(tmp_path, field, verdicts):
+    peers = []
+    for i, verdict in enumerate(verdicts):
+        if field == "touchstones":
+            kind = "touchstone"
+            path = tmp_path / f"{i}.s1p"
+            path.write_text(f"# MHz S RI R 50\n1 0.{i} 0\n")
+        else:
+            kind = "spice"
+            path = tmp_path / f"{i}.lib"
+            path.write_text(f".model d{i} D\n")
+        row = dict(manufacturer="Maker", mpn="A", package_name="SOD-123", relpath=path.name)
+        b = pipeline._bundle(kind, field, path, row)
+        spec = getattr(b, field)[0].model_copy(update={"verdict": verdict})
+        peers.append(b.model_copy(update={field: [spec], "overall_verdict": verdict}))
+    for order in (peers, peers[::-1]):
+        with pytest.raises(ValueError, match=f"Ambiguous runtime {field}"):
+            pipeline._merge(pipeline._group_key(peers[0]), order, [], {})
+
+
+def test_namespace_counts_each_distinct_owner_once(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    for name in ("A", "B"):
+        (raw / f"{name}.s1p").write_text("# MHz S RI R 50\n1 0 0\n")
+    meta = {
+        "touchstone_A": dict(mpn="Same", aliases=["SAME", "Overlap", "onlyA", "ONLYA", "OTHER"]),
+        "touchstone_B": dict(mpn="Other", aliases=["sAME", "oVERLAP", "TOUCHSTONE_a"]),
+    }
+    build_verified_parts_library(tmp_path, parts_metadata=meta)
+    catalog = tmp_path / "parts_library"
+    assert get_part_bundle(catalog, "OnlyA").part_id == "touchstone_A"
+    assert get_part_bundle(catalog, "touchstone_A").part_id == "touchstone_A"
+    for token in ("same", "overlap", "TOUCHSTONE_a", "other"):
+        with pytest.raises(KeyError, match="found 2"):
+            get_part_bundle(catalog, token)
+
+
+def test_visual_rating_scope_and_variant_roundtrip(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "ratings.pdf"
+    pdf.write_bytes(b"ratings")
+    variant = {"DLW21SN900SQ2L": {"max_current_a": 0.33, "max_voltage_v": 50.0}}
+    sha = _visual_v2(
+        pdf,
+        [
+            dict(
+                package_name="A", page_citations={"ratings": [1]}, variant_ratings=variant, max_current_a=0.4
+            ),
+            dict(
+                package_name="B",
+                page_citations={"ratings": [2]},
+                rating_scope="variant_exact",
+                max_voltage_v=50,
+            ),
+        ],
+    )
+    sidecar = raw / "visual_metadata.json"
+    doc = json.loads(sidecar.read_bytes())
+    doc["records_by_sha256"][sha].update(rating_scope="family_envelope", withstand_voltage_v=125.0)
+    sidecar.write_text(json.dumps(doc))
+    build_verified_parts_library(tmp_path)
+    a, b = [get_part_bundle(tmp_path / "parts_library", f"Part1:{pkg}").datasheets[0] for pkg in "AB"]
+    assert a.rating_scope == "family_envelope" and a.variant_ratings == variant and a.max_current_a == 0.4
+    assert a.withstand_voltage_v == 125 and a.max_voltage_v is None
+    assert b.rating_scope == "variant_exact" and b.max_voltage_v == 50 and b.variant_ratings == {}
+
+
+@pytest.mark.parametrize("level", ["record", "package"])
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("document_kind", None),
+        ("rating_scope", None),
+        ("rating_scope", "whole_family"),
+        ("variant_ratings", None),
+        ("variant_ratings", []),
+        ("variant_ratings", {" ": {"max_current_a": 1}}),
+        ("variant_ratings", {"A": {}}),
+        ("variant_ratings", {"A": []}),
+        ("variant_ratings", {"A": {"unknown": 1}}),
+    ]
+    + [
+        (key, value if key == "withstand_voltage_v" else {"A": {"max_voltage_v": value}})
+        for key in ("withstand_voltage_v", "variant_ratings")
+        for value in (-1, 0, True, "50", float("nan"), float("inf"), float("-inf"))
+    ],
+)
+def test_invalid_visual_ratings(tmp_path, level, key, value):
+    pdf = tmp_path / "ratings.pdf"
+    pdf.write_bytes(b"ratings")
+    sha = _visual_v2(pdf, [dict(package_name="A", page_citations={"ratings": [1]})])
+    sidecar = tmp_path / "visual_metadata.json"
+    doc = json.loads(sidecar.read_bytes())
+    record = doc["records_by_sha256"][sha]
+    target = record if level == "record" else record["packages"][0]
+    target[key] = value
+    sidecar.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=f"{key}|Invalid JSON constant"):
+        extract_datasheet(pdf)
+
+
+def test_include_hashes_cover_exact_scanned_bytes_without_solver(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    root = tmp_path / "root.mod"
+    child = tmp_path / "sub/child.inc"
+    child.parent.mkdir()
+    root.write_bytes(b'.include "./sub/child.inc"\r\n')
+    child.write_bytes(b".model good D\r\n")
+    result = qualify_spice(root)
+    assert result.verdict == Verdict.INCONCLUSIVE
+    assert result.transitive_closure_files == ["root.mod", "sub/child.inc"]
+    assert result.transitive_closure_sha256 == {
+        "root.mod": hashlib.sha256(root.read_bytes()).hexdigest(),
+        "sub/child.inc": hashlib.sha256(child.read_bytes()).hexdigest(),
+    }
+    child.write_bytes(b".model good D\n")
+    changed = qualify_spice(root)
+    assert changed.model_provenance == result.model_provenance
+    assert changed.transitive_closure_sha256 != result.transitive_closure_sha256
+
+
+_CHOKE_ROLES = {"1": "w1_in", "2": "w1_out", "3": "w2_in", "4": "w2_out", "5": "ground_ref"}
+
+
+def test_choke_ground_requires_declaration_and_four_physical_pads(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    path = tmp_path / "choke.mod"
+    path.write_text(".subckt coil w1_in w1_out w2_in w2_out gnd\n.ends\n")
+    pins = _pins("1a", "1b", "2b", "2a")
+    args = dict(category="cm_choke", package_pin_map=pins)
+    assert not qualify_spice(path, **args).pin_bindings
+    path.write_text(".subckt coil 1 2 3 4 5\n.ends\n")
+    args.update(terminal_roles=_CHOKE_ROLES)
+    held = qualify_spice(path, **args)
+    assert held.pin_bindings[-1].reference_kind == "spice_ground_ref" and not held.pin_binding_verified
+    renamed = [dict(pin, pin_number=f"P{i}") for i, pin in enumerate(pins)]
+    assert qualify_spice(path, **(args | dict(package_pin_map=renamed))).pin_bindings
+    for invalid in (
+        pins[:3],
+        pins + [dict(pin_number="5", pin_name="gnd", role="ground_ref")],
+        [*pins[:3], dict(pins[3], pin_number="1")],
+    ):
+        assert not qualify_spice(path, **(args | dict(package_pin_map=invalid))).pin_bindings
+    with pytest.raises(ValueError, match="cover exactly"):
+        qualify_spice(path, **(args | dict(terminal_roles={"5": "gnd"})))
+
+
+@live_spice
+def test_murata_choke_physical_polarity(tmp_path, monkeypatch):
+    path = RAW / "touchstone_murata_24/DLW21SN900SQ2_murata_official.mod"
+    if not path.is_file():
+        pytest.skip("Murata model not mounted")
+    assert (
+        hashlib.sha256(path.read_bytes()).hexdigest()
+        == "f20f353f6be879f24a825ca83aa922b8c9983a166aa7966a483dae865c3c83e1"
+    )
+    args = dict(category="cm_choke", expected_z_cm_ohm=90, max_r_dc_ohm=0.35, pin_count=4)
+    pins = _pins("winding1_in", "winding1_out", "winding2_out", "winding2_in")
+    monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path / "correct"))
+    good = qualify_spice(path, **args, terminal_roles=_CHOKE_ROLES, package_pin_map=pins)
+    assert good.verdict == Verdict.VERIFIED and good.pin_binding_verified
+    assert [b.package_pin_numbers for b in good.pin_bindings] == [["1"], ["2"], ["4"], ["3"], []]
+    assert good.pin_bindings[-1].reference_kind == "spice_ground_ref"
+    m = good.behavioral_measurements
+    assert m["r_dc_ohm"] == pytest.approx(0.23, abs=0.005)
+    assert abs(m["isolation_a"]) <= 1e-7
+    assert m["z_cm_100mhz_ohm"] == pytest.approx(96.25, abs=0.1)
+    assert m["z_cm_100mhz_ohm"] / m["z_dm_100mhz_ohm"] >= 5
+    roles = _CHOKE_ROLES | {"3": "w2_out", "4": "w2_in"}
+    for case, pads, expected in (
+        ("reversed-roles", pins, ["1", "2", "3", "4"]),
+        ("double-swap", _pins("w1_in", "w1_out", "w2_in", "w2_out"), ["1", "2", "4", "3"]),
+    ):
+        monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path / case))
+        bad = qualify_spice(path, **args, terminal_roles=roles, package_pin_map=pads)
+        assert bad.verdict == Verdict.FAILED and not bad.pin_binding_verified
+        assert [b.package_pin_numbers for b in bad.pin_bindings] == [[n] for n in expected] + [[]]
+        assert bad.behavioral_measurements["z_dm_100mhz_ohm"] == pytest.approx(m["z_cm_100mhz_ohm"])
+        assert bad.behavioral_measurements["z_cm_100mhz_ohm"] == pytest.approx(m["z_dm_100mhz_ohm"])
+
+
+@live_spice
+def test_choke_dc_bridge_fails_despite_mode_ratio(tmp_path):
+    path = tmp_path / "coupled.mod"
+    path.write_text(""".subckt coil 1 2 3 4 5
+R1 1 a 0.1
+L1 a 2 150n
+R2 3 b 0.1
+L2 b 4 150n
+K1 L1 L2 0.9
+Rbridge 1 3 10k
+.ends
+""")
+    result = qualify_spice(path, category="cm_choke", expected_z_cm_ohm=90, max_r_dc_ohm=0.35)
+    m = result.behavioral_measurements
+    assert m["z_cm_100mhz_ohm"] / m["z_dm_100mhz_ohm"] >= 5
+    assert abs(m["isolation_a"]) == pytest.approx(1e-4)
+    assert result.verdict == Verdict.FAILED
+
+
+@live_spice
+@pytest.mark.parametrize(
+    "category,roles,body,swap,kwargs",
+    [
+        (
+            "opamp",
+            ["in+", "in-", "vcc", "vee", "out"],
+            "Eamp 5 0 1 2 1e5",
+            (0, 1),
+            dict(supply_rails_v=[5, 0]),
+        ),
+        ("mosfet", ["d", "g", "s"], "M1 1 2 3 3 nch\n.model nch NMOS(VTO=1 KP=1)", (1, 2), {}),
+        (
+            "ldo_reg",
+            ["in", "gnd", "out"],
+            "Vreg x 2 3.3\nRout x 3 .1",
+            (0, 2),
+            dict(vin_v=6, expected_voltage_v=3.3),
+        ),
+        (
+            "shunt_ref",
+            ["k", "a", "ref"],
+            "Vb b 2 2.495\nG1 1 2 3 b 1",
+            (0, 2),
+            dict(expected_voltage_v=2.495),
+        ),
+    ],
+)
+def test_swapped_terminal_behavior(tmp_path, category, roles, body, swap, kwargs):
+    path = tmp_path / "device.lib"
+    terminals = [str(i + 1) for i in range(len(roles))]
+    path.write_text(f".subckt dut {' '.join(terminals)}\n{body}\n.ends\n")
+    pins = _pins(*roles)
+    mapping = dict(zip(terminals, roles, strict=True))
+    args = dict(category=category, terminal_roles=mapping, **kwargs)
+    good = qualify_spice(path, package_pin_map=pins, **args)
+    assert good.verdict == Verdict.VERIFIED and good.pin_binding_verified
+    if category == "opamp":
+        # Two sets of signal pins with no unit membership cannot be bound.
+        dual = _pins(*roles, "in+", "in-", "out")
+        missing = qualify_spice(path, package_pin_map=dual, **args)
+        assert (
+            missing.verdict == Verdict.VERIFIED
+            and not missing.pin_bindings
+            and not missing.pin_binding_verified
+        )
+    a, b = (terminals[i] for i in swap)
+    mapping[a], mapping[b] = mapping[b], mapping[a]
+    bad = qualify_spice(path, package_pin_map=pins, **args)
+    assert bad.pin_bindings and not bad.pin_binding_verified
+    assert bad.qualification_status == "failed" and bad.verdict == Verdict.FAILED
+
+
+@live_spice
+def test_locked_reversed_shunt_without_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path))
+    digest = "239c7cdb9bced084049b4769b9903357b80f1cf143eee2f40526626d35542602"
+    path = RAW / "spice_behavioral_74" / f"{digest}.lib"
+    if not path.is_file():
+        pytest.skip("Reversed shunt model not mounted")
+    result = qualify_spice(path, category="shunt_ref", expected_voltage_v=2.495)
+    assert result.model_provenance.sha256 == digest
+    assert result.verdict == Verdict.FAILED and not result.pin_binding_verified
+    assert abs(result.behavioral_measurements["iref0_a"]) >= 50e-6
+
+
+def test_digest_ledger_conserves_merge_and_detects_losses(tmp_path, monkeypatch):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    monkeypatch.setattr(ibis, "find_ibischk", lambda: None)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    (raw / "a.lib").write_text(".model probe D\n")
+    (raw / "b.ibs").write_text(_DRIVER)
+    (raw / "c.s1p").write_text("# MHz S RI R 50\n1 0.1 0\n")
+    (raw / "bad.s1p").write_text("# MHz S RI R 50\n1 1.3 0\n")
+    pdf = raw / "d.pdf"
+    pdf.write_bytes(b"document")
+    _visual_v2(pdf, [dict(package_name="SOT23", pin_count=3, page_citations={"pins": [1]})])
+    catalog = tmp_path / "parts_library"
+    baseline = tmp_path / "baseline.json"
+    build_verified_parts_library(tmp_path, parts_metadata={"ibis_b": dict(ibis_component_name="alternate")})
+    ledger = pipeline.snapshot_baseline_digest_ledger(str(catalog), str(baseline))
+    assert json.loads(baseline.read_bytes()) == ledger
+    assert len(ledger["entries"]) == 5
+    assert {e["modality"] for e in ledger["entries"]} == {"spice", "ibis", "touchstone", "datasheet"}
+    assert pipeline.verify_baseline_conservation(str(baseline), str(catalog)) == []
+    identity = dict(manufacturer="Maker", mpn="Part1", package_name="SOT-23")
+    metadata = {name: identity for name in ("spice_a", "touchstone_c", "touchstone_bad")}
+    metadata["ibis_b"] = dict(identity, ibis_component_name="alternate")
+    merged = build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    assert merged.total_parts == 1
+    assert pipeline.verify_baseline_conservation(baseline, catalog) == []
+    quarantine = catalog / "quarantine_manifest.json"
+    q = json.loads(quarantine.read_bytes())
+    (failed,) = q["entries"]
+    failed["modality"] = "ibis"
+    quarantine.write_text(json.dumps(q))
+    (error,) = pipeline.verify_baseline_conservation(baseline, catalog)
+    assert failed["sha256"] in error and "touchstone" in error
+    digest = hashlib.sha256((raw / "c.s1p").read_bytes()).hexdigest()
+    (raw / "c.s1p").unlink()
+    del metadata["touchstone_c"]
+    build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    (error,) = pipeline.verify_baseline_conservation(baseline, catalog)
+    assert digest in error and "touchstone_c" in error
+    q["entries"].append(dict(failed, modality="touchstone", sha256=digest))
+    failed["modality"] = "touchstone"
+    quarantine.write_text(json.dumps(q))
+    (error,) = pipeline.verify_baseline_conservation(baseline, catalog)
+    assert digest in error and "Lost VERIFIED" in error
+
+
+def test_ledger_reader_note_cannot_replace_verified_spec(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "device.pdf"
+    pdf.write_bytes(b"datasheet")
+    digest = _visual_v2(pdf, [dict(package_name="SOT23", page_citations={"ratings": [1]})])
+    catalog = tmp_path / "parts_library"
+    manifest = build_verified_parts_library(tmp_path)
+    baseline = tmp_path / "baseline.json"
+    pipeline.snapshot_baseline_digest_ledger(catalog, baseline)
+    (entry,) = manifest.entries
+    bundle = _read_bundle(catalog, entry).model_copy(update={"datasheets": []})
+    sha = pipeline._write(catalog / entry.bundle_relpath, bundle)
+    changed = entry.model_copy(update={"has_datasheet": False, "bundle_sha256": sha})
+    pipeline._write(catalog / "catalog_manifest.json", manifest.model_copy(update={"entries": [changed]}))
+    (error,) = pipeline.verify_baseline_conservation(baseline, catalog)
+    assert "Lost VERIFIED" in error and digest in error
+
+
+@live_spice
+def test_mounted_baseline_conservation(catalog, tmp_path):
+    original = DATA / "parts_library"
+    if not (original / "catalog_manifest.json").is_file() or not ibis.find_ibischk():
+        pytest.skip("Requires mounted catalog and IBISCHK")
+    baseline = tmp_path / "m3_baseline_digest_ledger.json"
+    snapshot = pipeline.snapshot_baseline_digest_ledger(original, baseline)
+    owners = {row["original_part_id"] for row in snapshot["entries"]}
+    assert {e.part_id for e in load_catalog(original).entries} <= owners
+    assert pipeline.verify_baseline_conservation(baseline, catalog) == []
