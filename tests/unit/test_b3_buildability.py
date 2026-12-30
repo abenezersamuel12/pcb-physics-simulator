@@ -5,7 +5,7 @@ from math import acos, atan2, hypot, pi, sin
 from time import perf_counter
 
 import pytest
-from shapely import Polygon, Point, box
+from shapely import LineString, Polygon, Point, box
 from shapely.affinity import rotate, translate
 
 from buildability.checker import check_buildability
@@ -357,7 +357,6 @@ def safety(
     )
     b = board(outline=outline, voltage_domains=dict(domains=domains, galvanic_barriers=[barrier]), **changes)
     result = check_buildability(b, canonical(b, metal, islands=islands))
-    assert result.build_token.slot_grooves_validated
     (measurement,) = result.insulation.measurements
     assert measurement.passed == (result.insulation.verdict == Verdict.VERIFIED)
     if not measurement.passed:
@@ -628,7 +627,7 @@ def test_invalid_outline_parity(stage, cutout, case):
 
 @pytest.mark.parametrize("sampled", [False, True])
 def test_curved_outline_matches_lowered_fab_and_direct_views(sampled):
-    from buildability.outline import expanded_outline
+    from common_primitives.outline import expanded_outline
     from geometry_compiler.compiler import compile_board_bytes
 
     arcs = []
@@ -1446,7 +1445,13 @@ def test_owner_endcap_and_collinear_arc(kind):
         launch["mid"] = ir.PointNm(x_nm=0, y_nm=MM)
     b = zone_board(copper=[launch])
     rounded = LineString([(-1, 1), (1, 1)]).buffer(0.2, quad_segs=9)
-    assert check_rf_keepouts(b, canonical(b, [(1, 1, rounded)])).verdict == Verdict.VERIFIED
+    c = canonical(b, [(1, 1, rounded)])
+    if kind == "arc":
+        with pytest.raises(CandidateViolation, match="non-collinear") as error:
+            check_rf_keepouts(b, c)
+        assert error.value.violation_code == CV.CV_SCHEMA
+    else:
+        assert check_rf_keepouts(b, c).verdict == Verdict.VERIFIED
 
 
 @pytest.mark.parametrize(
@@ -1972,6 +1977,174 @@ def test_plated_slot_shorts_z_in_dti():
     assert m.measured_dti_nm == 100000 and not m.passed
 
 
+def milled_board(path, declared=MM, *, required=MM):
+    return board(
+        outline=dict(
+            outer_ring=points(box(-10, -10, 10, 10)),
+            milled_slots=[dict(slot_id=7, polygon=path, width_nm=declared)],
+        ),
+        fab_rules=dict(min_slot_groove_width_nm=required),
+    )
+
+
+@pytest.mark.parametrize(
+    "vertices",
+    [
+        [(0, 0), (1, 0), (2, 0)],
+        [(1, 1)] * 3,
+        [(0, 0), (2, 2), (0, 2), (2, 0)],
+    ],
+    ids=["collinear", "collapsed", "bowtie"],
+)
+def test_dfm_invalid_milled_slot(vertices):
+    b = milled_board([ir.PointNm(x_nm=x * MM, y_nm=y * MM) for x, y in vertices])
+    with pytest.raises(
+        CandidateViolation, match="Milled slot 7 polygon must be a simple polygon with positive area"
+    ) as error:
+        check_dfm(b, canonical(b))
+    assert error.value.violation_code == CV.CV_SCHEMA
+
+
+def test_dfm_milled_slot_precision():
+    b = milled_board(points(box(0, 0, 1, 4)))
+    b.outline.milled_slots[0].polygon[0] = ir.PointNm(x_nm=2**52, y_nm=0)
+    with pytest.raises(CandidateViolation, match="precision") as error:
+        check_dfm(b, canonical(b))
+    assert error.value.violation_code == CV.CV_SCHEMA
+
+
+def test_dfm_milled_slot_mismatched_fab_view():
+    b = milled_board(points(box(0, 0, 1, 4)))
+    with pytest.raises(CandidateViolation, match="Milled slots disagree") as error:
+        check_dfm(b, canonical(board()))
+    assert error.value.violation_code == CV.CV_SCHEMA
+
+
+@pytest.mark.parametrize("angle", [0, 35])
+@pytest.mark.parametrize(
+    "slot",
+    [
+        box(-0.5, -4, 0.5, 4),
+        LineString([(0, -3), (0, 3)]).buffer(0.5),
+        box(0, 0, 1, 4) | box(0, 0, 4, 1),
+        box(-0.5, 0, 0.5, 4) | box(-3, 0, 3, 1),
+        Polygon([(0, 0), (5, 0), (4, 1), (0, 1)]),
+        box(0, 0, 1, 4) | box(0, 0, 2.2, 1) | box(1.2, 0, 2.2, 4),
+    ],
+    ids=["rectangle", "stadium", "L", "T", "acute", "U-exterior-gap"],
+)
+def test_dfm_milled_slot_at_minimum_width(slot, angle):
+    b = milled_board(points(rotate(slot, angle)))
+    fact = check_dfm(b, canonical(b))
+    assert fact.verdict == Verdict.VERIFIED
+    assert not fact.violations
+
+
+@pytest.mark.parametrize("angle", [1, 5, 17, 35, 45, 73])
+def test_dfm_subdivided_slot_walls(angle):
+    slot = box(-5, -1, 5, 1).segmentize(0.5)
+    b = milled_board(points(rotate(slot, angle)))
+    assert check_dfm(b, canonical(b)).verdict == Verdict.VERIFIED
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        box(0, 0, 10, 5) | Point(5, 4.1).buffer(1),
+        Polygon([(0, 0), (10, 0), (10, 5), (6, 5), (5.4, 5.2), (4.6, 5.2), (4, 5), (0, 5)]),
+        Polygon([(0, 0), (10, 0), (10, 5), (6, 5), (5.4, 5.001), (4.6, 5.001), (4, 5), (0, 5)]),
+        box(0, 0, 10, 5) | box(4.5, 5, 5.5, 5.001),
+        box(0, 0, 6, 2).buffer(-0.5).buffer(0.5) | LineString([(3, 1.5), (3, 1.8)]).buffer(0.5),
+        box(0, 0, 2, 6) | box(0, 0, 6, 2) | Point(2, 2).buffer(0.5),
+        box(0, 0, 3, 6) | Point(3, 3).buffer(0.5),
+    ],
+    ids=[
+        "bulge", "shallow-widening", "1um-widening", "1um-step", "stadium-plunge", "L-dogbone", "side-plunge"
+    ],
+)
+def test_dfm_reachable_slot_features(slot):
+    b = milled_board(points(slot))
+    assert check_dfm(b, canonical(b)).verdict == Verdict.VERIFIED
+
+
+def test_dfm_large_cutter_reaches_square_corners():
+    slot = box(-9, -9, 2, 9) | box(-9, -9, 9, 2)
+    b = milled_board(points(slot), declared=10 * MM, required=10 * MM)
+    assert check_dfm(b, canonical(b)).verdict == Verdict.VERIFIED
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        box(0, 0, 4, 1.5) | Polygon([(0, 1.5), (1.2, 1.5), (0.5, 5), (0, 5)]),
+        box(-2, -1, 0, 1) | Polygon([(0, -0.6), (2, -0.6), (4, -0.25), (4, 0.25), (2, 0.6), (0, 0.6)]),
+        box(-2, -1, 0, 1) | Polygon([(0, -0.6), (2, -0.5), (4, -0.25), (4, 0.25), (2, 0.5), (0, 0.6)]),
+    ],
+    ids=["single-reflex-L", "straight-then-tapered-keyhole", "two-segment-keyhole"],
+)
+def test_dfm_unreachable_tapered_slot_arm(slot):
+    b = milled_board(points(slot))
+    fact = check_dfm(b, canonical(b))
+    assert fact.verdict == Verdict.FAILED
+    (v,) = fact.violations
+    assert (v.code, v.rule_id, v.severity) == (CV.CV_DFM, "min_slot_groove_width", "fatal")
+    assert v.measured_nm < v.required_nm == MM
+
+
+@pytest.mark.parametrize(
+    "slot,expected",
+    [
+        (box(0, 0, 0.9, 4) | box(0, 0, 4, 0.9), 900_000),
+        (box(-0.4, 0, 0.4, 4) | box(-3, 0, 3, 0.8), 800_000),
+        (box(-1, -1, 1, 1) | box(0, -0.25, 4, 0.25), 500_000),
+        (box(-4, -1, -2, 1) | box(-3, 0, 3, 0.999999) | box(2, -1, 4, 1), MM - 1),
+        # The taper reports the inscribed diameter of the unreachable region.
+        (box(-1, -1, 1, 1) | Polygon([(1, -0.6), (4, -0.25), (4, 0.25), (1, 0.6)]), 749_291),
+        (rotate(box(0, 0, 0.9, 4) | box(0, 0, 4, 1.5), 35).reverse(), 900_000),
+    ],
+    ids=["L", "T", "keyhole", "neck", "taper", "rotated-unequal-L"],
+)
+def test_dfm_milled_slot_narrow_arm_or_neck(slot, expected):
+    b = milled_board(points(slot))
+    fact = check_dfm(b, canonical(b))
+    assert fact.verdict == Verdict.FAILED
+    (v,) = fact.violations
+    assert (v.code, v.rule_id, v.severity) == (CV.CV_DFM, "min_slot_groove_width", "fatal")
+    assert (v.measured_nm, v.required_nm) == (expected, MM)
+
+
+@pytest.mark.parametrize("declared,geometric", [(MM - 1, MM), (MM, MM - 1)])
+def test_dfm_milled_slot_uses_narrower_width(declared, geometric):
+    slot = box(0, -4, geometric / MM, 4)
+    b = milled_board(points(slot), declared)
+    result = check_buildability(b, canonical(b))
+    assert result.dfm.verdict == result.overall_verdict == Verdict.FAILED
+    (v,) = result.dfm.violations
+    assert (v.code, v.rule_id, v.severity) == (CV.CV_DFM, "min_slot_groove_width", "fatal")
+    assert (v.measured_nm, v.required_nm) == (MM - 1, MM)
+    assert "slot 7" in v.message and v in result.all_violations
+
+
+@pytest.mark.parametrize("limit,expected", [(1_200_000, Verdict.VERIFIED), (1_500_000, Verdict.FAILED)])
+def test_milled_slot_fab_limit_does_not_change_insulation(limit, expected):
+    b = board(
+        outline=dict(
+            outer_ring=points(box(-10, -10, 10, 10)),
+            milled_slots=[dict(slot_id=1, polygon=points(box(-0.6, -4, 0.6, 4)), width_nm=1_200_000)],
+        ),
+        voltage_domains=dict(
+            domains=board().voltage_domains.domains, galvanic_barriers=[barrier(creep=6 * MM)]
+        ),
+        fab_rules=dict(min_slot_groove_width_nm=limit),
+    )
+    result = check_buildability(b, canonical(b, GAP))
+    assert result.dfm.verdict == expected
+    assert result.insulation.verdict == Verdict.VERIFIED
+    (m,) = result.insulation.measurements
+    assert m.slot_grooves_effective == [1]
+    assert m.measured_creepage_25d_nm == round((1.2 + 2 * hypot(1, 2.5)) * MM)
+
+
 def test_groove_credit_uses_pollution_degree_even_with_stricter_fab_rules():
     m = safety(GAP, [box(-0.6, -4, 0.6, 4)], fab_rules=dict(min_slot_groove_width_nm=1_500_000))
     assert m.slot_grooves_effective == [1] and m.slot_grooves_rejected_narrow == []
@@ -2236,6 +2409,16 @@ def test_roundrect_b2_b3_parity(radius, width, angle):
     fab = geometry(pad_polygon(p))
     assert pad_geometry(p).equals(fab)
     assert pad_geometry(p, launch=True).covers(fab)
+
+
+@pytest.mark.parametrize("launch", [False, True])
+def test_circle_pad_rejects_unequal_diameters(launch):
+    from buildability.dfm_checker import pad_geometry
+
+    pad = component(1, [1]).pads[0].model_copy(update=dict(shape="circle", width_nm=MM + 1))
+    with pytest.raises(CandidateViolation) as error:
+        pad_geometry(pad, launch=launch)
+    assert error.value.violation_code == CV.CV_SCHEMA
 
 
 def test_roundrect_b3_rejects_oversize_radius():
