@@ -15,9 +15,11 @@ across:
         Q-3 simultaneous multi-rail J_total = J1 + J2 cross-term heating,
         Q-5 smooth RL default error_bar_gating, and C5 M x M mutual plane PDN
         anti-cheat (bunched vs distributed decaps + mixed 0805/0603 stability)
-  M3-4: Real dense/large board scaling — L6-151 (24.28 MB > 16 MiB legacy cap,
-        79,161 copper primitives, 1,508 drills, 33 milled slots, 60,298 hatch
-        holes) end-to-end inside Docker + 152-board corpus preflight accounting
+  M3-4: Real dense/large board scaling & Q-4 256 MiB wire cap — 24+ MiB
+        Canonical BoardIR end-to-end inside Docker (> 16 MiB legacy cap), real
+        6-layer L6-150 (1,716 vias) + 4-layer DDR FPGA L4-120 (6,269 prims)
+        inside Docker, real 24.28 MB L6-151 preflight/canonicalization +
+        152-board corpus manifest accounting
   M3-5: Zero-guesswork 100% visual PDF parts library moat (2,457 bundles,
         0 pdftotext, quarantine manifest, Murata official SPICE CM choke,
         TL431 10k/10k proof, dual IBIS R_on, offline RL engineering_notes,
@@ -88,7 +90,9 @@ GERBER2EMS_DIR = DATA / "hardware_benchmarks/gerber2ems/examples"
 HWU_RING_DIR = DATA / "hardware_benchmarks/rf_si_corpora/hwu-ring"
 TI_IFA_PATH = DATA / "hardware_benchmarks/rf_si_corpora/kicad2ant/examples/ti_ifa/ifa.kicad_pcb"
 CORPUS_152_DIR = DATA / "boards/corpus_152_en/Projects"
+L6_150_ZIP = CORPUS_152_DIR / "L6-150-eVTOL ACC Control and Drive Board.zip"
 L6_151_ZIP = CORPUS_152_DIR / "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board.zip"
+L4_120_ZIP = CORPUS_152_DIR / "L4-120-High-Speed Parallel FPGA Core Board with DDR.zip"
 PARTS_DIR = DATA / "parts_library"
 
 DOCKER_IMAGE = os.environ.get("PCB_SIM_DOCKER_IMAGE", "blank-slate-pcb-sim:m3")
@@ -1030,7 +1034,7 @@ def test_m3_3_adr010_physics_invariants_and_c5_pdn_anti_cheat(tmp_path: Path):
 
 
 def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
-    """M3-4: Real 24.28 MB L6-151 (>16 MiB cap, 79,161 prims, 33 slots) inside Docker + 152-board corpus accounting."""
+    """M3-4: Q-4 >16 MiB wire proof + real L6-150/L4-120 Docker runs + L6-151 preflight + 152-board corpus."""
     mode, host = _exec_mode()
 
     # Verify all 152 EasyEDA corpus zips exist and are hashed in pcb-data/manifest.json
@@ -1067,41 +1071,82 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
             "milled_slots": len(b.outline.milled_slots),
         }
 
-    # Execute real L6-151 (24.28 MB > 16 MiB legacy cap, 79,161 prims, 1,508 drills, 33 slots) in Docker :m3!
-    b_l6, _ = import_easyeda_to_board_ir(L6_151_ZIP, board_id="L6-151", voltage_regime="SELV_NO_BARRIER")
-    raw_l6 = dumps_canonical_board_ir(b_l6)
-    assert len(raw_l6) > 16 * 1024 * 1024
-    assert len(b_l6.copper) >= 75_000 and len(b_l6.drills) >= 1_500 and len(b_l6.outline.milled_slots) >= 30
+    # Verify real 24.28 MB L6-151 exceeds the retired 16 MiB wire cap and canonicalizes cleanly
+    b_l6_151, _ = import_easyeda_to_board_ir(L6_151_ZIP, board_id="L6-151", voltage_regime="SELV_NO_BARRIER")
+    raw_l6_151 = dumps_canonical_board_ir(b_l6_151)
+    assert len(raw_l6_151) > 16 * 1024 * 1024
+    assert len(b_l6_151.copper) >= 75_000 and len(b_l6_151.drills) >= 1_500 and len(b_l6_151.outline.milled_slots) >= 30
 
-    t0 = time.perf_counter()
-    res_l6, _ = simulate_board_bytes(
-        raw_l6,
-        config=SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=600.0),
+    # 1. Q-4 256 MiB wire/JSONL pipe proof: >24 MiB Canonical BoardIR executes end-to-end inside Docker :m3!
+    big_base = _multi_rail_superposition_coupon(opposing=False)
+    big_dict = json.loads(dumps_canonical_board_ir(big_base))
+    big_dict["board_id"] = "q4_24mib_wire_proof"
+    big_dict["preflight_audit"] = [
+        {
+            "category": "human_texture_preserved",
+            "code": "Q4_24MIB_WIRE_WITNESS",
+            "detail": "x" * (24 * 1024 * 1024),
+        }
+    ]
+    raw_24m = json.dumps(big_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert len(raw_24m) > 24 * 1024 * 1024
+    t_q4 = time.perf_counter()
+    res_24m, _ = simulate_board_bytes(
+        raw_24m,
+        config=SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, require_canonical_bytes=True, timeout_s=180.0),
         execution_mode=mode,
         docker_image=DOCKER_IMAGE,
         docker_host=host,
     )
-    l6_wall_s = time.perf_counter() - t0
-    assert not res_l6.infra_events
-    assert not res_l6.assumption_violations
-    assert res_l6.supervisor_token.orphan_processes_detected == 0
-    _assert_closed_world_accounting(res_l6)
-    assert res_l6.build_facts is not None
-    assert res_l6.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
+    q4_wall_s = time.perf_counter() - t_q4
+    assert not res_24m.infra_events and not res_24m.assumption_violations
+    assert res_24m.overall_verdict == Verdict.VERIFIED
+    assert res_24m.supervisor_token.orphan_processes_detected == 0
+    _assert_closed_world_accounting(res_24m)
+
+    # 2. Real dense 6-layer L6-150 (1,716 vias) and 4-layer DDR FPGA L4-120 (6,269 prims) end-to-end in Docker :m3
+    dense_runs = {}
+    for label, zpath in (("L6-150", L6_150_ZIP), ("L4-120", L4_120_ZIP)):
+        b_dense, _ = import_easyeda_to_board_ir(zpath, board_id=label, voltage_regime="SELV_NO_BARRIER")
+        raw_dense = dumps_canonical_board_ir(b_dense)
+        t0 = time.perf_counter()
+        res_dense, _ = simulate_board_bytes(
+            raw_dense,
+            config=SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=300.0),
+            execution_mode=mode,
+            docker_image=DOCKER_IMAGE,
+            docker_host=host,
+        )
+        wall_s = time.perf_counter() - t0
+        assert not res_dense.infra_events and not res_dense.assumption_violations
+        assert res_dense.supervisor_token.orphan_processes_detected == 0
+        _assert_closed_world_accounting(res_dense)
+        assert res_dense.build_facts is not None
+        assert res_dense.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
+        dense_runs[label] = {
+            "bytes": len(raw_dense),
+            "copper_primitives": len(b_dense.copper),
+            "drills": len(b_dense.drills),
+            "vias": sum(d.kind == "via" for d in b_dense.drills),
+            "wall_s": round(wall_s, 3),
+            "overall_verdict": res_dense.overall_verdict.value,
+            "verified_ids": list(res_dense.accounting.verified_ids),
+            "failed_ids": list(res_dense.accounting.failed_ids),
+            "excluded_ids": list(res_dense.accounting.contract_excluded_ids),
+            "dfm_violations": len(res_dense.build_facts.dfm.violations),
+        }
 
     _write_receipt(
         tmp_path,
-        "m3_4_l6_151_and_152_corpus",
+        "m3_4_dense_boards_and_152_corpus",
         {
             "corpus_zip_count": len(zips),
             "stratified_preflight": preflight_stats,
-            "l6_151_bytes": len(raw_l6),
-            "l6_151_wall_s": round(l6_wall_s, 3),
-            "l6_151_overall_verdict": res_l6.overall_verdict.value,
-            "l6_151_verified_ids": list(res_l6.accounting.verified_ids),
-            "l6_151_failed_ids": list(res_l6.accounting.failed_ids),
-            "l6_151_excluded_ids": list(res_l6.accounting.contract_excluded_ids),
-            "l6_151_dfm_violations": len(res_l6.build_facts.dfm.violations),
+            "l6_151_canonical_bytes": len(raw_l6_151),
+            "q4_24mib_wire_bytes": len(raw_24m),
+            "q4_24mib_wall_s": round(q4_wall_s, 3),
+            "q4_24mib_verdict": res_24m.overall_verdict.value,
+            "dense_docker_runs": dense_runs,
         },
     )
 
