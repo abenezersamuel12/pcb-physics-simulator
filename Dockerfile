@@ -4,8 +4,8 @@
 #   --target m1 : Milestone 1 lightweight core (Clipper2 2.0.1, Gmsh 4.13.1, ngspice 44.2, IBISCHK 7.2.1, pdftotext)
 #   --target m2 : Full Milestone 2 multiphysics (adds ElmerSolver 26.1, openEMS 0.0.35 + nf2ff, Palace 0.20.0)
 
-#   --target ci : supply the manifest separately because .dockerignore excludes pcb-data/
-#   docker buildx build --target ci --build-context pcb-manifest=./pcb-data .
+#   --target ci : repository checks with the tracked manifest only
+#   docker build --target ci -t blank-slate-pcb-sim:ci .
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base-py
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -232,13 +232,13 @@ FROM m2 AS ci
 USER root
 WORKDIR /app
 COPY requirements.dev.lock ./
-RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.dev.lock
+RUN pip install --no-cache-dir --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: -r requirements.dev.lock
 COPY scripts/ scripts/
 COPY architecture/ architecture/
 COPY decisions/ decisions/
 COPY tests/ tests/
 COPY .githooks/ .githooks/
 COPY PRODUCT.md HANDOFF.md PROGRESS.md ./
-COPY --from=pcb-manifest /manifest.json pcb-data/manifest.json
+COPY pcb-data/manifest.json pcb-data/manifest.json
 USER 65534:65534
 RUN --network=none ruff check --no-cache . && python3 /app/scripts/ci_checks.py

@@ -10,7 +10,14 @@ import re
 from pathlib import Path
 
 RAW_ROOTS = ("boards", "hardware_benchmarks", "raw_models", "redteam_fixtures")
-IGNORED = {".DS_Store", "__pycache__", "README.md", "manifest.json", "parts_library"}
+IGNORED = {".DS_Store", "__pycache__"}
+STAGING_PREFIXES = (
+    "raw_models/ibis_touchstone_corpus_409/",
+    "raw_models/ulgp_assets/models/",
+    "raw_models/ulgp_assets/superseded_duplicates/",
+    "raw_models/ulgp_components_2069/",
+)
+ORDERING_EXPORT = "raw_models/ulgp_components_2069/ulgp_sqlite_export.json"
 MODEL_BUCKETS = {
     "ulgp_components_2069": "ulgp_2069",
     "ibis_touchstone_corpus_409": "ibis_touchstone_409",
@@ -19,11 +26,16 @@ MODEL_BUCKETS = {
     "ibis_oem_extra": "ibis_extra",
 }
 PARTITION_NOTE = (
+    "Only entries activate parts qualification. Uncurated archives are listed in staging_entries. "
     "Generated parts_library/ artifacts are verified separately under "
     "parts_library/catalog_manifest.json and parts_library/quarantine_manifest.json"
 )
 # Match local paths even inside notes, while retaining URLs and portable origin tags.
 LOCAL_PATH = re.compile(r"(?:/Users/|(?:^|[\s=(])(?:[A-Za-z]:[\\/]|\\\\|/)(?=\S)|file:/|:(?!//)/)")
+
+
+def is_staging(relpath: str) -> bool:
+    return relpath != ORDERING_EXPORT and relpath.startswith(STAGING_PREFIXES)
 
 
 def raw_files(data_dir: Path):
@@ -86,33 +98,39 @@ def rebuild(data_dir: Path, out: Path) -> dict:
         source = out
     previous = {}
     if source.exists():
-        for entry in json.loads(source.read_text())["entries"]:
+        old = json.loads(source.read_text())
+        for entry in old["entries"] + old.get("staging_entries", []):
             name = entry["relpath"]
             if name in previous:
                 raise ValueError(f"Duplicate provenance for {name}")
             previous[name] = entry
 
-    entries = []
-    summary = {}
+    active, staging = [], []
     for path in raw_files(data_dir):
         name = path.relative_to(data_dir).as_posix()
         meta = provenance(name, previous.get(name, {}))
         size = path.stat().st_size
+        entries = staging if is_staging(name) else active
         entries.append(dict(meta, relpath=name, bytes=size, sha256=file_sha256(path)))
-        totals = summary.setdefault(meta["bucket"], {"files": 0, "bytes": 0})
-        totals["files"] += 1
-        totals["bytes"] += size
-    if not entries:
+    if not active and not staging:
         raise ValueError(f"No raw inputs under {data_dir}")
     manifest = {
         "schema_version": "pcb-data-manifest.v1",
         "status": "verified_milestone3",
         "partition_note": PARTITION_NOTE,
-        "entries": sorted(entries, key=lambda e: e["relpath"]),
-        "total_files": len(entries),
-        "total_bytes": sum(e["bytes"] for e in entries),
-        "summary_by_bucket": summary,
+        "combined_total_files": len(active) + len(staging),
     }
+    for prefix, entries in (("", active), ("staging_", staging)):
+        summary = {}
+        for entry in entries:
+            totals = summary.setdefault(entry["bucket"], {"files": 0, "bytes": 0})
+            totals["files"] += 1
+            totals["bytes"] += entry["bytes"]
+        manifest[prefix + "entries"] = sorted(entries, key=lambda e: e["relpath"])
+        manifest[prefix + "total_files"] = len(entries)
+        manifest[prefix + "total_bytes"] = sum(e["bytes"] for e in entries)
+        manifest[prefix + "summary_by_bucket"] = summary
+    manifest["combined_total_bytes"] = manifest["total_bytes"] + manifest["staging_total_bytes"]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return manifest
@@ -124,7 +142,10 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     result = rebuild(args.data_dir, args.out)
-    print(f"{args.out}: {result['total_files']} files, {result['total_bytes']} bytes")
+    print(
+        f"{args.out}: {result['total_files']} active + {result['staging_total_files']} staging "
+        f"= {result['combined_total_files']} files, {result['combined_total_bytes']} bytes"
+    )
 
 
 if __name__ == "__main__":

@@ -154,6 +154,10 @@ def _tarjan_sccs(graph: dict[str, set[str]]) -> list[list[str]]:
     return sccs
 
 
+def _has_private_name(parts: list[str]) -> bool:
+    return any(part.startswith("_") and not (part.startswith("__") and part.endswith("__")) for part in parts)
+
+
 def check_acyclic_imports() -> list[str]:
     errors: list[str] = []
     py_files = [f for root in (SCHEMAS_DIR, SRC_DIR, REPO_ROOT / "scripts") for f in root.rglob("*.py")]
@@ -201,10 +205,7 @@ def check_acyclic_imports() -> list[str]:
                     errors.append(
                         f"{f.relative_to(REPO_ROOT)}: forbidden cross-subsystem import `{src_pkg}` -> `{dst_pkg}` ({imp})"
                     )
-            private = any(
-                part.startswith("_") and not (part.startswith("__") and part.endswith("__"))
-                for part in parts[1:]
-            )
+            private = _has_private_name(parts[1:])
             if private and (src_pkg != dst_pkg or (src_pkg == "supervisor" and target_mod != mod)):
                 errors.append(f"{f.relative_to(REPO_ROOT)}: forbidden private import {imp}")
             if target_mod:
@@ -316,7 +317,7 @@ WITNESS_API = {
 
 def check_witness_imports() -> list[str]:
     errors = []
-    for path in sorted((REPO_ROOT / "tests/intent_witnesses").glob("*.py")):
+    for path in sorted((REPO_ROOT / "tests/intent_witnesses").rglob("*.py")):
         try:
             tree = ast.parse(path.read_text(), filename=str(path))
         except SyntaxError as exc:
@@ -340,6 +341,7 @@ def check_witness_imports() -> list[str]:
                     not allowed
                     or "HypothesisId" in full.split(".")
                     or alias.name == "*"
+                    or (full.startswith("schemas.") and _has_private_name(full.split(".")[1:]))
                     or (base in WITNESS_API and alias.name.startswith("_"))
                 ):
                     errors.append(f"{path.name}:{node.lineno}: forbidden witness import {full}")
@@ -638,7 +640,15 @@ def _check_parts(folder: Path, verify_sha256: bool) -> list[str]:
     catalog = _read_manifest(folder / "catalog_manifest.json")
     _read_manifest(folder / "quarantine_manifest.json")
     entries = catalog["entries"]
-    paths = {f"bundles/{p.name}": p for p in (folder / "bundles").glob("*.json") if p.is_file()}
+    bundles = folder / "bundles"
+    if bundles.is_symlink():
+        return ["Symlink at bundles root"]
+    paths = {}
+    for p in bundles.rglob("*"):
+        if p.is_symlink():
+            errors.append(f"Symlink in bundles: {p.relative_to(folder)}")
+        elif p.parent == bundles and p.suffix == ".json" and p.is_file():
+            paths[f"bundles/{p.name}"] = p
     by_name = {e.get("bundle_relpath"): e for e in entries}
     if (
         catalog.get("total_parts") != len(entries)
@@ -648,20 +658,25 @@ def _check_parts(folder: Path, verify_sha256: bool) -> list[str]:
         errors.append("catalog_manifest.json: bundle count or paths differ from bundles/*.json")
     if verify_sha256:
         for name in sorted(paths.keys() & by_name.keys()):
-            if inventory.file_sha256(paths[name]) != by_name[name].get("bundle_sha256"):
+            if inventory.file_sha256(paths[name]) != str(by_name[name].get("bundle_sha256", "")).lower():
                 errors.append(f"{name}: bundle_sha256 mismatch")
     return errors
 
 
-def check_data_manifest(data_dir=None, verify_sha256=False) -> list[str]:
-    """Compare the checkout's manifest to optional external raw files, never to their stale inventory."""
-    errors = []
-    folder = Path(data_dir) if data_dir is not None else REPO_ROOT / "pcb-data"
-    try:
-        manifest = _read_manifest(REPO_ROOT / "pcb-data/manifest.json")
-        entries = manifest["entries"]
-        by_name = {}
+def _check_raw_entries(manifest: dict, errors: list[str]) -> dict[str, dict]:
+    """Reconcile both partitions even in a checkout without any raw data."""
+    # An unversioned manifest makes the parts pipeline discover loose models recursively.
+    if manifest.get("schema_version") != "pcb-data-manifest.v1":
+        errors.append("manifest.json: expected schema_version pcb-data-manifest.v1")
+    by_name = {}
+    expected = {"combined_total_files": 0, "combined_total_bytes": 0}
+    for prefix in ("", "staging_"):
+        key = prefix + "entries"
+        entries = manifest.get(key)
+        if not isinstance(entries, list) or not all(isinstance(row, dict) for row in entries):
+            raise ValueError(f"manifest.json: expected list of {key}")
         sizes, counts = Counter(), Counter()
+        last_name = ""
         for index, entry in enumerate(entries):
             name = entry.get("relpath")
             if (
@@ -672,11 +687,19 @@ def check_data_manifest(data_dir=None, verify_sha256=False) -> list[str]:
                 or ".." in Path(name).parts
                 or "\\" in name
             ):
-                errors.append(f"Invalid relpath at entry {index}: {name}")
+                errors.append(f"Invalid relpath at {key}[{index}]: {name}")
                 continue
             if name in by_name:
                 errors.append(f"Duplicate relpath: {name}")
+            if name < last_name:
+                errors.append(f"{key}: unsorted relpath: {name}")
+            last_name = name
+            if inventory.is_staging(name) != (key == "staging_entries"):
+                errors.append(f"{name}: wrong partition in {key}")
             by_name[name] = entry
+            for field in ("provenance_tier", "rights_tag", "source_kind", "source_origin", "notes"):
+                if not isinstance(entry.get(field), str):
+                    errors.append(f"{name}: invalid {field}")
             digest = entry.get("sha256")
             if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
                 errors.append(f"{name}: invalid sha256")
@@ -687,13 +710,24 @@ def check_data_manifest(data_dir=None, verify_sha256=False) -> list[str]:
             sizes[bucket] += size
             counts[bucket] += 1
         summary = {b: {"bytes": sizes[b], "files": n} for b, n in counts.items()}
-        for key, expected in (
-            ("total_files", len(entries)),
-            ("total_bytes", sum(sizes.values())),
-            ("summary_by_bucket", summary),
-        ):
-            if json.dumps(manifest.get(key), sort_keys=True) != json.dumps(expected, sort_keys=True):
-                errors.append(f"manifest.json: inconsistent {key}")
+        expected[prefix + "total_files"] = len(entries)
+        expected[prefix + "total_bytes"] = sum(sizes.values())
+        expected[prefix + "summary_by_bucket"] = summary
+        expected["combined_total_files"] += len(entries)
+        expected["combined_total_bytes"] += sum(sizes.values())
+    for key, value in expected.items():
+        if json.dumps(manifest.get(key), sort_keys=True) != json.dumps(value, sort_keys=True):
+            errors.append(f"manifest.json: inconsistent {key}")
+    return by_name
+
+
+def check_data_manifest(data_dir=None, verify_sha256=False) -> list[str]:
+    """Compare the checkout's manifest to optional external raw files, never to their stale inventory."""
+    errors = []
+    folder = Path(data_dir) if data_dir is not None else REPO_ROOT / "pcb-data"
+    try:
+        manifest = _read_manifest(REPO_ROOT / "pcb-data/manifest.json")
+        by_name = _check_raw_entries(manifest, errors)
 
         if not any((folder / name).is_dir() for name in inventory.RAW_ROOTS):
             if verify_sha256 or data_dir is not None:

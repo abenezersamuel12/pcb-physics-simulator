@@ -8,7 +8,7 @@
 ## Current checkout inventory
 
 - 10 decisions (`ADR-001..010`) and 21,130 physical Python lines under `src/`.
-- Raw manifest lists 4,887 files totaling 1,936,346,493 bytes.
+- The raw manifest covers 4,915 files (1,936,616,544 bytes), including 2,352 active curated files (1,867,315,241 bytes) and 2,563 staging archive files (69,301,303 bytes).
 - Parts catalog lists 2,457 parts (2,217 VERIFIED, 154 FAILED, 86 INCONCLUSIVE).
 <!-- end generated inventory -->
 

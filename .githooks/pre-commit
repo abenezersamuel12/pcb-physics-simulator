@@ -11,9 +11,13 @@ if [ "$(git branch --show-current)" = main ] && \
     fi
 fi
 python=python3
+common_root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 if [ -x .venv/bin/python ]; then
     python=.venv/bin/python
     PATH="$PWD/.venv/bin:$PATH"
+elif [ -x "$common_root/.venv/bin/python" ]; then
+    python="$common_root/.venv/bin/python"
+    PATH="$common_root/.venv/bin:$PATH"
 fi
-"$python" scripts/ci_checks.py
+"$python" scripts/ci_checks.py --require-git
 ruff check --no-cache .

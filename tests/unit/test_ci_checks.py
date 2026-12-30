@@ -12,6 +12,7 @@ import subprocess
 import pytest
 import yaml
 
+from preflight_library import parts_pipeline
 from scripts import ci_checks as ci, rebuild_data_manifest as inventory, refresh_handoff_facts as handoff
 
 
@@ -128,7 +129,7 @@ def test_hook_main_policy_and_execution(checkout, name):
 
     result = run()
     assert result.returncode and "--no-ff" in result.stderr
-    assert run("1").stdout.splitlines() == ["scripts/ci_checks.py", "check --no-cache ."]
+    assert run("1").stdout.splitlines() == ["scripts/ci_checks.py --require-git", "check --no-cache ."]
     merge = put(checkout / ".git/MERGE_HEAD")
     assert run().returncode == 0
     merge.unlink()
@@ -136,6 +137,23 @@ def test_hook_main_policy_and_execution(checkout, name):
     assert run().returncode == 0
     put(checkout / ".venv/bin/python", "#!/bin/sh\nexit 9\n")
     assert run().returncode == 9
+
+
+def test_linked_worktree_hook_uses_main_venv(checkout):
+    hook = put(checkout / ".githooks/pre-commit", (ROOT / ".githooks/pre-commit").read_text())
+    hook.chmod(0o755)
+    git(checkout, "add", ".githooks")
+    git(checkout, "commit", "-qm", "install hook")
+    for cmd in ("python", "ruff"):
+        put(checkout / ".venv/bin" / cmd, '#!/bin/sh\necho "$0 $@"\n').chmod(0o755)
+    linked = checkout / "linked worktree"
+    git(checkout, "worktree", "add", "-qb", "feature", str(linked))
+    assert not (linked / ".venv").exists()
+    output = subprocess.check_output([linked / ".githooks/pre-commit"], cwd=linked, text=True)
+    assert output.splitlines() == [
+        f"{checkout.resolve()}/.venv/bin/python scripts/ci_checks.py --require-git",
+        f"{checkout.resolve()}/.venv/bin/ruff check --no-cache .",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -204,16 +222,19 @@ def test_protocol_drift(monkeypatch, change):
         "import operating_sim",
         "import requests",
         "from schemas.errors import HypothesisId as Id",
+        "from schemas.errors import _private as public",
+        "from schemas import _private",
+        "import schemas._internal",
         "import schemas.errors as e\n    value = e.HypothesisId",
         "from schemas.errors import *",
         "from . import helper",
     ],
 )
 def test_witness_rejects_internal_imports(repo, statement):
-    path = put(repo / "tests/intent_witnesses/test_case.py", f"def witness():\n    {statement}\n")
+    path = put(repo / "tests/intent_witnesses/nested/test_case.py", f"def witness():\n    {statement}\n")
     assert ci.check_witness_imports()
     path.write_text(
-        "import math, pytest, numpy\nfrom supervisor import runner\nfrom schemas.errors import Verdict"
+        "import math, pytest, numpy\nfrom supervisor import runner\nfrom schemas.errors import Verdict, __doc__"
     )
     assert not ci.check_witness_imports()
 
@@ -312,7 +333,11 @@ def test_docs_and_idempotent_handoff_refresh(repo):
     path = put(repo / "HANDOFF.md", "# Status\n\n## History\nADR-001..009\nkeep this")
     assert "ADR-010" in ci.check_docs()[0]
     put(repo / "src/one.py", "a\nb\n")
-    put(repo / "pcb-data/manifest.json", '{"total_files": 1, "total_bytes": 400}')
+    put(
+        repo / "pcb-data/manifest.json",
+        '{"total_files": 2, "total_bytes": 400, "staging_total_files": 3, "staging_total_bytes": 50, '
+        '"combined_total_files": 5, "combined_total_bytes": 450}',
+    )
     put(
         repo / "pcb-data/parts_library/catalog_manifest.json",
         '{"total_parts": 5, "verified_parts": 2, "inconclusive_parts": 2, "failed_parts": 1}',
@@ -321,7 +346,9 @@ def test_docs_and_idempotent_handoff_refresh(repo):
     once = path.read_text()
     handoff.refresh(repo, repo / "pcb-data", True)
     assert once == path.read_text() and once.endswith("keep this")
-    assert "2 physical Python lines" in once and "5 parts" in once and "400 bytes" in once
+    assert "2 physical Python lines" in once and "5 parts" in once
+    assert "2 active curated files (400 bytes)" in once and "3 staging archive files (50 bytes)" in once
+    assert "5 files (450 bytes)" in once
     assert not ci.check_docs()
     path.write_text("x" * 16384)
     with pytest.warns(UserWarning, match="soft limit"):
@@ -331,13 +358,42 @@ def test_docs_and_idempotent_handoff_refresh(repo):
     assert len(ci.check_docs()) == 2
 
 
+def test_live_parts_sources_only_use_curated_directories():
+    sources, curated = parts_pipeline._manifest_sources(ROOT / "pcb-data/manifest.json")
+    assert curated
+    assert {Path(name).parent.as_posix() for name in sources} == {
+        "raw_models",
+        "raw_models/datasheets_mb4",
+        "raw_models/ibis_oem_11",
+        "raw_models/ibis_oem_extra",
+        "raw_models/oem_fetched_pdfs",
+        "raw_models/spice_behavioral_74",
+        "raw_models/touchstone_murata_24",
+        "raw_models/ulgp_assets",
+        "raw_models/ulgp_assets/pdfs",
+        "raw_models/ulgp_components_2069",
+    }
+    excluded = (
+        "raw_models/ibis_touchstone_corpus_409/",
+        "raw_models/ulgp_assets/models/",
+        "raw_models/ulgp_assets/superseded_duplicates/",
+    )
+    assert not any(name.startswith(excluded) for name in sources)
+    assert [name for name in sources if name.startswith("raw_models/ulgp_components_2069/")] == [
+        "raw_models/ulgp_components_2069/ulgp_sqlite_export.json"
+    ]
+
+
 @pytest.fixture
 def raw(repo):
     data = repo / "external"
     path = put(data / "boards/sample", "abc")
+    put(data / "raw_models/ulgp_components_2069/ulgp_sqlite_export.json", "{}")
     put(data / "raw_models/ulgp_components_2069/m.json", "{}")
-    for ignored in (".DS_Store", "__pycache__/a", "abc.pyc", "README.md", "manifest.json", "parts_library/a"):
+    for ignored in (".DS_Store", "__pycache__/a", "abc.pyc"):
         put(data / "boards" / ignored)
+    put(data / "README.md")
+    put(data / "parts_library/a")
     put(data / "elsewhere/ignored")
     catalog = data / "parts_library"
     put(catalog / "bundles/a.json", "{}")
@@ -385,6 +441,10 @@ def test_rebuild_exact_coverage_provenance_and_repeatability(raw):
         "historical": {"files": 1, "bytes": 3},
         "raw_models_ulgp_2069": {"files": 1, "bytes": 2},
     }
+    assert manifest["staging_total_files"] == 1 and manifest["staging_total_bytes"] == 2
+    assert manifest["staging_summary_by_bucket"] == {"raw_models_ulgp_2069": {"files": 1, "bytes": 2}}
+    assert manifest["combined_total_files"] == 3 and manifest["combined_total_bytes"] == 7
+    assert manifest["staging_entries"][0]["relpath"] == "raw_models/ulgp_components_2069/m.json"
     first, second = manifest["entries"]
     assert (
         first["relpath"] == "boards/sample"
@@ -395,6 +455,7 @@ def test_rebuild_exact_coverage_provenance_and_repeatability(raw):
     assert first["rights_tag"] == "restricted" and first["notes"] == "historical note"
     assert "/Users/" not in out.read_text()
     assert second["provenance_tier"] == "explicit_hold"
+    assert second["relpath"] == "raw_models/ulgp_components_2069/ulgp_sqlite_export.json"
     original = out.read_bytes()
     inventory.rebuild(data, out)
     assert out.read_bytes() == original
@@ -402,13 +463,51 @@ def test_rebuild_exact_coverage_provenance_and_repeatability(raw):
     assert not ci.check_data_manifest(data, verify_sha256=True)
 
 
+@pytest.mark.parametrize("name", ["README.md", "manifest.json", "parts_library/a"])
+def test_nested_raw_files_are_required(raw, name):
+    data, _, out, _ = raw
+    relpath = f"hardware_benchmarks/{name}"
+    put(data / relpath, "benchmark")
+    assert ci.check_data_manifest(data) == [f"Unmanifested raw file: {relpath}"]
+    manifest = inventory.rebuild(data, out)
+    assert relpath in {e["relpath"] for e in manifest["entries"]}
+    assert not ci.check_data_manifest(data, verify_sha256=True)
+
+
+def test_archive_prefixes_and_staging_provenance(raw):
+    data, _, out, manifest = raw
+    archives = [
+        "raw_models/ibis_touchstone_corpus_409/vendor/model.ibs",
+        "raw_models/ulgp_assets/models/part.lib",
+        "raw_models/ulgp_assets/superseded_duplicates/old.s2p",
+        "raw_models/ulgp_components_2069/m.json",
+    ]
+    for name in archives:
+        put(data / name, "{}")
+    put(data / "raw_models/ulgp_assets/models_extra/active.lib")
+    manifest["staging_entries"][0]["notes"] = "staged for review"
+    (data / "manifest.json").write_text(json.dumps(manifest))
+    rebuilt = inventory.rebuild(data, out)
+    assert [e["relpath"] for e in rebuilt["staging_entries"]] == archives
+    assert rebuilt["staging_entries"][-1]["notes"] == "staged for review"
+    assert rebuilt["entries"][1]["relpath"] == "raw_models/ulgp_assets/models_extra/active.lib"
+    assert not ci.check_data_manifest(data, verify_sha256=True)
+
+
 @pytest.mark.parametrize(
     ("field", "bad"),
     [
+        ("schema_version", "unknown"),
         ("total_files", 1),
         ("total_bytes", 3),
         ("summary_by_bucket", {}),
         ("summary_by_bucket", {"extra": {}}),
+        ("staging_total_files", True),
+        ("staging_total_bytes", 3),
+        ("staging_summary_by_bucket", {}),
+        ("combined_total_files", 2),
+        ("combined_total_bytes", 5),
+        ("staging_entries", [None]),
         ("sha256", "x" * 64),
         ("sha256", "a" * 63),
         ("sha256", 10**63),
@@ -441,9 +540,45 @@ def test_manifest_duplicates_invalid_json_and_missing_data(raw):
     assert ci.check_data_manifest()
 
 
-def test_manifest_disk_and_hash_checks(raw):
-    data, path, _, _ = raw
-    path.write_text("xyz")
+@pytest.mark.parametrize("source", ["entries", "staging_entries"])
+def test_duplicate_staging_paths(raw, source):
+    _, _, out, manifest = raw
+    manifest["staging_entries"].append(manifest[source][0])
+    out.write_text(json.dumps(manifest))
+    assert any("Duplicate relpath" in e for e in ci.check_data_manifest())
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("sha256", "z" * 64, "invalid sha256"),
+        ("source_origin", "/tmp/input", "absolute path"),
+        ("notes", "copied /Users/user/input", "absolute path"),
+        ("relpath", "boards/m.json", "wrong partition"),
+    ],
+)
+def test_staging_metadata_corruption(raw, field, value, message):
+    _, _, out, manifest = raw
+    manifest["staging_entries"][0][field] = value
+    out.write_text(json.dumps(manifest))
+    assert any(message in e for e in ci.check_data_manifest())
+
+
+def test_reject_mispartitioned_files_even_with_correct_totals(raw):
+    _, _, out, manifest = raw
+    # Same bucket, size and digest. Only their paths determine which one is active.
+    active, staging = manifest["entries"], manifest["staging_entries"]
+    active[1], staging[0] = staging[0], active[1]
+    out.write_text(json.dumps(manifest))
+    errors = ci.check_data_manifest()
+    assert len(errors) == 2 and all("wrong partition" in e for e in errors)
+
+
+@pytest.mark.parametrize("partition", ["entries", "staging_entries"])
+def test_manifest_disk_and_hash_checks(raw, partition):
+    data, _, _, manifest = raw
+    path = data / manifest[partition][0]["relpath"]
+    path.write_bytes(b"x" * path.stat().st_size)
     assert not ci.check_data_manifest(data)
     assert "sha256 mismatch" in ci.check_data_manifest(data, verify_sha256=True)[0]
     path.write_text("more")
@@ -464,3 +599,22 @@ def test_generated_parts_checks(raw):
     assert "bundle count" in ci.check_data_manifest(data)[0]
     put(folder / "quarantine_manifest.json", '{"entries": [{"source_path": "/Users/alice/file"}]}')
     assert "absolute path" in ci.check_data_manifest(data)[0]
+
+
+def test_bundle_hash_case_and_symlinks(raw):
+    data, _, _, _ = raw
+    folder = data / "parts_library"
+    catalog = folder / "catalog_manifest.json"
+    record = json.loads(catalog.read_text())
+    entry = record["entries"][0]
+    entry["bundle_sha256"] = entry["bundle_sha256"].upper()
+    catalog.write_text(json.dumps(record))
+    assert not ci.check_data_manifest(data, verify_sha256=True)
+    bundle = folder / entry["bundle_relpath"]
+    target = bundle.rename(folder / "outside.json")
+    bundle.symlink_to(target)
+    assert any("Symlink" in e for e in ci.check_data_manifest(data))
+    bundle.unlink()
+    target.rename(bundle)
+    (bundle.parent / "other").symlink_to(data, target_is_directory=True)
+    assert any("Symlink" in e for e in ci.check_data_manifest(data, verify_sha256=True))

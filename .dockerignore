@@ -4,7 +4,8 @@
 .local/
 __pycache__/
 *.py[cod]
-pcb-data/
+pcb-data/*
+!pcb-data/manifest.json
 audit/
 tests/artifacts/
 *.png

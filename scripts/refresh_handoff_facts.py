@@ -33,7 +33,10 @@ def inventory(root: Path, data_dir: Path) -> str:
             "## Current checkout inventory",
             "",
             f"- {len(numbers)} decisions (`ADR-{numbers[0]:03}..{numbers[-1]:03}`) and {loc:,} physical Python lines under `src/`.",
-            f"- Raw manifest lists {raw['total_files']:,} files totaling {raw['total_bytes']:,} bytes.",
+            f"- The raw manifest covers {raw['combined_total_files']:,} files "
+            f"({raw['combined_total_bytes']:,} bytes), including "
+            f"{raw['total_files']:,} active curated files ({raw['total_bytes']:,} bytes) and "
+            f"{raw['staging_total_files']:,} staging archive files ({raw['staging_total_bytes']:,} bytes).",
             f"- Parts catalog lists {catalog['total_parts']:,} parts ({catalog['verified_parts']:,} VERIFIED, "
             f"{catalog['failed_parts']:,} FAILED, {catalog['inconclusive_parts']:,} INCONCLUSIVE).",
             END,
