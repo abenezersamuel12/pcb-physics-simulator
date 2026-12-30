@@ -10,7 +10,7 @@ import pytest
 
 from operating_sim._common import bounds, source_bytes
 from operating_sim.circuit_cosim import evaluate_operating_points
-from operating_sim.pdn_skrf import bilinear_s_to_y, evaluate_pdn_impedances, schur_decap_sweep
+from operating_sim.pdn_skrf import _parallel_y, bilinear_s_to_y, evaluate_pdn_impedances, schur_decap_sweep
 from operating_sim.simulator import simulate_operating_point
 from operating_sim.thermal_coupling import evaluate_thermal_coupling
 from schemas import board_ir as ir
@@ -320,6 +320,7 @@ def test_bottom_rating_requires_a_thermal_pad():
 def test_leaded_jb_only():
     row = evaluate_thermal_coupling(*fixture())[0][0]
     assert row.t_junction_k == 330.0
+    assert row.r_theta_jc_bot_k_per_w is None
     assert "JB only" in row.notes[0]
     assert any("open path" in note for note in row.notes)
     parts = bundle(datasheets=[sheet(r_theta_jc_bot_k_per_w=5.0)])
@@ -1317,6 +1318,14 @@ def test_shunt_thru_extracts_only_t_network_center(tmp_path, refs, leads, noisy)
     np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=5e-8 if noisy else 1e-12)
 
 
+def test_shunt_thru_disconnected_ports_are_indeterminate(tmp_path):
+    s = np.array([[-0.5, 0.5], [0.5, -0.5]])
+    spec = shunt_fixture(tmp_path, [50.0, 50.0], [(1e5, s), (1e6, np.eye(2)), (1e8, s)])
+    with pytest.raises(AssumptionViolation, match="Indeterminate 0/0") as exc:
+        evaluate_pdn_impedances(*pdn_data(), parts=bundle("C1", touchstones=[spec]))
+    assert exc.value.hypothesis_id == HypothesisId.H02
+
+
 def test_shunt_thru_zero_transmission_is_an_isolated_short(tmp_path):
     s = np.array([[-0.5, 0.5], [0.5, -0.5]])
     spec = shunt_fixture(tmp_path, [50.0, 50.0], [(1e5, s), (1e6, -np.eye(2)), (1e8, s)])
@@ -1375,6 +1384,336 @@ def test_schur_placement_matches_independent_series_path(monkeypatch):
     f.pdn_ports[0] = change(f.pdn_ports[0], decap_spreading_inductance_h={3: 1e-9})
     with pytest.raises(AssumptionViolation, match="placement"):
         evaluate_pdn_impedances(b, c, f, parts=cap_parts())
+
+
+def four_decap_pdn(mutual, *, cut=False):
+    ids = [5, 2, 4, 3]  # B4 matrix order differs from the contract and the sorted live IDs.
+    caps = [change(device(i, f"C{i}", dissipation_uw=0), part_id="C1") for i in ids]
+    b, c, f = fixture(device(), *caps, pdn=True, thermal=False, cut=cut)
+    b.contract.pdn_ports[0] = change(b.contract.pdn_ports[0], decap_component_ids=[2, 3, 4, 5])
+    resistance = 0.0015 * np.eye(4) + 0.0005
+    inductance = 2e-9 * ((1 - mutual) * np.eye(4) + mutual)
+    mounting = dict.fromkeys(ids, 0.2e-9)
+    if cut:
+        # C2 is isolated. The other paths have equal total self L only after ID alignment.
+        resistance[1, 1] += 0.1
+        inductance[1, 1] += 10e-9
+        mounting[5] += 0.1e-9
+        inductance[0, 0] -= 0.1e-9
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        port_decap_ids=ids,
+        plane_r_matrix_ohm=resistance.tolist(),
+        plane_l_matrix_h=inductance.tolist(),
+        decap_mounting_inductance_h=mounting,
+        r_dc_ohm=0.0 if cut else 0.01,
+    )
+    return b, c, f
+
+
+def test_bunched_decaps_have_higher_peak_than_distributed_decaps():
+    peaks = []
+    for mutual in (0.0, 0.9):
+        result = evaluate_pdn_impedances(*four_decap_pdn(mutual), parts=cap_parts())[0]
+        assert result.attached_decap_ids == [2, 3, 4, 5]
+        # Symmetry forces equal currents. Each cap sees its row sum, then four paths parallel.
+        jw = 2j * np.pi * np.array(result.freqs_hz)
+        row = 0.0235 + jw * (3.2e-9 + 3 * mutual * 2e-9) + 1 / (jw * 1e-6)
+        expected = abs(1 / (1 / (0.01 + jw * 1e-8) + jw * 1e-8 + 4 / row))
+        np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=1e-10)
+        peaks.append(result.z_peak_ohm)
+    assert peaks[1] > 2 * peaks[0]
+
+
+def test_mutual_plane_cut_and_lossless_bare_pole():
+    result = evaluate_pdn_impedances(*four_decap_pdn(0.9, cut=True), parts=cap_parts())[0]
+    assert result.attached_decap_ids == [3, 4, 5] and result.detached_decap_ids == [2]
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    row = 0.023 + jw * (3.2e-9 + 2 * 1.8e-9) + 1 / (jw * 1e-6)
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-8))
+    assert result.z_mag_ohm[pole] == pytest.approx(abs(row[pole]) / 3)
+    expected = abs(1 / (1 / (jw * 1e-8) + jw * 1e-8 + 3 / row))
+    np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=1e-10)
+
+
+def test_unequal_decaps_follow_shared_and_private_paths():
+    b, c, f = fixture(device(), device(2, "C1"), device(3, "C2"), pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(b.contract.pdn_ports[0], decap_component_ids=[2, 3])
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        port_decap_ids=[3, 2],
+        plane_r_matrix_ohm=[[0.006, 0.001], [0.001, 0.003]],
+        plane_l_matrix_h=[[6e-9, 2e-9], [2e-9, 3e-9]],
+        decap_mounting_inductance_h={2: 0.2e-9, 3: 0.5e-9},
+        decap_spreading_resistance_ohm={2: 0.003, 3: 0.006},
+        decap_spreading_inductance_h={2: 3e-9, 3: 6e-9},
+    )
+    cap = sheet(nominal_capacitance_f=100e-9, nominal_inductance_h=2e-9, esr_ohm=0.01)
+    parts = cap_parts() | bundle("C2", datasheets=[cap])
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    # Equivalent T network: both currents pass through the mutual impedance once.
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    private1 = 0.022 + jw * 2.2e-9 + 1 / (jw * 1e-6)
+    private2 = 0.015 + jw * 6.5e-9 + 1 / (jw * 100e-9)
+    loaded = 0.001 + jw * 2e-9 + 1 / (1 / private1 + 1 / private2)
+    expected = abs(1 / (1 / (0.01 + jw * 1e-8) + jw * 1e-8 + 1 / loaded))
+    np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=1e-10)
+
+
+@pytest.mark.parametrize("shared_h", [0.0, 2e-9])
+def test_resonant_shorts_at_bare_pole_with_singular_plane(shared_h):
+    b, c, f = four_decap_pdn(0.0)
+    # Isolate the coincident resonance from genuine lossless parallel poles.
+    b.contract.pdn_ports[0] = change(
+        b.contract.pdn_ports[0], freq_start_hz=14_000_000, freq_stop_hz=18_000_000
+    )
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        r_dc_ohm=0.0,
+        plane_r_matrix_ohm=np.zeros((4, 4)).tolist(),
+        plane_l_matrix_h=np.full((4, 4), shared_h).tolist(),
+        decap_mounting_inductance_h={},
+    )
+    cap = sheet(nominal_capacitance_f=1e-8, nominal_inductance_h=1e-8, esr_ohm=0.0)
+    result = evaluate_pdn_impedances(b, c, f, parts=bundle("C1", datasheets=[cap]))[0]
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-8))
+    assert result.z_mag_ohm[pole] == pytest.approx(1e8 * shared_h)
+
+
+def test_singular_plane_with_high_impedance_bypass_at_bare_pole():
+    ids = [2, 3, 4]
+    b, c, f = fixture(device(), device(2, "C1"), device(3, "C2"), device(4, "C3"), pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(
+        b.contract.pdn_ports[0], decap_component_ids=ids, freq_start_hz=159_150, freq_stop_hz=159_160
+    )
+    shared_h = 0.3e-9
+    plane = shared_h * np.array([[1, 1, 0.5], [1, 1, 0.5], [0.5, 0.5, 2]])
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        r_dc_ohm=0.0,
+        l_loop_h=1e-6,
+        c_diff_f=1e-6,
+        port_decap_ids=ids,
+        plane_r_matrix_ohm=np.zeros((3, 3)).tolist(),
+        plane_l_matrix_h=plane.tolist(),
+        decap_mounting_inductance_h=dict.fromkeys(ids, 0.0),
+    )
+    resonant = sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-6, esr_ohm=0.0)
+    bypass = sheet(nominal_capacitance_f=100e-12, nominal_inductance_h=1e-9, esr_ohm=0.0)
+    parts = bundle("C1", datasheets=[resonant]) | bundle("C2", datasheets=[resonant])
+    parts |= bundle("C3", datasheets=[bypass])
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    assert result.attached_decap_ids == ids
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-6))
+    # The identical rows combine into one path. The finite bypass shifts |Z| by 7.5 ppb.
+    jw = 1j * 1e6
+    shared = jw * shared_h
+    third = 2 * shared + jw * 1e-9 + 1 / (jw * 100e-12)
+    expected = (shared * third - (shared / 2) ** 2) / third
+    assert result.z_mag_ohm[pole] == pytest.approx(abs(expected), rel=1e-12, abs=0)
+
+
+def test_rank_deficient_plane_with_distinct_rows_at_bare_pole():
+    ids = [2, 3, 4, 5]
+    caps = [change(device(i, f"C{i}"), part_id="C1") for i in ids[:3]]
+    b, c, f = fixture(device(), *caps, device(5, "C5"), pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(
+        b.contract.pdn_ports[0], decap_component_ids=ids, freq_start_hz=159_150, freq_stop_hz=159_160
+    )
+    # The null mode [1, 1, -2, 0] changes the current split but not the total.
+    q = np.array([[1, 1, -2, 0], [1, -1, 0, 0], [1, 1, 1, 4], [4, 4, 4, -3]]).T
+    q = q / np.linalg.norm(q, axis=0)
+    plane = q @ np.diag([0, 1.13, 2.87, 1.0]) @ q.T * 1e-9
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        r_dc_ohm=0.0,
+        l_loop_h=1e-6,
+        c_diff_f=1e-6,
+        port_decap_ids=ids,
+        plane_r_matrix_ohm=np.zeros((4, 4)).tolist(),
+        plane_l_matrix_h=plane.tolist(),
+    )
+    resonant = sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-6, esr_ohm=0.0)
+    bypass = sheet(nominal_capacitance_f=0.1e-12, nominal_inductance_h=1e-9, esr_ohm=0.0)
+    parts = bundle("C1", datasheets=[resonant]) | bundle("C5", datasheets=[bypass])
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    assert result.attached_decap_ids == ids
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-6))
+    # Rows 3 and 4 depend only on the total resonant current and the bypass current.
+    jw = 1e6j
+    shared, mutual = jw * plane[2, 2], jw * plane[2, 3]
+    fourth = jw * (plane[3, 3] + 1e-9) + 1 / (jw * 0.1e-12)
+    expected = (shared * fourth - mutual**2) / (shared + fourth - 2 * mutual)
+    assert result.z_mag_ohm[pole] == pytest.approx(abs(expected), rel=1e-12, abs=0)
+
+
+def test_multidecade_decap_bank_at_first_series_resonance():
+    b, c, f = fixture(device(), device(2, "C1"), device(3, "C2"), pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(b.contract.pdn_ports[0], decap_component_ids=[2, 3])
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        port_decap_ids=[2, 3],
+        plane_r_matrix_ohm=np.zeros((2, 2)).tolist(),
+        plane_l_matrix_h=(1e-9 * np.array([[2, 1], [1, 2]])).tolist(),
+    )
+    first = sheet(nominal_capacitance_f=100e-6, nominal_inductance_h=1e-9, esr_ohm=1e-9)
+    second = sheet(nominal_capacitance_f=10e-12, nominal_inductance_h=0.5e-9, esr_ohm=0.01)
+    parts = bundle("C1", datasheets=[first]) | bundle("C2", datasheets=[second])
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    f0 = 1 / (2 * np.pi * np.sqrt((2e-9 + 1e-9) * 100e-6))
+    jw = 2j * np.pi * f0
+    # At resonance Z11 is just ESR. Invert the two-port analytically at unit voltage.
+    z11, z12 = 1e-9, jw * 1e-9
+    z22 = 0.01 + jw * 2.5e-9 + 1 / (jw * 10e-12)
+    y_bank = (z11 + z22 - 2 * z12) / (z11 * z22 - z12**2)
+    y_bare = 1 / (0.01 + jw * 1e-8) + jw * 1e-8
+    expected = abs(1 / (y_bare + y_bank))
+    assert result.z_mag_ohm[result.freqs_hz.index(f0)] == pytest.approx(expected, rel=1e-8, abs=0)
+
+
+def test_full_rank_resonant_branch_with_high_impedance_bypass():
+    plane = 1e-6 * np.array([[2, 1], [1, 2]])
+    jw = 1j / np.sqrt(3e-6 * 1e-12)
+    first = 1e-6 + jw * 1e-6 + 1 / (jw * 1e-12)
+    loads = 1 / np.array([[first, -1e10j]])
+    y = _parallel_y(jw * plane[None], loads)[0]
+    z11, z12, z22 = 1e-6, jw * 1e-6, jw * 2e-6 - 1e10j
+    expected = (z11 * z22 - z12**2) / (z11 + z22 - 2 * z12)
+    assert abs(1 / y) == pytest.approx(abs(expected), rel=1e-8, abs=0)
+
+
+def test_resonant_short_with_small_retained_singular_value_at_bare_pole():
+    # The null vector [-5, 1, 7] overlaps the drive even though the weak mode
+    # carries large opposing currents. No unit-voltage solution exists.
+    q = np.array([[1, -2, 1], [5, 4, 3], [-5, 1, 7]]).T
+    q = q / np.linalg.norm(q, axis=0)
+    cos, sin = np.cos(0.2), np.sin(0.2)
+    q = q @ np.array([[cos, -sin, 0], [sin, cos, 0], [0, 0, 1]])
+    plane = q @ np.diag([1, 2e-12, 0]) @ q.T * 1e-9
+    y = _parallel_y(1e6j * plane[None], np.full((1, 3), np.inf, dtype=complex))
+    assert y[0] == np.inf
+
+    ids = [2, 3, 4]
+    caps = [change(device(i, f"C{i}"), part_id="C1") for i in ids]
+    b, c, f = fixture(device(), *caps, pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(
+        b.contract.pdn_ports[0], decap_component_ids=ids, freq_start_hz=159_150, freq_stop_hz=159_160
+    )
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        r_dc_ohm=0.0,
+        l_loop_h=1e-6,
+        c_diff_f=1e-6,
+        port_decap_ids=ids,
+        plane_r_matrix_ohm=np.zeros((3, 3)).tolist(),
+        plane_l_matrix_h=plane.tolist(),
+    )
+    resonant = sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-6, esr_ohm=0.0)
+    result = evaluate_pdn_impedances(b, c, f, parts=bundle("C1", datasheets=[resonant]))[0]
+    assert result.attached_decap_ids == ids
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-6))
+    assert result.z_mag_ohm[pole] == 0.0
+
+
+def test_internal_odd_mode_resonance_pivots_to_parallel_admittance(monkeypatch):
+    from operating_sim import pdn_skrf
+
+    calls = []
+
+    def observe(branch, loads):
+        calls.append(branch.shape)
+        return _parallel_y(branch, loads)
+
+    monkeypatch.setattr(pdn_skrf, "_parallel_y", observe)
+    plane = (np.zeros((3, 3)), 1e-9 * (np.eye(3) + 1))
+    f_odd = 1 / (2 * np.pi * np.sqrt((1e-9 + 1e-9) * 89.1e-9))
+    jw = 2j * np.pi * f_odd
+    y_bare = 1 / (0.01 + jw * 1e-8) + jw * 1e-8
+    cap = jw * 1e-9 + 1 / (jw * 89.1e-9)
+    z = pdn_skrf._coupled_response(jw, y_bare, plane, np.full(3, 1 / cap), admittance=False)
+    # The drive excites only the common mode, whose plane inductance is the row sum.
+    expected = 1 / (y_bare + 3 / (jw * 4e-9 + cap))
+    assert abs(z) == pytest.approx(abs(expected), rel=1e-11, abs=0)
+    assert calls == [(1, 3, 3)]
+
+
+@pytest.mark.parametrize("reactance", [3e-4, 1e-10])
+def test_singular_plane_with_open_bypass(reactance):
+    branch = 1j * reactance * np.array([[1, 1, 0.5], [1, 1, 0.5], [0.5, 0.5, 2]])
+    y = _parallel_y(branch[None], np.array([[np.inf, np.inf, 0.0]], dtype=complex))
+    assert y[0] == pytest.approx(1 / (1j * reactance), rel=1e-12, abs=0)
+
+
+def test_batched_open_ports_follow_each_frequency_mask():
+    branch = np.broadcast_to(1j * np.array([[2, 1], [1, 4]]), (3, 2, 2))
+    loads = np.array([[np.inf, 0.0], [0.0, np.inf], [0.0, 0.0]], dtype=complex)
+    np.testing.assert_array_equal(_parallel_y(branch, loads), [-0.5j, -0.25j, 0j])
+
+
+@pytest.mark.parametrize("plane", [np.zeros((2, 2)), np.array([[1, -1], [-1, 1]])])
+def test_even_mode_short_has_infinite_admittance(plane):
+    f = np.geomspace(1e5, 1e8, 20)
+    reactance = np.r_[1j, 2j * np.pi * f * 1e-9, 1e-3j, 1e-5j]
+    loads = np.full((len(reactance), 2), np.inf, dtype=complex)
+    y = _parallel_y(reactance[:, None, None] * plane, loads)
+    assert y.dtype == np.complex128
+    np.testing.assert_array_equal(y, np.full(len(reactance), np.inf))
+
+
+@pytest.mark.parametrize(
+    "plane",
+    [
+        np.array([[0.3e-9, np.sqrt(0.21e-18)], [np.sqrt(0.21e-18), 0.7e-9]]),
+        np.outer(np.sqrt([2, 3]), np.sqrt([2, 3])) * 1e-9,
+    ],
+)
+def test_rounded_rank_one_plane_has_infinite_admittance(plane):
+    jw = 2j * np.pi * np.geomspace(1e5, 1e8, 50)
+    loads = np.full((len(jw), 2), np.inf, dtype=complex)
+    y = _parallel_y(jw[:, None, None] * plane, loads)
+    np.testing.assert_array_equal(y, np.full(len(jw), np.inf))
+
+
+def test_lossless_even_mode_series_resonance_is_a_short():
+    plane = 1e-9 * np.array([[2, 1], [1, 2]])
+    f_even = 1 / (2 * np.pi * np.sqrt(4e-9 * 100e-9))
+    jw = 2j * np.pi * f_even
+    loads = np.full((1, 2), 1 / (jw * 1e-9 + 1 / (jw * 100e-9)))
+    assert _parallel_y(jw * plane[None], loads)[0] == np.inf
+
+
+def test_high_q_even_mode_near_resonance_has_finite_impedance():
+    plane = 1e-6 * np.array([[2, 1], [1, 2]])
+    f_even = 1 / (2 * np.pi * np.sqrt(4e-6 * 1e-12))
+    jw = 2j * np.pi * (f_even * (1 + 1e-9))
+    loads = np.full((1, 2), 1 / (1e-6 + jw * 1e-6 + 1 / (jw * 1e-12)))
+    y = _parallel_y(jw * plane[None], loads)[0]
+    # Each identical branch sees the plane row sum plus its own ESL.
+    expected = (1e-6 + jw * 4e-6 + 1 / (jw * 1e-12)) / 2
+    assert abs(1 / y) == pytest.approx(abs(expected), rel=1e-6, abs=0)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"port_decap_ids": [2, 2, 3, 4]},
+        {"port_decap_ids": [2, 3, 4, 6]},
+        {"plane_l_matrix_h": []},
+        {"plane_r_matrix_ohm": [[0.0], []]},
+        {"plane_r_matrix_ohm": np.zeros((4, 3)).tolist()},
+        {"plane_l_matrix_h": np.eye(3).tolist()},
+        {"plane_r_matrix_ohm": np.diag([0.0, np.nan, 0.0, 0.0]).tolist()},
+        {"plane_l_matrix_h": np.triu(np.full((4, 4), 1e-9)).tolist()},
+        {"plane_l_matrix_h": (np.full((4, 4), 2e-9) - np.eye(4) * 1e-9).tolist()},
+        {"plane_r_matrix_ohm": np.diag([0.0, -0.01, 0.0, 0.0]).tolist()},
+    ],
+)
+def test_invalid_mutual_plane_fails_h02_before_slicing(invalid):
+    b, c, f = four_decap_pdn(0.9, cut=True)
+    f.pdn_ports[0] = change(f.pdn_ports[0], **invalid)
+    with pytest.raises(AssumptionViolation) as exc:
+        evaluate_pdn_impedances(b, c, f, parts=cap_parts())
+    assert exc.value.hypothesis_id == HypothesisId.H02
 
 
 def test_lossless_bare_pole_with_placement():

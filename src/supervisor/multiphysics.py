@@ -626,11 +626,13 @@ def _physics_metrics(physics, states):
 def _pdn_parameter_bounds(port, contract, unit, value):
     """Propagate B4's fractional extraction uncertainty to each static parameter."""
     bounds = port.impedance_error_bounds
-    if bounds is None or value is None or port.r_dc_ohm is None or not 0 < port.r_dc_ohm < math.inf:
+    if bounds is None or value is None:
         return None
     if bounds.unit == "%":
         reference = 100.0
     elif bounds.unit == "ohm":
+        if port.r_dc_ohm is None or not 0 < port.r_dc_ohm < math.inf:
+            return None
         # Undo B4's scaling at the *bare* peak. A decap-loaded peak would
         # make a static L/C uncertainty depend on the choice of capacitors.
         from field_extractor.extractor import _bare_peak

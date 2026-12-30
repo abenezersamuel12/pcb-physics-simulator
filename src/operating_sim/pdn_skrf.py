@@ -105,6 +105,7 @@ def _shunt_thru(s, z0):
     s12, s21 = s[:, 0, 1], s[:, 1, 0]
     thru = (s12 + s21) / 2
     det = (1 - s[:, 0, 0]) * (1 - s[:, 1, 1]) - s12 * s21
+    require(not np.any((det == 0) & (thru == 0)), "Indeterminate 0/0 shunt-through measurement")
     scale = 2 * np.sqrt(z0[0] * z0[1])
     branch = np.divide(det, scale * thru, out=np.full_like(thru, np.inf), where=thru != 0)
 
@@ -113,10 +114,7 @@ def _shunt_thru(s, z0):
     regular = det != 0
     back = det[regular] * _reciprocal(branch[regular]) / scale
     err = float(np.max(np.abs(back - thru[regular]), initial=0))
-    require(
-        err <= 1e-12 and np.all(branch[~regular] == np.where(thru[~regular] == 0, np.inf, 0)),
-        "Shunt-through round-trip exceeds 1e-12",
-    )
+    require(err <= 1e-12 and np.all(branch[~regular] == 0), "Shunt-through round-trip exceeds 1e-12")
     return branch, err
 
 
@@ -328,7 +326,136 @@ def _paths(extraction, attached):
     return paths
 
 
-def _sweep(port, extraction, branches, seeds, paths):
+def _plane_paths(extraction, attached):
+    """Validate the full B4 matrices before selecting the live ports in branch order."""
+    if len(extraction.plane_r_matrix_ohm) == len(extraction.plane_l_matrix_h) == 0:
+        return None
+    ids = extraction.port_decap_ids
+    index = {cid: i for i, cid in enumerate(ids)}
+    require(ids and len(index) == len(ids), "Missing or duplicate PDN matrix port IDs")
+    require(index.keys() >= set(attached), "Missing attached decap in PDN matrix")
+    live = [index[cid] for cid in attached]
+
+    def select(rows, name):
+        try:
+            matrix = np.asarray(rows, dtype=float)
+            require(matrix.shape == (len(ids), len(ids)), f"Invalid {name} matrix dimensions")
+            require(np.isfinite(matrix).all(), f"Nonfinite {name} matrix")
+            # Scale to the matrix itself: a fixed absolute tolerance can hide nH errors.
+            tol = 1e-12 * np.max(np.abs(matrix))
+            require(np.max(np.abs(matrix - matrix.T)) <= tol, f"Asymmetric {name} matrix")
+            require(np.linalg.eigvalsh(matrix)[0] >= -tol, f"Non-PSD {name} matrix")
+        except (TypeError, ValueError, np.linalg.LinAlgError) as exc:
+            raise AssumptionViolation(HypothesisId.H02, f"Malformed {name} matrix") from exc
+        return matrix[np.ix_(live, live)]
+
+    resistance = select(extraction.plane_r_matrix_ohm, "plane R")
+    inductance = select(extraction.plane_l_matrix_h, "plane L")
+    mounting = extraction.decap_mounting_inductance_h
+    for i, cid in enumerate(attached):
+        require(not mounting or cid in mounting, f"Missing PDN placement for decap {cid}")
+        h = mounting.get(cid, 0.0)
+        require(0 <= h < np.inf, f"Invalid PDN mounting inductance for decap {cid}")
+        inductance[i, i] += h
+    return (resistance, inductance) if attached else None
+
+
+def _parallel_y_lstsq(system, active):
+    """Resolve one singular frequency, ignoring open ports and arbitrary current splits."""
+    if not active.any():
+        return 0j
+    z = system[np.ix_(active, active)]
+    if np.any(np.max(np.abs(z), axis=1) == 0):
+        return np.inf
+    # Scale current unknowns so a high-impedance path cannot dominate the rank test.
+    rhs = np.ones(len(z), dtype=complex)
+    col_scale = np.max(np.abs(z), axis=0)
+    safe_scale = np.where(col_scale > 0, col_scale, 1.0)
+    z_scaled = z / safe_scale[None, :]
+    u, s, vh = np.linalg.svd(z_scaled)
+    if s[0] == 0:
+        return np.inf
+    keep = s > 1e-12 * s[0]
+    proj = u.conj().T @ rhs
+    if not np.all(np.abs(proj[~keep]) <= 1e-10):
+        return np.inf
+    scaled_i = vh[keep].conj().T @ (proj[keep] / s[keep])
+    return (scaled_i / safe_scale).sum()
+
+
+def _parallel_y(branch, loads):
+    """Solve for branch currents at unit port voltage, including ideal terminations."""
+    system = branch.copy()
+    k = loads.shape[-1]
+    diag = np.arange(k)
+    # Open ports carry zero current. A short contributes zero series impedance.
+    active = loads != 0
+    freq, port = np.nonzero(~active)
+    system[freq, port, :] = 0
+    system[freq, :, port] = 0
+    system[:, diag, diag] += _reciprocal(np.where(active, loads, 1.0))
+    rhs = active[..., None]
+    try:
+        currents = np.linalg.solve(system, rhs)
+    except np.linalg.LinAlgError:
+        # Isolate singular frequencies so the rest keep the ordinary solve.
+        if len(system) > 1:
+            mid = len(system) // 2
+            return np.concatenate(
+                [_parallel_y(branch[:mid], loads[:mid]), _parallel_y(branch[mid:], loads[mid:])]
+            )
+        return np.array([_parallel_y_lstsq(system[0], active[0])], dtype=complex)
+
+    # A tiny LU pivot can produce huge opposing voltage drops even with zero residual.
+    ok = (
+        np.all(np.isfinite(currents), axis=(-2, -1))
+        & np.all(np.abs(system) @ np.abs(currents) < 1e12, axis=(-2, -1))
+        & np.all(np.isclose(system @ currents, rhs, rtol=1e-10, atol=1e-12), axis=(-2, -1))
+    )
+    admittance = currents[..., 0].sum(axis=-1)
+    for i in np.flatnonzero(~ok):
+        admittance[i] = _parallel_y_lstsq(system[i], active[i])
+    return admittance
+
+
+def _coupled_response(jw, y_bare, plane, loads, *, admittance):
+    """Use the loaded admittance for peak bracketing and as the bare-pole pivot."""
+    shape = np.shape(jw)
+    resistance, inductance = plane
+    branch = resistance + np.atleast_1d(jw)[:, None, None] * inductance
+    loads = np.atleast_2d(loads)
+    y_bare = np.atleast_1d(y_bare)
+    if admittance:
+        return (y_bare + _parallel_y(branch, loads)).reshape(shape)
+
+    z = _reciprocal(y_bare)
+    regular = np.flatnonzero(np.isfinite(z) & np.isfinite(loads).all(axis=-1))
+    pivot = np.ones(len(z), dtype=bool)
+    if regular.size:
+        n = loads.shape[-1] + 1
+        bare = z[regular]
+        matrix = np.broadcast_to(bare[:, None, None], (len(bare), n, n)).copy()
+        matrix[:, 1:, 1:] += branch[regular]
+        try:
+            # An internal odd-mode resonance can destabilize Schur even far from a bare pole.
+            a = np.eye(n - 1) + loads[regular, :, None] * matrix[:, 1:, 1:]
+            row_scale = np.max(np.abs(a), axis=-1, keepdims=True)
+            a_scaled = a / np.where(row_scale > 0, row_scale, 1.0)
+            ill = ~np.all(np.isfinite(a_scaled), axis=(-2, -1))
+            ill[~ill] = np.linalg.cond(a_scaled[~ill]) >= 1e12
+            reduced = schur_decap_sweep(matrix, loads[regular])
+            z[regular] = reduced
+            # Near a bare pole the Schur subtraction loses significant digits.
+            pivot[regular] = ill | ~np.isfinite(reduced) | (np.abs(reduced) <= 1e-4 * np.abs(bare))
+        except np.linalg.LinAlgError:
+            # Use the branch solve below for a singular Schur block.
+            pass
+    if pivot.any():
+        z[pivot] = _reciprocal(y_bare[pivot] + _parallel_y(branch[pivot], loads[pivot]))
+    return z.reshape(shape)
+
+
+def _sweep(port, extraction, branches, seeds, paths, plane):
     r, inductance, c = extraction.r_dc_ohm, extraction.l_loop_h, extraction.c_diff_f
     lo, hi = port.freq_start_hz, port.freq_stop_hz
     seeds.append(1 / (2 * np.pi * np.sqrt(inductance * c)))
@@ -339,7 +466,15 @@ def _sweep(port, extraction, branches, seeds, paths):
     # every pair of seeds before asking the local maximum detector.
     grid = np.unique(np.r_[grid, np.sqrt(grid[:-1] * grid[1:])])
 
+    def coupled(f, *, admittance):
+        jw = 2j * np.pi * f
+        y_bare = 1 / (r + jw * inductance) + jw * c
+        loads = np.stack([branch(f) for branch in branches.values()], axis=-1)
+        return _coupled_response(jw, y_bare, plane, loads, admittance=admittance)
+
     def admittance(f):
+        if plane is not None:
+            return coupled(f, admittance=True)
         # Use the series-reduced branches to bracket susceptance zeros.
         jw = 2j * np.pi * f
         y = 1 / (r + jw * inductance) + jw * c
@@ -354,7 +489,9 @@ def _sweep(port, extraction, branches, seeds, paths):
 
     def impedance(f):
         with np.errstate(divide="ignore", invalid="ignore"):
-            if not paths:
+            if plane is not None:
+                mag = np.abs(coupled(f, admittance=False))
+            elif not paths:
                 mag = np.abs(1 / admittance(f))
             else:
                 jw = 2j * np.pi * f
@@ -443,18 +580,21 @@ def evaluate_pdn_impedances(board, canonical, field_model, *, parts=None) -> lis
             )
             continue
         require(e.l_loop_h and e.c_diff_f and e.r_dc_ohm is not None, "Missing bare PDN RLC")
-        paths = _paths(e, attached)
+        plane = _plane_paths(e, attached)
+        paths = _paths(e, attached) if plane is None else {}
         notes = []
-        if attached:
+        if plane is not None:
+            notes.append("Schur reduction with mutual plane spreading")
+        elif attached:
             notes.append(
                 "Schur reduction of individual decap paths"
                 if paths
                 else "No placement data. Ideal lumped decap node."
             )
         branches, seeds, errors = {}, [], []
-        for cid in attached:
+        for i, cid in enumerate(attached):
             device = devices[cid]
-            path_h = paths[cid][1] if paths else 0.0
+            path_h = plane[1][i, i] if plane is not None else paths.get(cid, (0.0, 0.0))[1]
             branch, err, f = _branch(
                 board, port, device, (parts or {}).get(device.part_id), e.l_loop_h, path_h, notes
             )
@@ -462,7 +602,7 @@ def evaluate_pdn_impedances(board, canonical, field_model, *, parts=None) -> lis
             seeds.extend(f)
             if err is not None:
                 errors.append(err)
-        grid, z = _sweep(port, e, branches, seeds, paths)
+        grid, z = _sweep(port, e, branches, seeds, paths, plane)
         index = int(np.argmax(z))
         peak = float(z[index])
         fail = port.target_z_mohm is not None and peak > port.target_z_mohm / 1000

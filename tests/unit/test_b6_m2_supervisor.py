@@ -1087,15 +1087,17 @@ def test_no_pdn_parameter_bounds_for_invalid_bare_peak(monkeypatch, peak):
     assert _pdn_parameter_bounds(port, object(), "F", port.c_diff_f) is None
 
 
-@pytest.mark.parametrize("source_unit", ["%", "ohm"])
-def test_static_pdn_error_scales_to_parameter_units(source_unit):
+@pytest.mark.parametrize(("source_unit", "resistance"), [("%", 0.0), ("%", 0.01), ("ohm", 0.01)])
+def test_static_pdn_error_scales_to_parameter_units(source_unit, resistance):
     def fields(facts, state, modes):
         mixed_fields(facts, state, modes)
-        # Known bare parallel peak at w^2 LC = sqrt(1+2q) - q, in band.
-        q = 0.01**2 * 1e-10 / 1e-9
-        w = (((1 + 2 * q) ** 0.5 - q) / 1e-19) ** 0.5
-        peak = abs(1 / (1 / (0.01 + 1j * w * 1e-9) + 1j * w * 1e-10))
-        ref = 100.0 if source_unit == "%" else peak
+        facts["pdn_ports"][0]["r_dc_ohm"] = resistance
+        ref = 100.0
+        if source_unit == "ohm":
+            # Known bare parallel peak at w^2 LC = sqrt(1+2q) - q, in band.
+            q = resistance**2 * 1e-10 / 1e-9
+            w = (((1 + 2 * q) ** 0.5 - q) / 1e-19) ** 0.5
+            ref = abs(1 / (1 / (resistance + 1j * w * 1e-9) + 1j * w * 1e-10))
         facts["pdn_ports"][0]["impedance_error_bounds"] = dict(
             e_numerical=0.03 * ref,
             e_model=0.04 * ref,
@@ -1105,7 +1107,11 @@ def test_static_pdn_error_scales_to_parameter_units(source_unit):
             unit=source_unit,
         )
 
-    b = run(study(mixed=True), transform=fields, config=ROI)
+    data = study(mixed=True)
+    if resistance == 0.0:
+        # Keep the unloaded, lossless pole outside this finite-response study.
+        data["contract"]["pdn_ports"][0]["freq_stop_hz"] = 100_000_000
+    b = run(data, transform=fields, config=ROI)
     metrics = {m.key: m for m in b.metrics}
     for key, unit in (("pi:p:l_loop_h", "H"), ("pi:p:c_diff_f", "F")):
         m = metrics[key]
