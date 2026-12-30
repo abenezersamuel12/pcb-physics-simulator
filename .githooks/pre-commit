@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+if [ "$(git branch --show-current)" = main ] && \
+   [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && \
+   [ "${ALLOW_DIRECT_MAIN:-0}" != 1 ]; then
+    staged=$(git diff --cached --name-only --no-renames -- src/ schemas/)
+    if [ -n "$staged" ]; then
+        echo "Direct src/ or schemas/ commits on main are blocked. Work on a branch and merge via git merge --no-ff after isolated adversarial review. Use ALLOW_DIRECT_MAIN=1 only for an audited emergency override." >&2
+        exit 1
+    fi
+fi
+python=python3
+common_root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+if [ -x .venv/bin/python ]; then
+    python=.venv/bin/python
+    PATH="$PWD/.venv/bin:$PATH"
+elif [ -x "$common_root/.venv/bin/python" ]; then
+    python="$common_root/.venv/bin/python"
+    PATH="$common_root/.venv/bin:$PATH"
+fi
+"$python" scripts/ci_checks.py --require-git
+ruff check --no-cache .

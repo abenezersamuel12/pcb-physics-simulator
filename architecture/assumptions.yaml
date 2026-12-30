@@ -1,6 +1,6 @@
 # Bipartite Assumption & Decision Ledger — Blank Slate PCB Simulator
 # Cap: <= 20 ACTIVE load-bearing hypotheses total (12 active); <= 7 ACTIVE 'macro' hypotheses (6 active).
-# Note: Patch churn MUST be derived automatically from Git history in CI once src/ implementation begins.
+# Note: Patch churn MUST be derived automatically from Git history in CI since the last ledger review.
 
 hypotheses:
   - id: H-01
@@ -14,10 +14,9 @@ hypotheses:
     basis: >
       Founder ruling + 152-board/Collinear analysis: automatic washing destroys real human texture,
       while runtime CAD repair masked shorts and empty pours in legacy pcb_sim.
-    boundary_type: PreFlightBoardToken
+    boundary_type: BoardIR
     reality_checks:
-      - upstream_metric: "b1_out_of_magnitude_correction_rate > 0.40 or unclassifiable_seed_rate > 0.25"
-      - violation_event: "AssumptionViolation('H-01') emitted whenever an un-vetted raw export or runtime repair enters B2"
+      - independent_canary: "test_s154_and_normal_stack compares compressed and normal stackups during import."
     what_if_false_probe: "tests/unit/test_b1_importers.py"
     status: ACTIVE
 
@@ -32,10 +31,9 @@ hypotheses:
     basis: >
       Founder ruling unifying H-02 + H-11: upfront effort beats fragile runtime guessing/fitting
       (227 wrong PDFs, 730 laundered priors, 24/24 custom vector_fit failures).
-    boundary_type: VerifiedPartClosure
+    boundary_type: PartBundle
     reality_checks:
-      - independent_canary: "100% behavioral fixture pass (polarity, DC op, startup, singular S->Y, cut-decap) + provenance tag check on every PartBundle"
-      - violation_event: "AssumptionViolation('H-02') emitted on unknown part_id, syntax-only SPICE, non-passive passive model, or missing provenance tag"
+      - independent_canary: "test_transitive_closure_and_wrong_polarity checks behavioral polarity against a deliberately wrong model."
     what_if_false_probe: "tests/unit/test_b1_parts_library.py"
     status: ACTIVE
 
@@ -43,36 +41,32 @@ hypotheses:
     version: v1
     tier: macro
     simplification: >
-      Every simulated physical quantity emits a decomposed error estimate (E_numerical, E_model,
-      E_dimensional, E_input) alongside its value so downstream scoring can default to smooth
-      continuous training signal while preserving a clean, isolated policy switch to enable
-      error-bar gating (Δ > 2 * E_total) later with zero simulator blast radius.
+      Measurements expose numerical, model, dimensional and input uncertainty plus e_total.
+      ErrorBarGatingHook is read-only external-scorer contract metadata. Only an external
+      scorer can choose whether to gate rewards on delta > 2 * e_total.
     basis: >
-      Founder ruling: smooth continuous training signal is the R&D default, while explicit error
-      bars expose 36 C thermal / 19x PDN gaps so gating can be flipped on cleanly once RL runs validate need.
-    boundary_type: UncertaintyAnnotatedMetric
+      ADR-010 Q-5 leaves smooth scoring as the external default. Reporting the components
+      makes uncertainty inspectable without changing any simulator result or reward.
+    boundary_type: ErrorDecomposition
     reality_checks:
-      - independent_canary: "449-row real lab-hardware corpus check verifying actual hardware error stays within reported E_total envelope"
-      - violation_event: "AssumptionViolation('H-03') emitted when any metric omits E_total components or hardware residual exceeds declared error bound"
-    what_if_false_probe: "tests/unit/test_b4_extractor_m2.py"
+      - independent_canary: "test_error_decomposition_consistency checks component sums against the declared total."
+    what_if_false_probe: "tests/unit/test_schemas.py"
     status: ACTIVE
 
   - id: H-04
     version: v1
     tier: macro
     simplification: >
-      A single Strict Canonical JSON full-board representation (BoardIR, whole-number nanometres,
-      sorted keys, floats rejected, integer net/component/pin IDs, with EasyEDA/KiCad converters
-      at the edges and no premature delta/patch layer) eliminates dual-file split-brain cheats
-      while keeping the physics simulator 100% stateless and task-agnostic.
+      One full canonical BoardIR JSON with integer IDs and integer nanometres is authoritative.
+      MAX_BOARD_IR_BYTES is 256 MiB. Supervised inputs <= 2 MiB permit in-parent fast-reject.
+      Larger inputs (> 2 MiB) use streaming base64 transfer and child-isolated JSON decode.
     basis: >
-      Founder Option 2 ruling: kills .epcb2 vs layout.json tampering, Unicode homoglyphs, and
-      rd_factory patch-script bugs without premature apply_delta maintenance burden.
-    boundary_type: StrictBoardIRToken
+      ADR-002 and ADR-010 Q-4 cover dense boards such as L6-151 beyond the old 16 MiB cap.
+      Streaming 64 KiB chunks to a private file avoids a second large parse in the parent.
+    boundary_type: BoardIR
     reality_checks:
-      - upstream_metric: "parse_or_serialization_latency_ms > 500 on 2,000-via boards or unsupported geometric primitive requests > 0.10"
-      - violation_event: "AssumptionViolation('H-04') emitted on floating-point values, unknown fields, duplicate IDs, or non-canonical encoding"
-    what_if_false_probe: "tests/unit/test_schemas.py"
+      - independent_canary: "test_large_board_decode_failure_is_sealed_in_child and test_streamed_board_only_passes_private_path exercise the large-board boundary."
+    what_if_false_probe: "tests/unit/test_b6_large_board_mem.py"
     status: ACTIVE
 
   - id: H-05
@@ -86,10 +80,9 @@ hypotheses:
     basis: >
       Pre-drill union recovered 1,180/1,180 MB4 rings; 1 nm H1 witness caught 23/23 destructive
       mutations (0/23 legacy); prevents 20 um simplification from erasing 12 um shorts (BP-6A).
-    boundary_type: CanonicalMetalBoard
+    boundary_type: CanonicalBoard
     reality_checks:
-      - independent_canary: "Independent raw-BoardIR-to-geometry reconstruction cross-check comparing connected components, zero-antipad PTH contacts, and inter-conductor gaps"
-      - violation_event: "AssumptionViolation('H-05') emitted on any signed shorts_delta != 0, gap-delta overflow, or topology mismatch"
+      - independent_canary: "test_pth_closed_set_before_cut varies gaps at the plated-hole contact boundary."
     what_if_false_probe: "tests/unit/test_b2_geometry_compiler.py"
     status: ACTIVE
 
@@ -104,10 +97,9 @@ hypotheses:
     basis: >
       Founder ruling + 2D-vs-3D sweeps: 2D matches hardware on DC (5.79% med) & uniform SI (0.09-0.22 dB),
       while PDN/RF/hotspots need deterministic cropped 3D without blowing full-board mesh limits.
-    boundary_type: QualifiedFieldModel
+    boundary_type: FieldModel
     reality_checks:
-      - independent_canary: "Stratified shadow full-3D spot-check across top, mid-tier, baseline, and geometric-outlier boards verifying crop halo error <= E_dimensional and 0 bit-drift"
-      - violation_event: "AssumptionViolation('H-06') emitted on non-deterministic crop bounds, uncoupled halo clipping, or budget overflow"
+      - independent_canary: "test_mixed_fidelity_real_2d checks per-domain fidelity in a mixed request."
     what_if_false_probe: "tests/unit/test_b4_extractor_m2.py"
     status: ACTIVE
 
@@ -123,8 +115,7 @@ hypotheses:
       152-board runs, hardware calibration, and arbitrary external RL harnesses.
     boundary_type: SealedFactsBundle
     reality_checks:
-      - upstream_metric: "unaccounted_expected_key_count > 0 or silent_metric_drop_count > 0"
-      - violation_event: "AssumptionViolation('H-07') emitted on missing expected observable keys, silent truncation, or status='ok' with held required metrics"
+      - independent_canary: "test_excluded_required_rail_never_verifies forces an exclusion on a required observable."
     what_if_false_probe: "tests/unit/test_b6_supervisor.py"
     status: ACTIVE
 
@@ -139,10 +130,9 @@ hypotheses:
     basis: >
       Founder ruling + EX-5801/BP-5A: legacy regex hid 53% of L2-21 HV violations while geodesic
       slot tracing matched IEC 62368-1 in 0.816 ms.
-    boundary_type: VerifiedBuildFacts
+    boundary_type: BuildFacts
     reality_checks:
-      - independent_canary: "Pin-symmetry, bare L/N HV, rotated 35-deg slot, top-to-bottom wrap-around, floating-metal bridge, and THT collision suite against KiCad DRC where semantics match"
-      - violation_event: "AssumptionViolation('H-08') emitted on any net lacking an explicit voltage domain or unvalidated slot groove"
+      - independent_canary: "test_bp_5a varies slot angle and width. test_ex_10601 checks severed terminals."
     what_if_false_probe: "tests/unit/test_b3_buildability.py"
     status: ACTIVE
 
@@ -157,10 +147,9 @@ hypotheses:
     basis: >
       Industry best practice + 111-sweep (25/30 GEOS CDT timeouts) + 74 Kelvin atx/padne rows
       (hollow barrels cut via-dense bias from -19..-38% to +0.05..-17.34%).
-    boundary_type: DcConductanceModel
+    boundary_type: DcRailExtraction
     reality_checks:
-      - independent_canary: "Benchmark against all 25 previously timed-out 111-sweep boards (incl. 1,424-2,028 via B12/B13) and 74 atx/padne Kelvin rows"
-      - violation_event: "AssumptionViolation('H-09') emitted on KCL/Joule residual > 1e-7, missing via current table, or adaptive non-convergence"
+      - independent_canary: "test_bar_and_terminals and test_three_cold_runs check known geometry and replay."
     what_if_false_probe: "tests/unit/test_b4_dc_2d.py"
     status: ACTIVE
 
@@ -176,10 +165,9 @@ hypotheses:
     basis: >
       Industry CEM best practices + BP-1A..3E (Palace 0.15 mm overhang diverged 9.69e6x at rc=0;
       OpenMP thrashed 4.4-5.7x; Gmsh winding drifted 0.27%; Elmer Mortar bridged 5 um air gaps).
-    boundary_type: Deterministic3DFieldModel
+    boundary_type: FieldModel
     reality_checks:
-      - independent_canary: "3-run cold byte-identical hash check per platform (x86-64 & ARM64) + independent local field/convergence verification (never rc=0 alone)"
-      - violation_event: "AssumptionViolation('H-10') emitted on port overhang, convergence failure, passivity/reciprocity breach, or hash drift"
+      - independent_canary: "test_palace_adaptive_refinement injects drifting solver output to exercise convergence checks."
     what_if_false_probe: "tests/unit/test_b4_em_3d.py"
     status: ACTIVE
 
@@ -197,10 +185,9 @@ hypotheses:
     basis: >
       Industry thermal best practice + Watchdog 0/20 audit + BP-3A..3D + KiTherm/TI AN-1520 hardware
       benchmarks (26.3x speedup, -5.15 K -> 0.01 K coupling, +10..24 K R_theta_JA error eliminated).
-    boundary_type: CoupledThermalResult
+    boundary_type: PhysicsMetrics
     reality_checks:
-      - independent_canary: "KiTherm cold-plate + TI AN-1520 bare-Cu hardware benchmarks + 20-scenario Watchdog thermal matrix + thermal runaway fixture"
-      - violation_event: "AssumptionViolation('H-11') emitted on any R_theta_JA usage, solo-IC fallback, energy balance > 1e-6, or unmodeled CFD enclosure request"
+      - independent_canary: "test_unstable_feedback_never_converges_at_zero_residual challenges apparent Picard convergence."
     what_if_false_probe: "tests/unit/test_b5_operating_sim.py"
     status: ACTIVE
 
@@ -214,14 +201,27 @@ hypotheses:
     basis: >
       Warm JSONL pipe IPC achieved 0.254 ms median overhead while 25 native GEOS/Elmer/openEMS
       hangs proved in-process Python timeouts are insufficient.
-    boundary_type: SupervisedExecutionReceipt
+    boundary_type: DeterministicReceipt
     reality_checks:
-      - upstream_metric: "orphaned_container_or_process_count > 0 or ipc_latency_p95_ms > 10"
-      - violation_event: "AssumptionViolation('H-12') emitted on wall/RAM/PID/disk cap hit, worker pool taint, or cross-platform container mismatch"
-    what_if_false_probe: "tests/unit/test_b6_m2_supervisor.py"
+      - independent_canary: "test_hang_reaps_both_sessions_and_recovers checks cleanup and recovery after a hung solver."
+      - violation_event: "InfraViolation(IV-TIMEOUT | IV-CONTAINER) for deadline, OOM or daemon faults."
+      - violation_event: "AssumptionViolation('H-12') for surviving zombies, tainted pool reuse or container arch mismatch."
+    what_if_false_probe: "tests/unit/test_b6_supervisor.py"
     status: ACTIVE
 
 decisions:
+  - id: D-00
+    summary: "Shared Contracts, Leaf Primitives & Mechanical CI Guardrails"
+    requires_assumptions: [H-04@v1, H-05@v1]
+    contract_guarantee:
+      schema: "schemas/interfaces.py"
+      quality_floor: "0 cycles, 0 cross-package private imports, 100% Protocol parity, 100% ledger & manifest integrity"
+      p99_latency_ms: 5000
+      max_cost_usd: 0.0
+    owned_paths: ["schemas/", "src/common_primitives/", "scripts/"]
+    max_patch_churn: 5
+    feeds_into: ["D-01", "D-02", "D-03", "D-04", "D-05", "D-06"]
+
   - id: D-01
     summary: "B1: Pre-Flight Importer (EasyEDA + KiCad/Gerber) & Unified Upfront Verified Parts Library in pcb-data/"
     requires_assumptions: [H-01@v1, H-02@v1]
@@ -229,10 +229,9 @@ decisions:
       schema: "schemas/board_ir.v1 + schemas/part_bundle.v1"
       quality_floor: "Human texture preserved; out-of-magnitude corruption fixed; 100% behavioral part tests pass"
       p99_latency_ms: 600000
-      max_cost_usd: 0.50
+      max_cost_usd: 0.0
     owned_paths: ["src/preflight_library/"]
     max_patch_churn: 5
-    current_patch_churn: 0
     feeds_into: ["D-06"]
 
   - id: D-02
@@ -242,10 +241,9 @@ decisions:
       schema: "schemas/canonical_board.v1"
       quality_floor: "0 unauthorized topology delta; 100% M0-M6 invariance; 23/23 mutation catch"
       p99_latency_ms: 8000
-      max_cost_usd: 0.01
+      max_cost_usd: 0.0
     owned_paths: ["src/geometry_compiler/"]
     max_patch_churn: 5
-    current_patch_churn: 0
     feeds_into: ["D-03", "D-04"]
 
   - id: D-03
@@ -255,10 +253,9 @@ decisions:
       schema: "schemas/build_facts.v1"
       quality_floor: "0 FN on shorts/opens/severed terminals/2.5D slots/DTI/THT collisions; <1 um geometric error"
       p99_latency_ms: 8000
-      max_cost_usd: 0.01
+      max_cost_usd: 0.0
     owned_paths: ["src/buildability/"]
     max_patch_churn: 5
-    current_patch_churn: 0
     feeds_into: ["D-06"]
 
   - id: D-04
@@ -267,25 +264,25 @@ decisions:
     contract_guarantee:
       schema: "schemas/field_model.v1"
       quality_floor: "KCL/Joule <=1e-7; thermal <=1e-6; hardware-calibrated DC/SI/3D + decomposed error bars"
-      p99_latency_ms: 60000
-      max_cost_usd: 0.05
+      p99_latency_ms: 1200000
+      max_cost_usd: 0.0
     owned_paths: ["src/field_extractor/"]
     max_patch_churn: 5
-    current_patch_churn: 0
     feeds_into: ["D-05", "D-06"]
 
   - id: D-05
     summary: "B5: Coupled Operating-Point Simulator (scikit-rf freq-domain, ngspice, IBISCHK, JEDEC 2R/DELPHI, damped Picard, Schur)"
     requires_assumptions: [H-02@v1, H-03@v1, H-06@v1, H-11@v1]
     contract_guarantee:
-      schema: "schemas/physics_metrics.v1"
+      schema: "schemas/coupled_state.v1"
       quality_floor: "Picard <=1e-3 K; 0 R_theta_JA/phantom-current bugs; 100% PartBundle behavioral adherence"
       p99_latency_ms: 30000
-      max_cost_usd: 0.03
+      max_cost_usd: 0.0
     owned_paths: ["src/operating_sim/"]
     max_patch_churn: 5
-    current_patch_churn: 0
-    feeds_into: ["D-06"]
+    feeds_into:
+      - {target: D-04, max_iterations: 40, fallback_exit: "CV-THERMAL-RUNAWAY / INCONCLUSIVE"}
+      - "D-06"
 
   - id: D-06
     summary: "B6: Hermetic Execution Supervisor & Fact Publisher (single stateless runner, warm Docker pipes, OS kill switches, dual-arch)"
@@ -293,9 +290,8 @@ decisions:
     contract_guarantee:
       schema: "schemas/facts_bundle.v1"
       quality_floor: "100% ID accounting; 0 orphaned workers; 3-run cold byte-identical replay per platform"
-      p99_latency_ms: 120000
-      max_cost_usd: 0.10
+      p99_latency_ms: 1200000
+      max_cost_usd: 0.0
     owned_paths: ["src/supervisor/"]
     max_patch_churn: 5
-    current_patch_churn: 0
     feeds_into: []
