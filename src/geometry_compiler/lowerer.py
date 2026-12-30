@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections import defaultdict
 from functools import lru_cache
 from itertools import product
-from math import asin, atan2, ceil, cos, hypot, pi, radians, sin, sqrt, tau
+from math import asin, atan2, ceil, cos, hypot, ldexp, pi, radians, sin, sqrt, tau
 
-from shapely import LineString, Point, Polygon, STRtree, box, prepare, union_all
+from shapely import LineString, Point, Polygon, STRtree, box, dwithin, linestrings, prepare, union_all
 
 from schemas.board_ir import ArcSegmentNm, BoardIR, PadSpec, PointNm, TerminalGroupSpec
 from schemas.canonical_board import (
@@ -419,19 +419,44 @@ def solver_barrels(board, sides):
     ]
 
 
-def _touches_disc(poly, shape, center, diameter):
-    # Compare squared distances without even rounding a half-nm radius.
-    if shape.covers(Point(xy(center))):
+def _disc_tolerance(r):
+    # GEOS distance error can exceed 2 nm near the 2**52 coordinate limit.
+    return 8.0 + ldexp(r, -48)
+
+
+def _touches_disc(poly, shape, center, diameter, *, pt=None, edge_trees=None):
+    cx, cy = xy(center)
+    pt = Point(cx, cy) if pt is None else pt
+    r = diameter / 2
+    tol = _disc_tolerance(r)
+    if not dwithin(shape, pt, r + tol):
+        return False
+    if r > tol and dwithin(shape, pt, r - tol):
         return True
-    for ring in (poly.exterior, *poly.holes):
-        for a, b in zip(ring, ring[1:] + ring[:1]):
-            dx, dy = b.x_nm - a.x_nm, b.y_nm - a.y_nm
-            x, y = center.x_nm - a.x_nm, center.y_nm - a.y_nm
-            length = dx * dx + dy * dy
-            if 4 * (x * x + y * y) <= diameter**2 or (
-                0 < x * dx + y * dy < length and 4 * (x * dy - y * dx) ** 2 <= diameter**2 * length
-            ):
-                return True
+    # A tiny drill can be wholly inside copper without touching any edge.
+    if r <= tol and shape.covers(pt):
+        return True
+
+    # Only index edges for polygons within the tolerance band. The caller
+    # holds the polygons alive for the lifetime of this contact pass.
+    if edge_trees is None:
+        edge_trees = {}
+    if id(poly) not in edge_trees:
+        edges = [(ring[i - 1], b) for ring in (poly.exterior, *poly.holes) for i, b in enumerate(ring)]
+        edge_trees[id(poly)] = STRtree(linestrings([(xy(a), xy(b)) for a, b in edges])), edges
+    tree, edges = edge_trees[id(poly)]
+    margin = r + tol
+    window = box(cx - margin, cy - margin, cx + margin, cy + margin)
+    # Compare squared distances without even rounding a half-nm radius.
+    for i in tree.query(window):
+        a, b = edges[i]
+        dx, dy = b.x_nm - a.x_nm, b.y_nm - a.y_nm
+        x, y = cx - a.x_nm, cy - a.y_nm
+        length = dx * dx + dy * dy
+        if 4 * (x * x + y * y) <= diameter**2 or (
+            0 < x * dx + y * dy < length and 4 * (x * dy - y * dx) ** 2 <= diameter**2 * length
+        ):
+            return True
     return False
 
 
@@ -440,6 +465,7 @@ def pth_contacts(board, regions):
     for reg in regions:
         indexed[reg.layer_id].extend((reg.net_id, p) for p in reg.polygons)
     trees = {}
+    edge_trees = {}
     hits = []
     seen = set()
     nets = {layer: {n for n, _ in row} for layer, row in indexed.items()}
@@ -448,12 +474,19 @@ def pth_contacts(board, regions):
             continue
         r = d.drill_diameter_nm / 2
         x, y = xy(d.center)
-        query = geometry(bore(d)) if d.slot_outline else box(x - r, y - r, x + r, y + r)
+        if d.slot_outline:
+            query = geometry(bore(d))
+            pt = None
+        else:
+            margin = ceil(r + _disc_tolerance(r))
+            query = box(x - margin, y - margin, x + margin, y + margin)
+            pt = Point(x, y)
         for layer in span(board, d):
             if layer not in nets or nets[layer] == {d.net_id}:
                 continue
             if layer not in trees:
                 trees[layer] = STRtree([geometry(p) for _, p in indexed[layer]])
+                prepare(trees[layer].geometries)
             for i in sorted(trees[layer].query(query)):
                 net, p = indexed[layer][i]
                 key = (d.drill_id, layer, net)
@@ -462,7 +495,10 @@ def pth_contacts(board, regions):
                 if (
                     query.intersects(trees[layer].geometries[i])
                     if d.slot_outline
-                    else _touches_disc(p, trees[layer].geometries[i], d.center, d.drill_diameter_nm)
+                    else _touches_disc(
+                        p, trees[layer].geometries[i], d.center, d.drill_diameter_nm,
+                        pt=pt, edge_trees=edge_trees,
+                    )
                 ):
                     seen.add(key)
                     hits.append(
