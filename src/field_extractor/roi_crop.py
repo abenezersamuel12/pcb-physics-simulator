@@ -3,6 +3,7 @@
 from math import isqrt
 
 import shapely as sh
+from shapely.affinity import rotate
 
 from schemas.errors import AssumptionViolation, FidelityMode, HypothesisId
 from schemas.field_model import CropBoxNm
@@ -160,6 +161,30 @@ def polygon(p):
     return sh.Polygon(coords(p.exterior), [coords(h) for h in p.holes])
 
 
+def pad_footprint(pad):
+    """Physical land in nm, using the same facet counts as the fab view."""
+    if pad.polygon:
+        return sh.Polygon([(p.x_nm, p.y_nm) for p in pad.polygon])
+    _require(pad.shape != "polygon")
+    x, y = pad.center.x_nm, pad.center.y_nm
+    a, b = pad.width_nm / 2, pad.height_nm / 2
+    if pad.shape == "circle" or (pad.shape == "oval" and a == b):
+        face = sh.Point(x, y).buffer(a, quad_segs=12)
+    else:
+        r = min(a, b) * {"rect": 0, "oval": 1, "roundrect": 0.5}[pad.shape]
+        face = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
+        if r:
+            face = face.convex_hull.buffer(r, quad_segs=10)
+        face = rotate(face, pad.rotation_mdeg / 1000, origin=(x, y))
+    return sh.set_precision(face, 1)
+
+
+def drill_reaches(drill, layers, lid):
+    """Layer IDs need not be in stack order. Include internal barrel contacts."""
+    lo, hi = sorted(layers[i].z_bottom_nm for i in (drill.start_layer_id, drill.end_layer_id))
+    return lo <= layers[lid].z_bottom_nm <= hi
+
+
 def sheets(canonical, *, before_drilling=False, match_barrels=False):
     view = canonical.exact_fab_view
     dc = canonical.solver_views.dc_view
@@ -190,11 +215,42 @@ def check_geometry(board, canonical):
         raise AssumptionViolation(HypothesisId.H10, "Incomplete or unwitnessed plated barrel geometry")
 
 
-def terminal(canonical, tid, net=None):
+def loss_tangent(layer):
+    """Common SI and RF prior. Callers report missing values and raise input uncertainty."""
+    return 0.02 if layer.tan_delta_ppm is None else layer.tan_delta_ppm * 1e-6
+
+
+def terminal_group(board, canonical, tid, net=None):
     pads = [p for p in canonical.topology.resolved_terminals if p.terminal_group_id == tid]
-    if len(pads) != 1 or (net is not None and pads[0].net_id != net):
+    spec = next((t for t in board.contract.terminals if t.terminal_group_id == tid), None)
+    if not pads or len({p.net_id for p in pads}) != 1 or (net is not None and pads[0].net_id != net):
         raise AssumptionViolation(HypothesisId.H10, f"Missing, ambiguous or mismatched terminal {tid}")
-    return pads[0]
+    copper = sorted((s for s in board.stackup.layers if s.kind == "copper"), key=lambda s: s.z_bottom_nm)
+    sides = {c.component_id: c.side for c in board.components}
+    contacts = []
+    for pad in sorted(pads, key=lambda p: p.pad_id):
+        launch = spec.launch_layer_id if spec else None
+        if launch is None:
+            if len(pad.layer_ids) == 1:
+                launch = pad.layer_ids[0]
+            elif pad.component_id in sides and copper:
+                launch = copper[-1 if sides[pad.component_id] == "top" else 0].layer_id
+        if launch not in pad.layer_ids or not any(s.layer_id == launch for s in copper):
+            raise AssumptionViolation(HypothesisId.H10, f"Invalid launch layer on terminal {tid}")
+        contacts.append(pad.model_copy(update={"layer_ids": [launch]}))
+    return contacts
+
+
+def contact_pairs(groups):
+    """Try the closest physical contacts first. Never place a port at a group centroid."""
+    return sorted(
+        ((a, b) for a in groups[0] for b in groups[1]),
+        key=lambda pair: (
+            polygon(pair[0].polygon).distance(polygon(pair[1].polygon)),
+            pair[0].pad_id,
+            pair[1].pad_id,
+        ),
+    )
 
 
 def domain(board, pads, mode, reason, halo):
@@ -218,28 +274,25 @@ def domain(board, pads, mode, reason, halo):
 
 
 def sheet_stack(board):
-    """Collapse each foil onto a single plane, extending adjacent dielectric to that plane."""
+    """Anchor the first inner face and remove foil thickness from the entire z coordinate."""
     layers = sorted(board.stackup.layers, key=lambda layer: layer.z_bottom_nm)
     copper = [layer for layer in layers if layer.kind == "copper"]
     if not copper:
         raise AssumptionViolation(HypothesisId.H10, "Missing copper stack")
-    z = {
-        layer.layer_id: layer.z_bottom_nm + (layer.thickness_nm if layer == copper[0] else 0)
-        for layer in copper
-    }
-    slabs = []
-    for i, layer in enumerate(layers):
-        if layer.kind != "dielectric":
-            continue
-        a = layer.z_bottom_nm
-        b = a + layer.thickness_nm
-        if i:
-            a = z.get(layers[i - 1].layer_id, a)
-        if i + 1 < len(layers):
-            b = z.get(layers[i + 1].layer_id, b)
-        if a >= b or (slabs and slabs[-1].z_bottom_nm + slabs[-1].thickness_nm != a):
+    z, slabs = {}, []
+    cursor = layers[0].z_bottom_nm + copper[0].thickness_nm
+    end = layers[0].z_bottom_nm
+    for layer in layers:
+        if layer.z_bottom_nm != end:
             raise AssumptionViolation(HypothesisId.H10, "Invalid or discontinuous dielectric stack")
-        slabs.append(layer.model_copy(update={"z_bottom_nm": a, "thickness_nm": b - a}))
+        end += layer.thickness_nm
+        if layer.kind == "copper":
+            if cursor in z.values():
+                raise AssumptionViolation(HypothesisId.H10, "Missing interfoil dielectric")
+            z[layer.layer_id] = cursor
+        else:
+            slabs.append(layer.model_copy(update={"z_bottom_nm": cursor}))
+            cursor += layer.thickness_nm
     if (
         not slabs
         or slabs[0].z_bottom_nm > min(z.values())

@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import xml.etree.ElementTree as ET
+from scipy.spatial import cKDTree
 
 import numpy as np
 import shapely as sh
@@ -29,7 +31,17 @@ from schemas.errors import (
     InfraViolationCode,
 )
 from schemas.field_model import ThermalFieldExtraction
-from .thermal_2d import CU, XY, Z, SIGMA, _balance, _domain, _law, _natural, _require, _result, _sheet_weights
+from .thermal_2d import (
+    _temperature_cells,
+    _film_h,
+    SIGMA,
+    _balance,
+    _domain,
+    _law,
+    _require,
+    _result,
+    _sheet_weights,
+)
 
 _MAX_TETS = 1_200_000
 _LOCK = threading.Lock()
@@ -138,6 +150,7 @@ class Mesh:
     tets: np.ndarray
     body_ids: np.ndarray
     bodies: list  # copper flag, volumetric power W/m³
+    body_layers: list[int]
     boundary: list  # patch id, parent tet id, outward nodes
     patches: list  # side, emissivity, contacts, area m²
 
@@ -200,7 +213,7 @@ def _extrude(d, xy, triangles, divisions):
     for k, (layer, steps) in enumerate(zip(d.layers, divisions, strict=True)):
         ids = np.flatnonzero(solid[k])
         materials = np.array(
-            [bodies.setdefault((bool(copper[k, i]), float(density[k, i])), len(bodies) + 1) for i in ids],
+            [bodies.setdefault((k, bool(copper[k, i]), float(density[k, i])), len(bodies) + 1) for i in ids],
             dtype=int,
         )
         for step in range(steps):
@@ -240,7 +253,8 @@ def _extrude(d, xy, triangles, divisions):
         coords,
         mapping[elements],
         np.concatenate(body_ids),
-        list(bodies),
+        [(metal, power) for _, metal, power in bodies],
+        [k for k, _, _ in bodies],
         [(tag, p, mapping[nodes]) for tag, p, nodes in boundary],
         [(*key, a) for key, a in zip(patches, patch_areas, strict=True)],
     )
@@ -285,7 +299,7 @@ Constants
   Stefan Boltzmann = {SIGMA}
 End
 Equation 1
-  Active Solvers(2) = 1 2
+  Active Solvers(3) = 1 2 3
 End
 Initial Condition 1
   Temperature = {d.ambient}
@@ -305,23 +319,31 @@ Solver 1
   Calculate Loads = Logical True
   Save Bulk System = Logical True
 End
-Material 1
-  Density = 8960.0
-  Heat Capacity = 385.0
-  Heat Conductivity = {CU}
-End
-Material 2
-  Density = 1800.0
-  Heat Capacity = 1000.0
-  Heat Conductivity(3,3) = Real {XY} 0 0 0 {XY} 0 0 0 {Z}
+Solver 3
+  Exec Solver = After Simulation
+  Equation = "Spatial copper temperatures"
+  Procedure = "ResultOutputSolve" "ResultOutputSolver"
+  Output File Name = "copper"
+  Vtu Format = Logical True
+  Ascii Output = Logical True
+  Single Precision = Logical False
+  Scalar Field 1 = String "Temperature"
 End"""
     ]
     for tag, (metal, power) in enumerate(m.bodies, 1):
+        layer = d.layers[m.body_layers[tag - 1]]
+        xy, z, capacity = layer.material(metal)
+        density = 8960 if metal else 1800
+        sections.append(f"""Material {tag}
+  Density = {density}
+  Heat Capacity = {capacity / density:.17g}
+  Heat Conductivity(3,3) = Real {xy} 0 0 0 {xy} 0 0 0 {z}
+End""")
         sections.append(f"""Body {tag}
   Target Bodies(1) = {tag}
   Equation = 1
   Initial Condition = 1
-  Material = {1 if metal else 2}
+  Material = {tag}
   Body Force = {tag}
 End
 Body Force {tag}
@@ -339,7 +361,7 @@ End""")
         if h is None:
             lines.append(f"  Temperature = {sink}")
         else:
-            value = h_values[tag - 1] if h == "natural" else h
+            value = h_values[tag - 1] if isinstance(h, str) else h
             lines.extend([f"  External Temperature = {sink}", f"  Heat Transfer Coefficient = {value:.17g}"])
             if rad:
                 lines.extend(["  Radiation = Idealized", f"  Emissivity = {eps:.17g}"])
@@ -389,16 +411,62 @@ def _read(path, m, d):
     return peak, mean, -load, pads, temps, throughput
 
 
+def _spatial(path, m, d, peak):
+    """Match serial VTU points by coordinates, independent of Elmer node numbering."""
+    outputs = sorted(path.glob("copper*.vtu"))
+    _require(len(outputs) == 1, "Missing or ambiguous Elmer temperature output")
+    try:
+        piece = ET.parse(outputs[0]).find(".//Piece")
+        coordinates = piece.find("Points/DataArray")
+        field = next(
+            a for a in piece.findall("PointData/DataArray") if a.get("Name", "").lower() == "temperature"
+        )
+        points = np.fromstring(coordinates.text, sep=" ").reshape(-1, 3)
+        temp = np.fromstring(field.text, sep=" ")
+    except (ET.ParseError, StopIteration, AttributeError, TypeError, ValueError) as exc:
+        raise AssumptionViolation(HypothesisId.H11, "Malformed Elmer temperature output") from exc
+    _require(
+        points.shape == m.nodes.shape
+        and np.isfinite(points).all()
+        and len(temp) == len(points)
+        and np.isfinite(temp).all()
+        and min(temp) > 0
+        and math.isclose(max(temp), peak, rel_tol=1e-6),
+        "Invalid Elmer nodal temperatures",
+    )
+    distance, ids = cKDTree(points).query(m.nodes)
+    _require(distance.max() < 1e-9 and len(np.unique(ids)) == len(ids), "Elmer node mismatch")
+    nodal = temp[ids]
+    spatial = []
+    layers = np.asarray(m.body_layers)
+    metals = np.array([metal for metal, _ in m.bodies])
+    for i, layer in enumerate(d.layers):
+        if not layer.copper:
+            continue
+        selected = ((layers == i) & metals)[m.body_ids - 1]
+        tets = m.tets[selected] - 1
+        if not len(tets):
+            continue
+        xyz = m.nodes[tets]
+        volume = np.linalg.det(xyz[:, 1:] - xyz[:, :1]) / 6
+        spatial.extend(
+            _temperature_cells(layer.lid, xyz[:, :, :2].mean(axis=1) * 1e9, nodal[tets].mean(axis=1), volume)
+        )
+    return spatial
+
+
 def _solve(d, m, binary):
     with tempfile.TemporaryDirectory(prefix="b4-elmer-") as root:
         path = Path(root)
         _write_mesh(path, m)
-        natural = [i for i, (side, *_) in enumerate(m.patches) if _law(d, side)[1] == "natural"]
+        variable = [i for i, (side, *_) in enumerate(m.patches) if isinstance(_law(d, side)[1], str)]
         h = np.ones(len(m.patches)) * 5
         for _ in range(50):
             (path / "case.sif").write_text(_sif(d, m, h))
             output = path / "thermal.dat"
             output.unlink(missing_ok=True)
+            for old in path.glob("copper*.vtu"):
+                old.unlink()
             try:
                 proc = subprocess.run(
                     [binary, "case.sif"],
@@ -420,10 +488,10 @@ def _solve(d, m, binary):
             )
             peak, mean, out, pads, temps, throughput = _read(output, m, d)
             update = h.copy()
-            for i in natural:
-                update[i] = _natural(d, m.patches[i][0], temps[i] - d.ambient)[0]
+            for i in variable:
+                update[i] = _film_h(d, m.patches[i][0], temps[i] - d.ambient)
             if np.allclose(h, update, rtol=1e-7, atol=1e-8):
-                return peak, mean, out, pads, throughput
+                return peak, mean, out, pads, throughput, _spatial(path, m, d, peak)
             h = 0.4 * h + 0.6 * update
     _require(False, "Elmer convection did not converge")
 
@@ -448,7 +516,7 @@ def extract_thermal_elmer_3d(
     binary = str(Path(binary).resolve())
     coarse = _solve(d, _mesh(d, 1.0), binary)
     m = _mesh(d, 0.5)
-    peak, mean, out, pads, throughput = _solve(d, m, binary)
+    peak, mean, out, pads, throughput, spatial = _solve(d, m, binary)
     error = max(
         [abs(peak - coarse[0]), abs(mean - coarse[1])] + [abs(a - b) for a, b in zip(pads, coarse[3])]
     )
@@ -468,4 +536,5 @@ def extract_thermal_elmer_3d(
             "Numerical term: maximum 1 mm vs 0.5 mm mesh temperature difference.",
         ],
         throughput=throughput,
+        spatial_temp_map_k=spatial,
     )

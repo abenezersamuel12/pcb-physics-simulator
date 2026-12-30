@@ -30,7 +30,7 @@ from schemas.field_model import (
 )
 from schemas.tokens import DcConductanceModel, Deterministic3DFieldModel, QualifiedFieldModel
 from . import pdn_palace_3d, roi_crop, thermal_2d
-from .dc_2d import heat_cells, solve_rail, solve_rail_group
+from .dc_2d import Superposition, heat_cells, solve_rail, solve_rail_group
 from .gmsh_mesher import backend
 from .pdn_palace_3d import extract_pdn_ports
 from .rf_openems_3d import extract_rf_ports
@@ -133,9 +133,10 @@ def _dispatch(board, canonical, field, mode, solver, connectivity):
 def _copper_loss_estimate(board, canonical, port, notes):
     nets = (port.supply_net_id, port.return_net_id)
     pads = [
-        roi_crop.terminal(canonical, tid, net)
+        roi_crop.terminal_group(board, canonical, tid, net)
         for tid, net in zip((port.pos_terminal, port.neg_terminal), nets)
     ]
+    pads = roi_crop.contact_pairs(pads)[0]
     layers = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
     metal = roi_crop.sheets(canonical)
     try:
@@ -220,8 +221,13 @@ def _thermal_crop(board, canonical, power) -> CropBoxNm | None:
     centers = [p.center for c in board.components if c.component_id in required for p in c.pads]
     if not centers:
         return None
+    domain = thermal_2d._domain(board, canonical, device_power_map_w=power)
+    halo = thermal_2d.healing_halo_nm(domain)
     crop = roi_crop.compute_roi_crop_box(
-        board, target_points_nm=centers, halo_nm=10_000_000, trigger_reason="Thermal sources and monitors"
+        board,
+        target_points_nm=centers,
+        halo_nm=halo,
+        trigger_reason="Thermal healing length, estimated films at 10 K rise",
     )
     box = (crop.min_x_nm, crop.min_y_nm, crop.max_x_nm, crop.max_y_nm)
     outline = roi_crop._bounds(board.outline.outer_ring)
@@ -412,6 +418,7 @@ def extract_fields(
         results[rail.rail_id] = row
 
     options = dict(passes=adaptive_max_passes, tol=convergence_tol, coupled_state=coupled_state)
+    total = Superposition()
     combined = defaultdict(float)
     cross_terms = []
     singles = []
@@ -425,7 +432,7 @@ def extract_fields(
             total_elements += row.mesh_element_count
         else:
             solved_group, cross, elements = solve_rail_group(
-                board, canonical, group, combined=combined, **options
+                board, canonical, group, combined=combined, total=total, **options
             )
             results.update((row.rail_id, row) for row in solved_group)
             cross_terms.append(cross)
@@ -433,6 +440,8 @@ def extract_fields(
     superposed = None
     if cross_terms:
         for row in singles:
+            total.vias.extend(row.via_currents)
+            total.drops[row.rail_id] = row.voltage_drop_v
             for cell in row.spatial_joule_heat_map:
                 combined[cell.layer_id, cell.x_nm, cell.y_nm] += cell.power_w
         superposed = heat_cells(combined)
@@ -485,6 +494,8 @@ def extract_fields(
         if solved
         else None,
         dc_rails=rows,
+        superposed_via_currents=sorted(total.vias, key=lambda v: v.drill_id),
+        superposed_rail_voltage_drops_v=dict(total.drops),
         multi_rail_superposed_heat_map=superposed or [],
         multi_rail_cross_term_power_w=math.fsum(cross_terms),
         diagnostics=diagnostics,

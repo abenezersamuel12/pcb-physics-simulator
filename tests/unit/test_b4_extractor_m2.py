@@ -147,10 +147,10 @@ def test_dc_joule_and_power_coupling(monkeypatch):
         *args, fidelity_mode=ROI, domain_fidelity={"dc": TWO, "thermal": TWO}, coupled_state=prior
     )
     assert all(r.fidelity_mode == TWO for r in model.dc_rails)
-    assert model.dc_rails[0].loop_resistance_ohm == pytest.approx(1.393 * 10 / 4 * SQUARE)
+    assert model.dc_rails[0].loop_resistance_ohm == pytest.approx(1.41265 * 10 / 4 * SQUARE)
     assert solver.call_args.kwargs["device_power_map_w"] == prior.device_power_map_w
     assert solver.call_args.kwargs["spatial_joule_heat_map"] == model.multi_rail_superposed_heat_map
-    resistance = 1.393 * 10 / 4 * SQUARE
+    resistance = 1.41265 * 10 / 4 * SQUARE
     assert model.multi_rail_cross_term_power_w == pytest.approx(2 * 1.0 * 0.5 * resistance)
     assert model.thermal_field.total_input_power_w == pytest.approx(0.05 + 1.5**2 * resistance)
     assert model.overall_verdict == Verdict.VERIFIED and model.field_3d_token is None
@@ -268,7 +268,7 @@ def mock_thermal(board, canonical, *, fidelity_mode, crop_box, **kwargs):
 
 
 def roi_case():
-    b, c = case(size=60, pads=[(24, 24, 26, 26)], power=0)
+    b, c = case(cold(), size=60, pads=[(24, 24, 26, 26)], power=0)
     b.components[0] = b.components[0].model_copy(update={"center": point(25, 25)})
     return b, c
 
@@ -554,3 +554,38 @@ def test_palace_copper_estimate_and_b5_sweep(monkeypatch, geometry):
     else:
         assert row.r_dc_ohm > 2 * SQUARE
     check_pdn_sweep(args, model)
+
+
+def test_thermal_field_roundtrip_to_dc():
+    b, c, facts = fixture()
+    args = inputs(b, c, facts, thermal=ir.ThermalContract())
+    first = ex.extract_fields(*args, coupled_state=state(b, device_power_map_w={"1": 0.01}))
+    feedback = first.thermal_field.spatial_temp_map_k
+    assert feedback and max(p.temp_k for p in feedback) > min(p.temp_k for p in feedback)
+    mean = {"board:mean": 293.15}
+    coupled = ex.extract_fields(
+        *args,
+        coupled_state=state(b, temperature_field_k=mean, spatial_temp_map_k=feedback),
+        convergence_tol=0.01,
+    )
+    assert coupled.dc_rails[0].loop_resistance_ohm > first.dc_rails[0].loop_resistance_ohm
+    assert coupled.thermal_field.total_input_power_w == pytest.approx(coupled.dc_rails[0].copper_loss_w)
+
+
+def test_dispatch_crop_uses_board_healing_length():
+    board, canonical = roi_case()
+    boundary = ir.ThermalBoundarySpec(
+        top_convection_mode="fixed_h",
+        bottom_convection_mode="fixed_h",
+        top_h_mw_per_m2k=30000,
+        bottom_h_mw_per_m2k=30000,
+        radiation_enabled=False,
+    )
+    args = inputs(
+        board.model_copy(update={"thermal_boundary": boundary}),
+        canonical,
+        thermal=ir.ThermalContract(monitored_component_ids=[1]),
+    )
+    crop = ex._thermal_crop(*args[:2], {})
+    assert crop.halo_nm == math.ceil(math.sqrt((385 * 70e-6 + 0.8 * 0.001) / 60) * 1e9)
+    assert crop.min_x_nm == 25 * MM - crop.halo_nm
