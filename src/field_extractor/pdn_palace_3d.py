@@ -1,6 +1,6 @@
 """Differential plane estimates and single-loop Palace static extraction."""
 
-from itertools import combinations
+from itertools import combinations, pairwise
 import json
 import math
 import os
@@ -640,6 +640,70 @@ def _trim_corner_roundoff(cut, bounds, roundoff):
     )
 
 
+def _covered_by_rings(contact, rings, tol):
+    """Cover a straight contact by intervals within Euclidean distance tol of ring edges."""
+    (ax, ay), (bx, by) = contact.coords
+    length = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / length, (by - ay) / length
+
+    def local(point):
+        x, y = point[0] - ax, point[1] - ay
+        return x * ux + y * uy, y * ux - x * uy
+
+    def reach(d):
+        return math.sqrt(max(0.0, tol * tol - d * d))
+
+    intervals = []
+    for ring in rings:
+        for (sp, dp), (sq, dq) in pairwise(map(local, ring.coords)):
+            if sp > sq:
+                sp, sq, dp, dq = sq, sp, dq, dp
+            ds, dd = sq - sp, dq - dp
+            if dd == 0:
+                if abs(dp) > tol:
+                    continue
+                lo, hi = sp - reach(dp), sq + reach(dq)
+            else:
+                t0, t1 = sorted(((-tol - dp) / dd, (tol - dp) / dd))
+                t0, t1 = max(0.0, t0), min(1.0, t1)
+                if t0 > t1:
+                    continue
+                # On an oblique edge the extreme disks can touch the contact
+                # inside the clipped span. Clamp both tangencies to its ends.
+                tangent = math.copysign(tol * ds / math.hypot(ds, dd), dd)
+                left = min(t1, max(t0, (-tangent - dp) / dd))
+                right = min(t1, max(t0, (tangent - dp) / dd))
+                lo = sp + left * ds - reach(dp + left * dd)
+                hi = sp + right * ds + reach(dp + right * dd)
+            if hi >= 0 and lo <= length:
+                intervals.append((max(0.0, lo), min(length, hi)))
+
+    covered = 0.0
+    for lo, hi in sorted(intervals):
+        if lo > covered:
+            return False
+        covered = max(covered, hi)
+        if covered >= length:
+            return True
+    return False
+
+
+def _edge_distance(point, a, b):
+    """Distance to a finite edge in coordinates relative to its first vertex."""
+    x, y = point[0] - a[0], point[1] - a[1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    dot = x * dx + y * dy
+    if dot <= 0:
+        return math.hypot(x, y)
+    if dot >= dx * dx + dy * dy:
+        return math.dist(point, b)
+    return abs(x * dy - y * dx) / math.hypot(dx, dy)
+
+
+def _has_sliver(faces, tol):
+    return any(2.0 * p.area <= max(1e-6, 4.0 * tol) * p.length for p in faces)
+
+
 def _check_foil_coverage(part, faces, tol):
     """Require a conformal partition with no missing copper."""
     _check(
@@ -650,47 +714,90 @@ def _check_foil_coverage(part, faces, tol):
     # A valid coverage can still omit a polygon discarded by the splitter.
     try:
         merged = sh.coverage_union_all(faces)
-    except sh.errors.GEOSException:
-        merged = sh.unary_union(faces)
+    except sh.errors.GEOSException as exc:
+        raise AssumptionViolation(HypothesisId.H10, "Invalid Palace foil coverage union") from exc
+    _check(
+        isinstance(merged, sh.Polygon) and merged.is_valid and len(merged.interiors) == len(part.interiors),
+        "Palace foil split changed copper area or topology",
+    )
     if not merged.equals(part):
-        # A new intersection on an oblique rim may round off the edge.
-        # It must not erase an existing corner, disconnect copper or open a hole.
+        # Only new intersections can have moved. Original vertices have
+        # distance zero by construction, even on a highly faceted rim.
+        ulp = math.ulp(max(1.0, *map(abs, part.bounds)))
+        part_verts = set(map(tuple, sh.get_coordinates(part)))
+        merged_verts = set(map(tuple, sh.get_coordinates(merged)))
+        edges = [edge for ring in (part.exterior, *part.interiors) for edge in pairwise(ring.coords)]
         _check(
-            isinstance(merged, sh.Polygon)
-            and len(merged.interiors) == len(part.interiors)
-            and set(map(tuple, sh.get_coordinates(part))) <= set(map(tuple, sh.get_coordinates(merged)))
-            and part.symmetric_difference(merged).area <= max(1e-12, 1e-4 * tol * part.length),
+            part_verts <= merged_verts
+            and all(
+                any(_edge_distance(v, a, b) <= 4 * ulp for a, b in edges) for v in merged_verts - part_verts
+            )
+            and part.symmetric_difference(merged).area <= max(1e-12, 4 * ulp * part.length),
             "Palace foil split changed copper area",
         )
     _check(len(faces) > 1, "Missing Palace foil split")
-    _check(
-        all(2.0 * p.area / p.length > max(1e-6, 4.0 * tol) for p in faces),
-        "Palace foil split created a sliver",
-    )
+    _check(not _has_sliver(faces, tol), "Palace foil split created a sliver")
+
+
+def _common_seam(part, contacts, tol, roundoff):
+    """Try one centered seam when extending nearly collinear spans creates a sliver."""
+    points = sorted({p for contact in contacts for p in contact.coords})
+    a, b = max(combinations(points, 2), key=lambda pair: math.dist(*pair))
+    length = math.dist(a, b)
+    nx, ny = (a[1] - b[1]) / length, (b[0] - a[0]) / length
+    offsets = [(x - a[0]) * nx + (y - a[1]) * ny for x, y in points]
+    # The projection subtracts terms as large as the baseline. Allow one
+    # ULP there, but never widen the band a single seam can cover.
+    low, high = min(offsets), max(offsets)
+    if max(-low, high) > tol + math.ulp(length) or high - low > 2 * tol:
+        return None
+    shift = (low + high) / 2
+    cut = _foil_cut(part, [(x + shift * nx, y + shift * ny) for x, y in (a, b)])
+    # Only snap corners if the resulting segment still leaves room for
+    # noding. The final face checks always use the original contacts.
+    trimmed = _trim_corner_roundoff(cut, part.bounds, roundoff)
+    if all(_edge_distance(p, *trimmed.coords) <= tol - roundoff for p in points):
+        return trimmed
+    return cut
 
 
 def _split_foil(part, contacts):
     scale = max(1.0, max(map(abs, part.bounds)))
     tol = max(1e-6, 64.0 * math.ulp(scale))
     _check(all(c.length > 0 for c in contacts), "Underflow in Palace foil contact length")
-    rim = part.boundary.buffer(tol)
-    active = [c for c in contacts if not rim.covers(c)]
+    rim = [part.exterior, *part.interiors]
+    active = [c for c in contacts if not _covered_by_rings(c, rim, tol)]
     if not active:
         return [part.normalize()]
+    merge_tol = 0.5 * tol  # Reserve the rest for extension, corner trimming and noding.
+    roundoff = 4.0 * math.ulp(scale)
     cuts = [
-        _trim_corner_roundoff(_foil_cut(part, points), part.bounds, 4.0 * math.ulp(scale))
-        for points in _contact_lines(active, tol)
+        _trim_corner_roundoff(_foil_cut(part, points), part.bounds, roundoff)
+        for points in _contact_lines(active, merge_tol)
     ]
     # Node both cuts and the foil boundary together, even in hole-free regions.
     faces = list(split(part, sh.MultiLineString(cuts)).geoms)
+    if len(cuts) > 1 and _has_sliver(faces, tol):
+        common = _common_seam(part, active, tol, roundoff)
+        if common is not None:
+            faces = list(split(part, common).geoms)
     _check_foil_coverage(part, faces, tol)
 
-    # GEOS can return an empty buffer for the noded network at nm scale.
-    # Subtract each boundary buffer to check the union for every contact.
-    uncovered = active
-    for face in faces:
-        uncovered = sh.difference(uncovered, face.boundary.buffer(tol))
-    _check(sh.is_empty(uncovered).all(), "Embedded or uncovered Palace foil contact")
+    boundaries = [[face.exterior, *face.interiors] for face in faces]
+    rings = [ring for boundary in boundaries for ring in boundary]
+    for contact in active:
+        _check(_covered_by_rings(contact, rings, tol), "Embedded or uncovered Palace foil contact")
+        for face, boundary in zip(faces, boundaries, strict=True):
+            if face.relate_pattern(contact, "T********"):
+                _check(
+                    all(
+                        _covered_by_rings(sh.LineString([a, b]), boundary, tol)
+                        for line in _segments(face.intersection(contact))
+                        for a, b in pairwise(line.coords)
+                        if a != b
+                    ),
+                    "Embedded Palace foil contact",
+                )
     return sh.normalize(sh.GeometryCollection(faces)).geoms
 
 
