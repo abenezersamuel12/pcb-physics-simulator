@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import pytest
 
-from schemas.errors import AssumptionViolation, InfraViolation, Verdict
+from schemas.errors import AssumptionViolation, InfraViolation, ProvenanceTier, Verdict
 from preflight_library import ibis_qualifier as ibis
 from preflight_library import datasheet_b2 as b2
 from preflight_library import spice_qualifier as spice
@@ -95,8 +95,7 @@ def test_unsupported_and_missing_tool_are_held(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _: None)
     p.write_text(".model ok D\n")
     assert qualify_spice(p).verdict == Verdict.INCONCLUSIVE
-    with pytest.raises(InfraViolation, match="IV-OUTAGE"):
-        extract_datasheet(p)
+    assert extract_datasheet(p).verdict == Verdict.INCONCLUSIVE
 
 
 @live_spice
@@ -126,12 +125,19 @@ def test_live_spice(bundles):
         "zener_tvs",
         "diode",
         "bjt",
-        "cm_choke",
         "opamp",
         "shunt_ref",
         "ldo_reg",
     }
-    assert len(verified) == len(specs)
+    held = [s for s in specs if s.verdict != Verdict.VERIFIED]
+    assert Counter((s.behavioral_fixture, s.verdict) for s in held) == {
+        ("cm_choke", Verdict.INCONCLUSIVE): 1,
+        ("shunt_ref", Verdict.FAILED): 1,
+    }
+    (reversed_ref,) = [s for s in held if s.behavioral_fixture == "shunt_ref"]
+    assert reversed_ref.subckt_terminals == ["1", "2", "3"]
+    assert abs(reversed_ref.behavioral_measurements["iref0_a"]) >= 50e-6
+    assert len(verified) == len(specs) - 2
     assert all(
         s.security_scan_passed and s.qualification_status == "pass_behavioral" and s.behavioral_measurements
         for s in verified
@@ -146,9 +152,9 @@ def test_live_spice(bundles):
         "cm_choke": 1,
         "zener_tvs": 21,
     }
-    for s in specs:
+    for s in verified:
         if s.behavioral_fixture in {"ldo_reg", "shunt_ref"}:
-            target = 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
+            target = 2 * 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
             assert s.behavioral_measurements["vout_v"] == pytest.approx(target, rel=0.02)
 
 
@@ -240,18 +246,23 @@ def test_no_ibischk(monkeypatch):
     assert all(not e.ibischk_executed and e.verdict == Verdict.INCONCLUSIVE for e in ibis.qualify_ibis(p))
 
 
-def test_real_murata(bundles):
+def test_real_murata(bundles, catalog):
     nets = [s for b in bundles for s in b.touchstones]
-    assert len(nets) == 24
-    assert Counter(n.verdict for n in nets) == {"VERIFIED": 23, "FAILED": 1}
-    (bad,) = [s for s in nets if not s.kurokawa_passive]
+    assert Counter(n.verdict for n in nets) == {"VERIFIED": 23}
+    (entry,) = json.loads((catalog / "quarantine_manifest.json").read_bytes())["entries"]
+    assert entry["modality"] == "touchstone" and entry["mpn"] == "DLW21SN900SQ2L"
+    bad = qualify_touchstone(DATA / entry["source_path"])
+    assert bad.verdict == Verdict.FAILED and not bad.kurokawa_passive
+    assert bad.touchstone_provenance.sha256 == entry["sha256"] and "passive" in entry["reason"]
+    with pytest.raises(KeyError):
+        get_part_bundle(catalog, entry["part_id"])
     assert bad.port_count == 4 and bad.touchstone_provenance.source_path.endswith("DLW21SN900SQ2.s4p")
     assert bad.kurokawa_max_sv == pytest.approx(1.004015, abs=1e-6)
     assert all(
         n.freq_max_hz > n.freq_min_hz
         and len(n.port_z0_ohm) == n.port_count
         and n.bilinear_s_to_y_max_err < 1e-6
-        for n in nets
+        for n in [*nets, bad]
     )
 
 
@@ -267,19 +278,19 @@ def test_comment_only_sanitation_and_singular_limit(tmp_path):
 
 
 def test_live_routing_and_package_columns(bundles):
-    sheets = [b for b in bundles if b.category == "datasheet"]
+    sheets = [b for b in bundles if any("visual_metadata_sha256" in note for note in b.notes)]
     assert len(sheets) >= 21
-    reports = [json.loads(b.notes[-1]) for b in sheets]
+    reports = [json.loads(n) for b in sheets for n in b.notes if "visual_metadata_sha256" in n]
     sidecar = RAW / "datasheets_mb4/visual_metadata.json"
     digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
-    assert sum(r["visual_metadata_sha256"] == digest for r in reports) == 21
+    assert len({r["source"]["source_path"] for r in reports if r["visual_metadata_sha256"] == digest}) == 21
     sim8070 = next(b for b in sheets if b.mpn == "SIM8070")
     assert sim8070.overall_verdict == Verdict.VERIFIED and sim8070.manufacturer == "GCT"
     a7683e = next(b for b in sheets if b.mpn == "A7683E")
     assert a7683e.overall_verdict == Verdict.VERIFIED and a7683e.datasheets[0].package_name == "LGA"
     assert a7683e.datasheets[0].pin_count == 85
     tlv = next(b for b in sheets if b.mpn == "TLV757P")
-    by_pkg = {s.package_name: s for s in tlv.datasheets}
+    by_pkg = {s.package_name: s for b in sheets if b.mpn == tlv.mpn for s in b.datasheets}
     assert by_pkg["DRV"].pin_count == 6 and by_pkg["DBV"].pin_count == 5
     assert by_pkg["DBV"].r_theta_jc_bot_k_per_w is None
     assert by_pkg["DRV"].r_theta_jc_bot_k_per_w == 34.7
@@ -325,13 +336,11 @@ def test_package_families_require_a_pin_count():
         "Pin Assignments\n1 6 Vcc\nSOT26",
     ],
 )
-def test_prose_requires_package_evidence(tmp_path, monkeypatch, prose):
+def test_prose_requires_package_evidence(tmp_path, prose):
     p = tmp_path / "unnamed.pdf"
     p.write_bytes(b"fixture")
     text = f"cover\f{prose}\nCurrent rating: 0.5 A\findex".encode()
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
-    sheet = extract_datasheet(p)
+    sheet = b2._legacy_text_fixture(p, text)
     assert sheet.verdict == Verdict.INCONCLUSIVE and not sheet.packages and not sheet.specs
     seen = []
 
@@ -339,29 +348,27 @@ def test_prose_requires_package_evidence(tmp_path, monkeypatch, prose):
         seen.append((path, num, package))
         return {"package_name": "Custom", "pin_count": 12, "height_nm": 800000}
 
-    sheet = extract_datasheet(p, vision_extractor=vision)
+    sheet = b2._legacy_text_fixture(p, text, vision_extractor=vision)
     assert seen == [(p, 2, "")]
     assert sheet.verdict == Verdict.VERIFIED and sheet.packages == {"Custom": 12}
     assert sheet.specs[0].height_nm == 800000 and sheet.specs[0].max_current_a == 0.5
 
 
-def test_vision_only_sees_routed_pages_and_allowed_fields(tmp_path, monkeypatch):
+def test_vision_only_sees_routed_pages_and_allowed_fields(tmp_path):
     p = tmp_path / "fake.pdf"
     p.write_bytes(b"fixture")
     pages = ["cover", "RθJA 999", "Thermal Metric\nRθJB 16\nRθJC(bot) 9", "ESR 3 mΩ\nRDS(on) 20 mΩ"] + [
         ""
     ] * 6
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, "\f".join(pages).encode(), b"")
-    )
     seen = []
 
     def vision(path, num, pkg):
         seen.append((num, pkg))
         return {"r_theta_ja_k_per_w": 999, "height_nm": 900000}
 
-    sheet = extract_datasheet(p, package_name="QFN", pin_count=10, vision_extractor=vision)
+    sheet = b2._legacy_text_fixture(
+        p, "\f".join(pages).encode(), package_name="QFN", pin_count=10, vision_extractor=vision
+    )
     assert score_page("RθJA 999") == 0
     assert seen == [(3, "QFN"), (4, "QFN")]
     spec = sheet.specs[0]
@@ -374,8 +381,9 @@ def test_catalog_queries(catalog, bundles):
     assert catalog_stats(catalog)["total_parts"] == len(bundles)
     assert len(query_parts(catalog, provenance="vendor_verified", has_touchstone=True)) == 23
     assert not query_parts(catalog, mpn="dlw21", has_touchstone=True)
-    (bad,) = query_parts(catalog, category="cm_choke", verdict="failed")
-    assert get_part_bundle(catalog, bad.part_id).mpn.startswith("DLW21")
+    assert not query_parts(catalog, category="cm_choke", verdict="failed")
+    (held,) = query_parts(catalog, mpn="dlw21", category="cm_choke", verdict="inconclusive")
+    assert get_part_bundle(catalog, held.part_id).mpn.startswith("DLW21")
     assert (
         get_part_bundle(catalog, "MAX232ESE+T").ibis_endpoints[0].ibis_provenance.source_kind
         == "unofficial_community"
@@ -515,12 +523,10 @@ def test_case_sensitive_resistance(prefix, ohms):
     assert values == {"esr_ohm": ohms, "rds_on_ohm": ohms}
 
 
-def test_invalid_pdf_bytes_invalid_ratings_and_vision(tmp_path, monkeypatch):
+def test_invalid_pdf_bytes_invalid_ratings_and_vision(tmp_path):
     p = tmp_path / "test.pdf"
     p.write_bytes(b"fixture")
     output = b"\xff\nVmax 0 V\nImax 0 A\nESR: 0 ohm\nRDS(on) 0 ohm\nR_theta_JB 0"
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, output, b""))
 
     def vision(*_):
         return dict(
@@ -532,33 +538,27 @@ def test_invalid_pdf_bytes_invalid_ratings_and_vision(tmp_path, monkeypatch):
             max_voltage_v=float("inf"),
         )
 
-    (spec,) = extract_datasheet(p, package_name="QFN", pin_count=16, vision_extractor=vision).specs
+    (spec,) = b2._legacy_text_fixture(
+        p, output, package_name="QFN", pin_count=16, vision_extractor=vision
+    ).specs
     assert spec.esr_ohm == 0 and spec.verdict == Verdict.VERIFIED
     assert all(getattr(spec, key) is None for key in (*vision(), "rds_on_ohm", "r_theta_jb_k_per_w"))
 
 
-def test_malformed_pdf_and_datasheet_filter(tmp_path, monkeypatch, capsys):
-    root = tmp_path / "raw_models/datasheets_mb4"
-    root.mkdir(parents=True)
+def test_missing_visual_metadata_and_datasheet_filter(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "raw_models"
+    root.mkdir()
     for name in ("bad", "empty", "valid"):
         (root / f"{name}.pdf").write_bytes(name.encode())
-
-    def extract(*args, input, **kwargs):
-        if input == b"bad":
-            return subprocess.CompletedProcess([], 1, b"", b"bad xref")
-        text = b"UDFN4\nAbsolute maximum ratings\nVoltage rating: 6 V" if input == b"valid" else b"UDFN4"
-        return subprocess.CompletedProcess([], 0, text, b"")
-
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", extract)
-    assert extract_datasheet(root / "bad.pdf").verdict == Verdict.FAILED
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected reader"))
     out = tmp_path / "out"
-    build_verified_parts_library(tmp_path, out_dir=out)
+    build_verified_parts_library(
+        tmp_path, out_dir=out, parts_metadata={"datasheet_valid": {"target_package": "QFN", "tj_max_k": 400}}
+    )
     assert {e.mpn: e.overall_verdict for e in query_parts(out, has_datasheet=False)} == {
-        "bad": Verdict.FAILED,
+        "bad": Verdict.INCONCLUSIVE,
         "empty": Verdict.INCONCLUSIVE,
     }
-    assert [e.mpn for e in query_parts(out, has_datasheet=True)] == ["valid"]
     assert main(["list", "--catalog", str(out), "--has-datasheet", "--json"]) == 0
     assert [e["mpn"] for e in json.loads(capsys.readouterr().out)] == ["valid"]
 
@@ -802,7 +802,7 @@ def test_spice_crlf_continuation_and_profile(tmp_path):
     path = tmp_path / "windows.cir"
     text = ".subckt LDO12V vin\r\n+ gnd out\r\n.param profile=1 ; system input_file=ignored\r\n.ends\r\n"
     path.write_bytes(text.encode())
-    assert spice._entry(text, None) == ("LDO12V", "X", 3)
+    assert spice._entry(text, None) == ("LDO12V", "X", ["vin", "gnd", "out"])
     deck, _, flags = spice._closure(path, path.read_bytes())
     assert not flags and deck == ".subckt LDO12V vin\n+ gnd out\n.param profile=1\n.ends"
 
@@ -930,14 +930,12 @@ def test_tvs_symmetry_is_explicit():
         assert not check({**values, "positive_v": 6})
 
 
-def test_conflicting_vision_pin_counts_are_held(tmp_path, monkeypatch):
+def test_conflicting_vision_pin_counts_are_held(tmp_path):
     path = tmp_path / "device.pdf"
     path.write_bytes(b"fixture")
     text = b"Package outline\fBody height: 1 mm\f\f\f\f\f\f"
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
-    sheet = extract_datasheet(
-        path, vision_extractor=lambda _, n, p: {"package_name": "Custom", "pin_count": n + 5}
+    sheet = b2._legacy_text_fixture(
+        path, text, vision_extractor=lambda _, n, p: {"package_name": "Custom", "pin_count": n + 5}
     )
     assert sheet.pages_routed == [1, 2] and sheet.verdict == Verdict.INCONCLUSIVE
     assert not sheet.packages and "Custom: conflicting pin count" in sheet.hazards
@@ -1034,16 +1032,12 @@ def test_invalid_datasheet_arguments_before_io(tmp_path, kwargs):
         {"pin_count": 4.0},
     ],
 )
-def test_invalid_vision_output(tmp_path, monkeypatch, known, response):
+def test_invalid_vision_output(tmp_path, known, response):
     p = tmp_path / "input.pdf"
     p.write_bytes(b"fixture")
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, b"Body height: 1 mm", b"")
-    )
     args = dict(package_name="QFN", pin_count=8) if known else {}
     with pytest.raises(ValueError, match="mapping|package_name|pin_count"):
-        extract_datasheet(p, vision_extractor=lambda *_: response, **args)
+        b2._legacy_text_fixture(p, b"Body height: 1 mm", vision_extractor=lambda *_: response, **args)
 
 
 def test_vdmos_pchan_scoped_to_selected_model_and_wrapper():
@@ -1097,7 +1091,7 @@ def test_metadata_drives_behavioral_checks_and_bad_controls(tmp_path, monkeypatc
     (raw / "reg.lib").write_text(".subckt reg in g out\nV1 out g 3.3\n.ends\n")
     (raw / "mos.lib").write_text(".model sw PMOS(VTO=-1 KP=1)\n")
     (raw / "clamp.lib").write_text(".model clamp D(BV=110 IBV=1m)\n")
-    (raw / "ref.lib").write_text(".subckt ref k a r\nV1 k a 2.5\n.ends\n")
+    (raw / "ref.lib").write_text(".subckt ref k a r\nVb b a 2.5\nG1 k a r b 1\n.ends\n")
     metadata = {
         "spice_gain": dict(category="opamp", supply_rails_v=[5, 0]),
         "raw_models/reg.lib": dict(category="ldo_reg", expected_voltage_v=3.3, vin_v=6),
@@ -1118,7 +1112,7 @@ def test_metadata_drives_behavioral_checks_and_bad_controls(tmp_path, monkeypatc
     assert {"step_v", "recovery_v"} <= readings("reg").keys()
     assert readings("mos")["threshold_v"] < 0 and readings("mos")["gate_v"] < 0
     assert readings("clamp")["reverse_v"] < -100
-    assert readings("ref")["vout_high_v"] == pytest.approx(2.5)
+    assert readings("ref")["vout_high_v"] == pytest.approx(5, rel=0.01)
     # A buffer with no feedback response fails the inverting fixture.
     (raw / "gain.lib").write_text(_BUFFER.replace("plus minus 1e5", "plus 0 1"))
     metadata["spice_mos"]["mosfet_channel"] = "nmos"
@@ -1147,61 +1141,17 @@ def test_metadata_rejects_invalid_inputs(tmp_path, bad):
         pipeline.load_parts_metadata(tmp_path, {"part": bad})
 
 
-def test_metadata_package_target_requires_routed_evidence(tmp_path, monkeypatch):
-    root = tmp_path / "raw_models"
-    root.mkdir()
-    pdf = root / "device.pdf"
+def test_manual_ratings_require_package_and_exclude_board_thermal(tmp_path):
+    pdf = tmp_path / "thermal.pdf"
     pdf.write_bytes(b"fixture")
-    text = """THERMAL METRIC   MSOP10   DFN10
-RθJB 20 30
-RθJC(bot) 5 6
-RθJA 70 90
-DFN-10 (3 mm x 4 mm x 0.9 mm)
-MSOP10 6 x 8 x 1.2 mm
-\fAbsolute Maximum Ratings
-Maximum Junction Temperature 150 °C
-\f\f\f\f\f\f"""
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text.encode(), b"")
-    )
-    metadata = {
-        "datasheet_device": {
-            "target_package": "DFN10",
-            "expected_pin_count": 10,
-            "mpn": "selected",
-            "category": "ic",
-            "r_theta_jb_k_per_w": 30,
-        }
-    }
-    build_verified_parts_library(tmp_path, parts_metadata=metadata)
-    b = get_part_bundle(tmp_path / "parts_library", "datasheet_device")
-    assert (b.mpn, b.category, b.package_name) == ("selected", "ic", "DFN10")
-    (spec,) = b.datasheets
-    assert spec.verdict == Verdict.VERIFIED and spec.pin_count == 10
-    assert (spec.r_theta_jb_k_per_w, spec.r_theta_jc_bot_k_per_w, spec.tj_max_k, spec.height_nm) == (
-        30,
-        6,
-        423.15,
-        900000,
-    )
-    assert json.loads(b.notes[-1])["package_dimensions_nm"] == {"DFN10": [3000000, 4000000, 900000]}
-    assert extract_datasheet(pdf, target_package="DFN1", expected_pin_count=1).verdict == Verdict.INCONCLUSIVE
-    assert (
-        extract_datasheet(pdf, target_package="DFN10", expected_pin_count=9).verdict == Verdict.INCONCLUSIVE
-    )
-    assert (
-        extract_datasheet(pdf, target_package="DFN10", thermal_ratings={"r_theta_jb_k_per_w": 20}).verdict
-        == Verdict.INCONCLUSIVE
-    )
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(
-            [], 0, text.encode(), b"Syntax Error: missing xref table"
-        ),
-    )
-    assert extract_datasheet(pdf, target_package="DFN10").verdict == Verdict.FAILED
+    with pytest.raises(ValueError, match="one resolved package"):
+        extract_datasheet(pdf, thermal_ratings={"tj_max_k": 400})
+    with pytest.raises(ValueError, match="Invalid thermal rating"):
+        extract_datasheet(pdf, target_package="QFN", thermal_ratings={"r_theta_ja_k_per_w": 25})
+    sheet = extract_datasheet(pdf, target_package="QFN", thermal_ratings={"r_theta_jb_k_per_w": 25})
+    (spec,) = sheet.specs
+    assert spec.r_theta_jb_k_per_w == 25 and spec.extraction_method == "manual_verified"
+    assert spec.pin_count is None and not spec.pages_routed
 
 
 def test_series_switch_isolation_and_reversed_conduction():
@@ -1317,47 +1267,14 @@ def test_live_high_voltage_and_pmos_measurements(bundles):
     assert abs(m["off_a"]) < 1e-5 and 0 < m["rds_on_ohm"] < 20
 
 
-@pytest.mark.parametrize(
-    "evidence, ratings, verdict, method",
-    [
-        ("", {"tj_max_k": 400}, Verdict.INCONCLUSIVE, "manual_verified"),
-        ("Body height: 0.8 mm", {"tj_max_k": 400}, Verdict.VERIFIED, "manual_verified"),
-        ("Tj max 400 K", {"tj_max_k": 400}, Verdict.VERIFIED, "structured_text_routed"),
-        ("Tj max 400 K", {"tj_max_k": 410}, Verdict.INCONCLUSIVE, "structured_text_routed"),
-    ],
-)
-def test_thermal_override_requires_pdf_evidence(tmp_path, monkeypatch, evidence, ratings, verdict, method):
-    raw = tmp_path / "raw_models"
-    raw.mkdir()
-    (raw / "switch.pdf").write_bytes(b"fixture")
-    # A free-form module label on a routed page provides neither a pin count nor a rating.
-    page = f"Package outline for Switch\n{evidence}".encode()
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, page, b""))
-    metadata = {"datasheet_switch": {"target_package": "Switch", "expected_pin_count": 4, **ratings}}
-    (raw / "parts_metadata.json").write_text(json.dumps(metadata))
-    manifest = build_verified_parts_library(tmp_path)
-    bundle = get_part_bundle(tmp_path / "parts_library", "datasheet_switch")
-    (spec,) = bundle.datasheets
-    assert spec.pages_routed == [1]
-    assert spec.verdict == bundle.overall_verdict == verdict
-    assert manifest.entries[0].has_datasheet == (verdict == Verdict.VERIFIED)
-    assert spec.extraction_method == method
-    assert spec.tj_max_k == (None if ratings["tj_max_k"] == 410 else 400)
-
-
 @pytest.mark.parametrize("word", ["Thermal", "Maximum"])
-def test_known_package_catalog_rejects_prose_targets(tmp_path, monkeypatch, word):
+def test_known_package_catalog_rejects_prose_targets(tmp_path, word):
     path = tmp_path / "packages.pdf"
     path.write_bytes(b"fixture")
     text = b"Thermal Metric  DYD DBV DRV\n5 PINS 5 PINS 6 PINS\nR_theta_JB 12 15 16\nMaximum height 1 mm"
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, text, b""))
-    control = extract_datasheet(path, target_package="drv", expected_pin_count=6)
+    control = b2._legacy_text_fixture(path, text, target_package="drv", expected_pin_count=6)
     assert control.verdict == Verdict.VERIFIED and control.packages == {"DRV": 6}
-    sheet = extract_datasheet(
-        path, target_package=word, expected_pin_count=6, thermal_ratings={"tj_max_k": 400}
-    )
+    sheet = b2._legacy_text_fixture(path, text, target_package=word, expected_pin_count=6)
     assert sheet.verdict == Verdict.INCONCLUSIVE
     assert not sheet.specs and word not in sheet.packages
     assert sheet.hazards == ["Target package absent from datasheet packages"]
@@ -1515,21 +1432,18 @@ def test_visual_metadata_explicit_overrides_and_thermal_conflict(tmp_path):
     assert extract_datasheet(pdf).hazards == ["Not a standalone part datasheet"]
 
 
-def test_visual_unlisted_pdf_uses_text_router(tmp_path, monkeypatch):
+def test_visual_unlisted_pdf_retired_text_router(tmp_path, monkeypatch):
     path = tmp_path / "synthetic.pdf"
     path.write_bytes(b"unindexed")
     (tmp_path / "visual_metadata.json").write_text(
         json.dumps({"schema_version": "visual_datasheet_metadata.v1", "records": {}})
     )
-    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess([], 0, b"QFN-16\nBody height: 0.8 mm", b""),
-    )
-    (spec,) = extract_datasheet(path).specs
-    assert spec.extraction_method == "structured_text_routed" and spec.height_nm == 800000
-    assert spec.verdict == Verdict.VERIFIED
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected reader"))
+    result = extract_datasheet(path)
+    (spec,) = result.specs
+    assert spec.extraction_method == "method_b2_hybrid_vision" and spec.pin_count is None
+    assert result.verdict == spec.verdict == Verdict.INCONCLUSIVE
+    assert "visual_metadata_missing: run scripts/luna_pdf_reader.py (pdftotext retired)" in result.hazards
 
 
 def test_ibis_component_selection_and_passive_controls(tmp_path, monkeypatch):
@@ -1593,7 +1507,7 @@ C_comp 2p
     assert all(e.verdict == Verdict.FAILED for e in ibis.qualify_ibis(path, mpn="ABC1115DGSR"))
 
 
-def test_ordering_identity_and_murata_fixture(bundles):
+def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
     parts = {b.mpn: b for b in bundles if b.spice_models}
     for mpn, package in {
         "AO3400A": "SOT-23",
@@ -1625,7 +1539,33 @@ def test_ordering_identity_and_murata_fixture(bundles):
     assert model.subckt_name == "DLW21SN900SQ2_spice" and model.model_provenance.source_kind == "official_oem"
     assert model.model_provenance.source_path.endswith("DLW21SN900SQ2_murata_official.mod")
     if PINNED_SPICE:
-        assert choke.overall_verdict == model.verdict == Verdict.VERIFIED
+        assert choke.overall_verdict == Verdict.INCONCLUSIVE and not choke.touchstones
+        assert model.verdict == Verdict.INCONCLUSIVE
+        # Rebuild just the real pair with explicit choke limits, retaining source metadata.
+        source = Path(model.model_provenance.source_path)
+        network = source.with_name("DLW21SN900SQ2.s4p")
+        paths = {source, network}
+        (tmp_path / source.parent).mkdir(parents=True)
+        for path in paths:
+            shutil.copyfile(DATA / path, tmp_path / path)
+        index = source.with_name("touchstone_source_index.json")
+        rows = json.loads((DATA / index).read_bytes())
+        (tmp_path / index).write_text(json.dumps([row for row in rows if row["filename"] == network.name]))
+        entries = [e for e in manifest["entries"] if Path(e["relpath"]) in paths]
+        (tmp_path / "manifest.json").write_text(json.dumps(dict(entries=entries)))
+        result = build_verified_parts_library(
+            tmp_path,
+            parts_metadata={
+                source.as_posix(): dict(expected_z_cm_ohm=90, max_r_dc_ohm=0.35, test_freq_hz=1e8)
+            },
+        )
+        assert result.total_parts == result.verified_parts == 1
+        active = get_part_bundle(tmp_path / "parts_library", choke.mpn)
+        assert active.part_id == choke.part_id and not active.touchstones
+        assert active.provenance_tier == ProvenanceTier.VENDOR_VERIFIED
+        (model,) = active.spice_models
+        assert model.model_provenance == choke.spice_models[0].model_provenance
+        assert model.verdict == Verdict.VERIFIED
         assert model.ngspice_version == "ngspice-44.2"
         m = model.behavioral_measurements
         assert m["r_dc_ohm"] == pytest.approx(0.231, abs=0.005)
@@ -1636,7 +1576,7 @@ def test_ordering_identity_and_murata_fixture(bundles):
 
 
 def test_choke_qualification_bounds():
-    _, _, check = spice._fixture("choke", "X", 5, "cm_choke", "")
+    _, _, check = spice._fixture("choke", "X", 5, "cm_choke", "", expected_z_cm_ohm=90, max_r_dc_ohm=0.35)
     good = dict(r_dc_ohm=0.35, r_dc_2_ohm=0.35, z_cm_100mhz_ohm=90.0)
     assert check(good)
     for key, value in (
@@ -1699,3 +1639,804 @@ def test_ordering_metadata_is_bound_to_model_bytes(tmp_path, monkeypatch):
     index.write_text(json.dumps([row]))
     indexed = entry()
     assert (indexed.mpn, indexed.package_name, indexed.manufacturer) == ("Indexed", "SOT-89", "Indexed OEM")
+
+
+def _pins(*roles):
+    return [dict(pin_number=str(n), pin_name=name, role=name.lower()) for n, name in enumerate(roles, 1)]
+
+
+def _visual_v2(pdf, packages):
+    sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    record = dict(
+        mpn="Part1",
+        manufacturer="Maker",
+        filename_matches_content=True,
+        is_part_datasheet=True,
+        total_pages=100,
+        document_kind="hardware_design_guide",
+        engineering_notes=["Bond the exposed pad.", "RθJA = 80"],
+        packages=packages,
+    )
+    pdf.with_name("visual_metadata.json").write_text(
+        json.dumps(
+            dict(schema_version="visual_datasheet_metadata_sha256.v2", records_by_sha256={sha: record})
+        )
+    )
+    return sha
+
+
+def test_visual_v2_content_key_and_unknown_count(tmp_path):
+    p = tmp_path / "device.pdf"
+    p.write_bytes(b"fixture")
+    sha = _visual_v2(
+        p,
+        [
+            dict(
+                package_name="SOT23",
+                pin_count=None,
+                pinout=_pins("Gate", "Source", "Drain"),
+                page_citations={"pinout": [45]},
+                r_theta_ja_k_per_w=90,
+            ),
+            dict(package_name="X", dielectric_class="C0G", pin_count=None, page_citations={"data": [4]}),
+        ],
+    )
+    renamed = p.rename(tmp_path / "other.pdf")
+    s, unknown = extract_datasheet(renamed).specs
+    assert s.pdf_provenance.sha256 == sha and s.document_kind == "hardware_design_guide"
+    assert s.engineering_notes == ["Bond the exposed pad."] and s.pin_count == 3
+    assert s.pinout[0].role == "gate" and s.pages_routed == [45]
+    assert unknown.pin_count is None and unknown.dielectric_class == "C0G_NP0"
+    assert "r_theta_ja" not in s.model_dump_json()
+    sidecar = tmp_path / "visual_metadata.json"
+    obj = json.loads(sidecar.read_bytes())
+    obj["records_by_sha256"][sha]["sha256"] = "0" * 64
+    sidecar.write_text(json.dumps(obj))
+    with pytest.raises(AssumptionViolation, match="SHA-256 mismatch"):
+        extract_datasheet(renamed)
+    renamed.write_bytes(b"other")
+    assert extract_datasheet(renamed).verdict == Verdict.INCONCLUSIVE
+
+
+def test_max232_dual_ron_and_package(bundles):
+    routes = [
+        e
+        for b in bundles
+        for e in b.ibis_endpoints
+        if e.model_name == "ROUT" and e.component_name == "MAX232"
+    ]
+    assert len(routes) == 2
+    for e in routes:
+        assert e.pulldown_r_on_ohm == e.load_line_r_on_ohm == pytest.approx(87, abs=0.1)
+        assert e.pullup_r_on_ohm == pytest.approx(689, abs=0.3)
+        assert (e.r_pkg_ohm, e.l_pkg_h, e.c_pkg_f) == pytest.approx((0.0489, 1.8e-9, 0.319e-12), abs=1e-20)
+
+
+_DRIVER = """[IBIS Ver] 5.1
+[Component] alternate
+[Package]
+R_pkg 100m NA NA
+L_pkg 2nH NA NA
+C_pkg 4pF NA NA
+[Pin] signal_name model_name R_pin L_pin C_pin
+1 out TX 25m NA 1pF
+[Model] TX
+Model_type Output
+C_comp 1pF
+[Voltage Range] 3V
+[Pulldown]
+0 0
+3 .06
+[Pullup]
+0 0
+3 -.03
+[Ramp]
+dV/dt_r 1/1n
+dV/dt_f 1/2n
+[Rising Waveform]
+R_fixture = 50
+V_fixture = 0
+0 0
+1n 0.2
+2n 0.8
+4n 1
+[Falling Waveform]
+R_fixture = 50
+V_fixture = 0
+0 1
+5n 0
+[End]
+"""
+
+
+def test_binding_and_aliases_across_four_artifacts(tmp_path, monkeypatch):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "package.pdf"
+    pdf.write_bytes(b"fixture")
+    _visual_v2(
+        pdf,
+        [
+            dict(
+                package_name="SOT-23",
+                pin_count=3,
+                pinout=_pins("Gate", "Source", "Drain"),
+                page_citations={"pinout": [3]},
+                rds_on_ohm=0.1,
+            )
+        ],
+    )
+    (raw / "fet.mod").write_text(".model fet NMOS(VTO=1 KP=1)\n")
+    (raw / "driver.ibs").write_text(_DRIVER)
+    (raw / "network.s1p").write_text("# MHz S RI R 50\n1 0.1 0\n")
+    monkeypatch.setattr(ibis, "find_ibischk", lambda: None)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    identity = dict(mpn="Part1", manufacturer="Maker", package_name="SOT23")
+    metadata = {
+        "spice_fet": dict(identity, category="mosfet", lcsc_code="C4321", aliases=["old_fet"]),
+        "ibis_driver": dict(identity, ibis_component_name="alternate"),
+        "touchstone_network": identity,
+    }
+    catalog = tmp_path / "parts_library"
+    manifest = build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    (entry,) = manifest.entries
+    b = get_part_bundle(catalog, entry.part_id)
+    assert b.overall_verdict == Verdict.INCONCLUSIVE
+    assert b.engineering_notes == ["Bond the exposed pad."] and b.package_pin_map == b.datasheets[0].pinout
+    assert b.spice_models[0].pin_binding_verified
+    assert b.touchstones[0].measurement_topology == "one_port"
+    (e,) = b.ibis_endpoints
+    assert (e.r_pkg_ohm, e.l_pkg_h, e.c_pkg_f) == pytest.approx((0.025, 2e-9, 1e-12), abs=1e-20)
+    assert (e.t_rise_s, e.t_fall_s) == pytest.approx((1e-9, 3e-9), abs=1e-16)
+    assert (e.pulldown_r_on_ohm, e.pullup_r_on_ohm) == pytest.approx((50, 100))
+    for alias in ["datasheet_package", "spice_fet", "ibis_driver", "touchstone_network", "old_fet", "C4321"]:
+        assert alias in b.aliases and get_part_bundle(catalog, alias.swapcase()) == b
+        assert query_parts(catalog, search=alias) == [entry]
+    assert (
+        build_verified_parts_library(tmp_path, parts_metadata=dict(reversed(list(metadata.items()))))
+        == manifest
+    )
+    metadata["spice_fet"]["package_name"] = "SOIC8"
+    assert build_verified_parts_library(tmp_path, parts_metadata=metadata).total_parts == 2
+    with pytest.raises(KeyError):
+        get_part_bundle(catalog, "Part1")
+
+
+@pytest.mark.parametrize(
+    "device,roles,order,numbers",
+    [
+        ("NMOS", ["gate", "source", "drain"], "DGS", ["3", "1", "2"]),
+        ("PNP", ["base", "emitter", "collector"], "CBE", ["3", "1", "2"]),
+        ("D", ["cathode", "anode"], "AK", ["2", "1"]),
+    ],
+)
+def test_model_physical_pin_binding(tmp_path, monkeypatch, device, roles, order, numbers):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    path = tmp_path / "part.mod"
+    path.write_text(f".model part {device}\n")
+    pins = _pins(*roles)
+    s = qualify_spice(path, package_pin_map=pins)
+    assert s.subckt_terminals == list(order) and s.pin_binding_verified
+    assert [b.package_pin_numbers for b in s.pin_bindings] == [[n] for n in numbers]
+    assert not qualify_spice(path, package_pin_map=pins, pin_count=8).pin_binding_verified
+    pins[-1]["pin_number"] = "1"
+    assert not qualify_spice(path, package_pin_map=pins).pin_binding_verified
+
+
+def test_parallel_pads_numeric_terminals_and_units(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    p = tmp_path / "part.lib"
+    p.write_text(".SUBCKT fet G D\n+ S PARAMS: rs=0.1\n.ends\n")
+    pins = _pins("Source", "Source", "Source", "Gate", "Drain", "Drain", "Drain", "Drain")
+    s = qualify_spice(p, package_pin_map=pins, category="mosfet")
+    assert s.subckt_terminals == ["G", "D", "S"] and s.pin_binding_verified
+    assert s.pin_bindings[1].package_pin_numbers == ["5", "6", "7", "8"]
+    p.write_text(".subckt fet 4 1 2\n.ends\n")
+    assert not qualify_spice(p, package_pin_map=pins, category="mosfet").pin_binding_verified
+    assert qualify_spice(
+        p, package_pin_map=pins, category="mosfet", terminal_roles={"4": "drain", "1": "gate", "2": "source"}
+    ).pin_binding_verified
+    p.write_text(".subckt amp IN+ IN- VCC VEE OUT\n.ends\n")
+    pins = _pins("IN+", "IN-", "OUT", "VCC", "VEE", "IN+", "IN-", "OUT")
+    assert not qualify_spice(p, package_pin_map=pins, category="opamp").pin_binding_verified
+    for pin in pins[5:]:
+        pin["unit_index"] = 2
+    result = qualify_spice(p, package_pin_map=pins, category="opamp")
+    assert result.pin_binding_verified and len(result.pin_bindings) == 10
+    assert result.pin_bindings[-1].package_pin_numbers == ["8"]
+    p.write_text(".model pair D\n")
+    pins = _pins("Anode", "Cathode", "Anode")
+    assert not qualify_spice(p, package_pin_map=pins).pin_binding_verified
+    pins[-1]["unit_index"] = 2
+    assert qualify_spice(p, package_pin_map=pins).pin_binding_verified
+
+
+def test_choke_and_semiconductor_metadata():
+    assert spice._fixture("coil", "X", 5, "cm_choke", "") is None
+    _, _, accept = spice._fixture(
+        "coil", "X", 5, "cm_choke", "", expected_z_cm_ohm=120, test_freq_hz=2e8, max_r_dc_ohm=0.6
+    )
+    assert accept(dict(r_dc_ohm=0.5, r_dc_2_ohm=0.5, z_cm_ohm=120))
+    assert not accept(dict(r_dc_ohm=0.5, r_dc_2_ohm=0.5, z_cm_ohm=79))
+    deck, _, check = spice._fixture("d", "D", 2, "diode", "", if_test_a=0.05, vf_max_v=0.8)
+    assert "If 0 f 0.05" in deck and not check(dict(vf_v=0.81, reverse_a=0))
+    deck, _, check = spice._fixture("fet", "PMOS", 3, "mosfet", "", vgs_test_v=4.5, rds_on_max_ohm=0.5)
+    assert "Vg g 0 -4.5" in deck and not check(dict(threshold_v=-1, on_v=-0.01, off_a=0))
+    _, _, check = spice._fixture("q", "NPN", 3, "bjt", "", beta_max=80)
+    assert not check(dict(supply_a=-0.01, base_v=0.7))
+    deck, _, _ = spice._fixture(
+        "reg", "X", 3, "ldo_reg", "", expected_voltage_v=5, vin_v=9, load_current_a=0.1
+    )
+    assert "R2 out2 0 50.0" in deck
+
+
+@live_spice
+def test_choke_120_live(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / "coil.mod").write_text(""".subckt coil 1 2 3 4 5
+R1 1 a .4
+L1 a 2 191n
+R2 3 b .4
+L2 b 4 191n
+.ends
+""")
+    meta = {
+        "spice_coil": dict(category="cm_choke", expected_z_cm_ohm=120, test_freq_hz=2e8, max_r_dc_ohm=0.5)
+    }
+    build_verified_parts_library(tmp_path, parts_metadata=meta)
+    b = get_part_bundle(tmp_path / "parts_library", "spice_coil")
+    (s,) = b.spice_models
+    assert s.verdict == Verdict.VERIFIED
+    assert s.behavioral_measurements["z_cm_ohm"] == pytest.approx(120, rel=0.01)
+    assert not s.pin_binding_verified and any("pin_binding_unverified" in note for note in b.notes)
+
+
+@pytest.mark.parametrize(
+    "header,mode,bias,temp,material",
+    [
+        (
+            "Measured in Series Mode Connection\n!Operation Temp=25[degC], DC Bias Voltage=0[V] X7R",
+            "two_port_series_thru",
+            0,
+            25,
+            "X7R",
+        ),
+        (
+            "VNA shunt-thru, DC bias: -500mV Temperature: -40 °C C0G/NP0",
+            "two_port_shunt_thru",
+            -0.5,
+            -40,
+            "C0G_NP0",
+        ),
+        ("Series  \t\n!Temperature: 27 C", "two_port_series_thru", None, 27, "na"),
+        ("Shunt\r\n!Bias: 0 V", "two_port_shunt_thru", 0, None, "na"),
+        ("Series\n!Shunt\n!conflict", "unspecified", None, None, "na"),
+        ("no topology", "unspecified", None, None, "na"),
+    ],
+)
+def test_touchstone_header_metadata(tmp_path, header, mode, bias, temp, material):
+    path = tmp_path / "part.s2p"
+    path.write_text(f"!{header}\n# MHz S RI R 50\n1 0 0 0.5 0 0.5 0 0 0\n")
+    s = qualify_touchstone(path)
+    assert (s.measurement_topology, s.dc_bias_v, s.temp_c, s.dielectric_class) == (mode, bias, temp, material)
+
+
+def test_multiport_and_quarantine(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    for n in (6, 12):
+        (raw / f"net{n}.s{n}p").write_text("# MHz S RI R 50\n1 " + "0 0 " * (n * n) + "\n")
+    meta = {}
+    for i, name in enumerate(["SOT23-5M", "libv2_ic_active_unknown_x", "L4.3-W2.6-X", "100nF"]):
+        (raw / f"stub{i}.s1p").write_text("# MHz S RI R 50\n1 0 0\n")
+        meta[f"touchstone_stub{i}"] = dict(mpn=name, category="ic_active")
+    manifest = build_verified_parts_library(tmp_path, parts_metadata=meta)
+    assert manifest.inconclusive_parts == 4
+    for key in meta:
+        b = get_part_bundle(tmp_path / "parts_library", key)
+        assert any("quarantine" in n for n in b.notes)
+    for n in (6, 12):
+        s = get_part_bundle(tmp_path / "parts_library", f"net{n}").touchstones[0]
+        assert s.port_count == n and s.measurement_topology == "multi_port_coupled"
+
+
+def test_live_canonical_orders_have_isolated_package_ratings(catalog):
+    with pytest.raises(KeyError, match="found 4"):
+        get_part_bundle(catalog, "SN74LVC1T45")
+    with pytest.raises(KeyError, match="found 0"):
+        get_part_bundle(catalog, "datasheet_SN74LVC1T45_TI_ref")
+    level = get_part_bundle(catalog, "SN74LVC1T45:DCK")
+    assert level == get_part_bundle(catalog, "alt_lvl_sn74lvc1t45dckr")
+    assert level == get_part_bundle(catalog, "datasheet_SN74LVC1T45_TI_ref:DCK")
+    assert level.mpn == "SN74LVC1T45DCKR" and level.ibis_endpoints
+    (sheet,) = level.datasheets
+    assert sheet.package_name == "DCK" and sheet.r_theta_jb_k_per_w == 72
+    choke = get_part_bundle(catalog, "murata_cm_choke_dlw21sn900sq2l_spice")
+    assert choke == get_part_bundle(catalog, "DLW21SN900SQ2L")
+    assert not choke.touchstones and choke.spice_models and choke.overall_verdict == Verdict.INCONCLUSIVE
+
+
+def test_long_pdf_visual_sampling_and_no_guessed_count(tmp_path, monkeypatch):
+    from scripts import luna_pdf_reader as reader
+
+    image = tmp_path / "stub.png"
+    reader.Image.new("RGB", (10, 10)).save(image)
+    samples = []
+
+    def render(pdf_path, pages, dpi, out_dir):
+        samples.append((dpi, pages))
+        return [(n, image) for n in pages]
+
+    monkeypatch.setattr(reader, "_render_pages", render)
+    monkeypatch.setattr(reader, "_pdf_page_count", lambda p: 300)
+
+    outline = """
+    <outline><item page="8">Pin Configuration</item>
+    <item page="137">Absolute Maximum Ratings</item>
+    <item page="139">Thermal Information</item>
+    <item page="299">Mechanical Drawing</item></outline>
+    """
+
+    def read_outline(cmd, **kwargs):
+        assert cmd[0] == "pdftohtml"
+        return subprocess.CompletedProcess(cmd, 0, stdout=outline)
+
+    monkeypatch.setattr(subprocess, "run", read_outline)
+    calls = []
+
+    def luna(images, schema, prompt, work_dir, timeout_s):
+        if schema is reader._LONG_PICK_SCHEMA:
+            assert len(images) == 8 and schema["properties"]["thermal"]["maxItems"] == 10
+            with reader.Image.open(images[0]) as im:
+                assert im.size == (2240, 2880)
+            assert "137" in prompt and "139" in prompt
+            return dict(overview=list(range(2, 12)), thermal=[140], mechanical=[300])
+        assert schema is reader.EXTRACT_SCHEMA and timeout_s == 240
+        calls.append(prompt)
+        if len(calls) == 1:
+            assert "pinout" in prompt and len(images) == 10
+            return dict(
+                mpn="switch",
+                packages=[
+                    dict(package_name="X", pin_count=None, cited_pages=[8]),
+                    dict(package_name="Y", pinout=_pins("Gate", "Source"), cited_pages=[1]),
+                ],
+            )
+        if len(calls) == 2:
+            assert "R_theta_JC_bot" in prompt and "Psi_JB" in prompt
+            return dict(
+                packages=[
+                    dict(package_name="Y", r_theta_jb_k_per_w=12, cited_pages=[139]),
+                    dict(package_name="x", r_theta_jc_bot_k_per_w=3, tj_max_c=150, cited_pages=[137, 139]),
+                ]
+            )
+        assert "L x W x H" in prompt
+        return dict(
+            packages=[
+                dict(
+                    package_name="X", body_width_mm=2, body_length_mm=3, height_max_mm=1.2, cited_pages=[299]
+                )
+            ]
+        )
+
+    monkeypatch.setattr(reader, "_call_luna", luna)
+    pdf = tmp_path / "manual.pdf"
+    pdf.write_bytes(b"manual")
+    sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    result = reader.extract_one_pdf(pdf, "12P", sha)
+    assert len(calls) == 3 and result["mpn"] == "switch"
+    assert samples[0][0] == 90 and len(set(samples[0][1])) == 128 and samples[0][1][-1] == 300
+    assert samples[1] == (180, list(range(1, 11)))
+    assert samples[2:] == [(180, [137, 139, 140]), (180, [299, 300])]
+    (tmp_path / "visual_metadata.json").write_text(
+        json.dumps(
+            dict(schema_version="visual_datasheet_metadata_sha256.v2", records_by_sha256={sha: result})
+        )
+    )
+    x, y = extract_datasheet(pdf).specs
+    assert x.pin_count is None and x.pages_routed == [8, 137, 139, 299]
+    assert x.r_theta_jc_bot_k_per_w == 3 and x.tj_max_k == 423.15 and x.r_theta_jb_k_per_w is None
+    assert (x.body_length_nm, x.body_width_nm, x.height_nm) == (3000000, 2000000, 1200000)
+    assert y.pages_routed == [1, 139] and y.r_theta_jb_k_per_w == 12 and y.height_nm is None
+    assert y.pin_count == 2 and len(y.pinout) == 2
+
+
+def test_luna_refresh_flags(tmp_path, monkeypatch):
+    from scripts import luna_pdf_reader as reader
+
+    export = tmp_path / "parts.json"
+    export.write_text('{"parts":[]}')
+    out = tmp_path / "visual_metadata.json"
+    records = {}
+    for name, pages in (("short", 64), ("long", 65), ("bad", 0), ("new", None)):
+        pdf = tmp_path / f"{name}.pdf"
+        pdf.write_bytes(name.encode())
+        if pages is not None:
+            records[hashlib.sha256(pdf.read_bytes()).hexdigest()] = dict(
+                total_pages=pages, corrupt_pdf=not pages
+            )
+    out.write_text(
+        json.dumps(dict(schema_version="visual_datasheet_metadata_sha256.v2", records_by_sha256=records))
+    )
+    calls = []
+
+    def fake(pdf, hint, sha):
+        calls.append(pdf.stem)
+        return dict(
+            sha256=sha,
+            mpn="test",
+            manufacturer="test",
+            packages=[],
+            engineering_notes=[],
+            filename_matches_content=True,
+            total_pages=2,
+        )
+
+    monkeypatch.setattr(reader, "extract_one_pdf", fake)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "reader",
+            "--ulgp-export",
+            str(export),
+            "--assets-dir",
+            str(tmp_path),
+            "--out",
+            str(out),
+            "--retry-missing",
+            "--upgrade-long-pdfs",
+            "--workers",
+            "1",
+        ],
+    )
+    assert reader.main() == 0 and sorted(calls) == ["bad", "long", "new"]
+
+
+def test_package_metadata_applies_to_all_models_independent_of_order(tmp_path, monkeypatch):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    identity = dict(manufacturer="Maker", mpn="Pair", package_name="SOIC-8")
+    for name in ("first", "last"):
+        (raw / f"{name}.lib").write_text(f".model {name} D\n")
+    pins = _pins("anode", "cathode")
+    for key in ("spice_first", "spice_last"):
+        metadata = {"spice_first": identity.copy(), "spice_last": identity.copy()}
+        metadata[key]["package_pin_map"] = pins
+        build_verified_parts_library(tmp_path, parts_metadata=metadata)
+        b = get_part_bundle(tmp_path / "parts_library", "Pair")
+        assert len(b.spice_models) == 2 and not any(s.pin_binding_verified for s in b.spice_models)
+        for row in metadata.values():
+            row["package_name"] = "SOD-123"
+        build_verified_parts_library(tmp_path, parts_metadata=metadata)
+        b = get_part_bundle(tmp_path / "parts_library", "Pair")
+        assert all(s.pin_binding_verified for s in b.spice_models)
+    metadata["spice_first"]["package_pin_map"] = _pins("cathode", "anode")
+    with pytest.raises(ValueError, match="Conflicting package pin maps"):
+        build_verified_parts_library(tmp_path, parts_metadata=metadata)
+
+
+def test_split_sheet_verdict_and_quarantine(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "multi.pdf"
+    pdf.write_bytes(b"devices")
+    pins = _pins("Gate", "Source")
+    pins[0]["pin_number"], pins[1]["pin_number"] = " A1", "a1 "
+    sha = _visual_v2(
+        pdf,
+        [
+            dict(package_name="X", pinout=pins, page_citations={"pins": [2]}, engineering_notes=None),
+            dict(package_name="Y", pinout=_pins("Gate"), page_citations={"pins": [3]}, rds_on_ohm=0.1),
+        ],
+    )
+    catalog = tmp_path / "parts_library"
+    build_verified_parts_library(tmp_path)
+    held = get_part_bundle(catalog, "Part1:X")
+    good = get_part_bundle(catalog, "Part1:Y")
+    assert held.overall_verdict == Verdict.INCONCLUSIVE and not held.package_pin_map
+    assert held.provenance_tier == ProvenanceTier.EXPLICIT_HOLD and not held.engineering_notes
+    assert good.overall_verdict == Verdict.VERIFIED and good.package_pin_map
+    assert good.provenance_tier == ProvenanceTier.DATASHEET_EXTRACTED
+    rows = [{}, {"rds_on_max_ohm": 0.12}]
+    pipeline._package_evidence([good], rows)
+    assert [row["rds_on_max_ohm"] for row in rows] == [0.2, 0.12]
+
+    dirty = {"datasheet_multi": dict(mpn="2.2μF", category="ic_active")}
+    assert build_verified_parts_library(tmp_path, parts_metadata=dirty).inconclusive_parts == 2
+    assert pipeline._dirty("2.2µF", "id", "ic_active")
+    sidecar = raw / "visual_metadata.json"
+    data = json.loads(sidecar.read_bytes())
+    data["records_by_sha256"][sha]["filename_matches_content"] = False
+    sidecar.write_text(json.dumps(data))
+    manifest = build_verified_parts_library(tmp_path, parts_metadata=dirty)
+    assert manifest.failed_parts == 2 and all(
+        e.provenance_tier == ProvenanceTier.EXPLICIT_HOLD for e in manifest.entries
+    )
+
+
+def test_visual_non_datasheet_c0g_and_nullable_notes(tmp_path):
+    pdf = tmp_path / "guide.pdf"
+    pdf.write_bytes(b"guide")
+    sha = _visual_v2(pdf, [dict(package_name="D", engineering_notes=None, page_citations={"p": [2]})])
+    sidecar = tmp_path / "visual_metadata.json"
+    data = json.loads(sidecar.read_bytes())
+    record = data["records_by_sha256"][sha]
+    record.update(dielectric_class="C0G", engineering_notes=None)
+    for is_part in (False, True):
+        record["is_part_datasheet"] = is_part
+        sidecar.write_text(json.dumps(data))
+        (spec,) = extract_datasheet(pdf).specs
+        assert spec.dielectric_class == "C0G_NP0" and spec.engineering_notes == []
+
+
+def test_unresolved_ibis_and_split_aliases(tmp_path, monkeypatch):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "multi.pdf"
+    pdf.write_bytes(b"devices")
+    _visual_v2(pdf, [dict(package_name=name, page_citations={"p": [1]}) for name in ("X", "Y")])
+    (raw / "driver.ibs").write_text(_DRIVER.replace("alternate", "Part1_X"))
+    monkeypatch.setattr(ibis, "find_ibischk", lambda: None)
+    metadata = {
+        "ibis_driver": dict(manufacturer="Maker", mpn="Part1XR", ibis_component_name="Part1_X"),
+        "datasheet_multi": dict(package_pin_map=_pins("Gate"), aliases=["family"]),
+    }
+    catalog = tmp_path / "parts_library"
+    assert pipeline._key("Maker", "Part1XR", "  UnKnown ") is None
+    assert build_verified_parts_library(tmp_path, parts_metadata=metadata).total_parts == 3
+    assert get_part_bundle(catalog, "family:X").package_name == "X"
+    assert not get_part_bundle(catalog, "Part1XR").datasheets
+    with pytest.raises(KeyError, match="found 2"):
+        get_part_bundle(catalog, "Part1")
+    metadata["ibis_driver"]["package_name"] = "SOT23"
+    assert build_verified_parts_library(tmp_path, parts_metadata=metadata).total_parts == 2
+    attached = get_part_bundle(catalog, "Part1:X")
+    assert attached == get_part_bundle(catalog, "family:X") == get_part_bundle(catalog, "datasheet_multi:X")
+    assert attached.ibis_endpoints and attached.package_name == "SOT23"
+    assert not attached.package_pin_map and attached.datasheets[0].package_name == "X"
+    assert get_part_bundle(catalog, "Part1").package_name == "Y"
+    for alias in ("datasheet_multi", "family", "multi.pdf"):
+        with pytest.raises(KeyError, match="found 0"):
+            get_part_bundle(catalog, alias)
+
+
+def test_alias_and_mpn_matches_are_unioned_by_id(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    for name in ("A", "B"):
+        (raw / f"{name}.s1p").write_text("# MHz S RI R 50\n1 0 0\n")
+    build_verified_parts_library(
+        tmp_path,
+        parts_metadata={
+            "touchstone_A": dict(mpn="AA", aliases=["aa", "BB"]),
+            "touchstone_B": dict(mpn="bb"),
+        },
+    )
+    assert get_part_bundle(tmp_path / "parts_library", "aa").part_id == "touchstone_A"
+    with pytest.raises(KeyError, match="found 2"):
+        get_part_bundle(tmp_path / "parts_library", "bB")
+
+
+def test_unknown_terminal_role_is_a_metadata_error(tmp_path):
+    model = tmp_path / "diode.lib"
+    model.write_text(".subckt d 1 2\n.ends\n")
+    with pytest.raises(ValueError, match="Unrecognized terminal_roles"):
+        qualify_spice(model, category="diode", terminal_roles={"1": "anode", "2": "cathod"})
+
+
+def test_shunt_divider_requires_both_voltage_and_reference_current():
+    deck, probes, accept = spice._fixture("dut", "X", 3, "shunt_ref", "", expected_voltage_v=2.5)
+    assert "Rtop0 out0 div0 10k\nRbot0 div0 0 10k" in deck
+    assert "Vref0 div0 ref0 0" in deck and probes["iref0_a"] == "i(vref0)"
+    good = dict(vout_v=5, vout_high_v=5, iref0_a=2e-6, iref1_a=-2e-6, ik0_a=0.002, ik1_a=0.004)
+    assert accept(good)
+    for update in (
+        dict(vout_v=2.5),
+        dict(vout_high_v=12.1),
+        dict(iref0_a=50e-6),
+        dict(iref1_a=-50e-6),
+        dict(ik0_a=2e-6),
+    ):
+        assert not accept(good | update)
+
+
+@live_spice
+def test_tl431_numeric_k_ref_swap(tmp_path):
+    model = tmp_path / "shunt.lib"
+    for k, ref, verdict in [(1, 3, Verdict.VERIFIED), (3, 1, Verdict.FAILED)]:
+        model.write_text(f".subckt TL431 1 2 3\nVb b 2 2.495\nG1 {k} 2 {ref} b 1\n.ends\n")
+        result = qualify_spice(model, category="shunt_ref", expected_voltage_v=2.495)
+        assert result.verdict == verdict
+        m = result.behavioral_measurements
+        if verdict == Verdict.VERIFIED:
+            assert m["vout_v"] == pytest.approx(4.99, rel=0.01) and abs(m["iref0_a"]) < 50e-6
+        else:
+            assert abs(m["iref0_a"]) >= 50e-6
+
+
+@live_spice
+def test_verified_spice_isolated_from_failed_network(tmp_path):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    catalog = tmp_path / "parts_library"
+    (raw / "diode.mod").write_text(".model diode D\n")
+    network = raw / "bad.s1p"
+    network.write_text("# MHz S RI R 50\n1 1.1 0\n")
+    identity = dict(mpn="D1", manufacturer="Maker", package_name="SOD-123")
+    metadata = {"spice_diode": identity, "touchstone_bad": dict(identity, aliases=["bad_net"])}
+    manifest = build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    assert manifest.total_parts == manifest.verified_parts == 1
+    assert query_parts(catalog, has_spice=True, has_touchstone=False) == manifest.entries
+    b = get_part_bundle(catalog, "spice_diode")
+    assert b.spice_models[0].verdict == b.overall_verdict == Verdict.VERIFIED
+    assert not b.touchstones and "bad_net" not in b.aliases
+    path = catalog / "quarantine_manifest.json"
+    (entry,) = json.loads(path.read_bytes())["entries"]
+    assert entry == dict(
+        part_id="touchstone_bad",
+        mpn="D1",
+        modality="touchstone",
+        source_path="raw_models/bad.s1p",
+        sha256=hashlib.sha256(network.read_bytes()).hexdigest(),
+        reason="Non-passive network",
+    )
+    # If both fail, the catalog itself carries both failures and no stale quarantine.
+    (raw / "diode.mod").write_text(".model diode D\n.control\n.endc\n")
+    assert build_verified_parts_library(tmp_path, parts_metadata=metadata).failed_parts == 1
+    failed = get_part_bundle(catalog, "D1")
+    assert failed.touchstones and failed.spice_models and failed.overall_verdict == Verdict.FAILED
+    assert json.loads(path.read_bytes())["entries"] == []
+
+
+@pytest.mark.parametrize("tj_c", [-40, 0, 326.85])
+def test_luna_short_pdf_numeric_sanitization(tmp_path, monkeypatch, tj_c):
+    from scripts import luna_pdf_reader as reader
+
+    monkeypatch.setattr(reader, "_pdf_page_count", lambda path: 32)
+    monkeypatch.setattr(reader, "_make_contact_sheets", lambda *args: [tmp_path / "image"])
+    monkeypatch.setattr(reader, "_render_pages", lambda path, pages, **kw: [(p, path) for p in pages])
+    calls = []
+
+    def luna(images, schema, prompt, work_dir, timeout_s):
+        if schema is reader.PAGE_PICK_SCHEMA:
+            return dict(pages=[2, 32])
+        calls.append(prompt)
+        return dict(
+            packages=[
+                dict(
+                    package_name="P",
+                    pin_count=0,
+                    cited_pages=[2],
+                    tj_max_c=tj_c,
+                    operating_temp_min_c=-40,
+                    operating_temp_max_c=0,
+                    max_voltage_v=-1,
+                    max_current_a=0,
+                    rds_on_ohm=False,
+                    r_theta_jc_bot_k_per_w=-2,
+                    r_theta_jc_top_k_per_w=float("nan"),
+                    psi_jb_k_per_w=float("inf"),
+                    psi_jt_k_per_w=3,
+                    height_max_mm=0,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(reader, "_call_luna", luna)
+    rec = reader.extract_one_pdf(tmp_path / "short.pdf", "P", "0" * 64)
+    assert len(calls) == 1
+    assert rec["packages"] == [
+        dict(
+            package_name="P",
+            pin_count=None,
+            pinout=[],
+            dielectric_class="na",
+            page_citations={"visual_luna": [2]},
+            operating_temp_min_k=233.15,
+            operating_temp_max_k=273.15,
+            psi_jt_k_per_w=3,
+        )
+    ]
+
+
+def test_luna_visual_toc_fallback_and_per_pass_citations(tmp_path, monkeypatch):
+    from scripts import luna_pdf_reader as reader
+
+    monkeypatch.setattr(reader, "_pdf_page_count", lambda path: 33)
+    monkeypatch.setattr(reader, "_bookmark_pages", lambda *a: {})
+    monkeypatch.setattr(reader, "_make_contact_sheets", lambda *a: [])
+    monkeypatch.setattr(reader, "_render_pages", lambda path, pages, **kw: [(p, path) for p in pages])
+
+    def luna(images, schema, prompt, work_dir, timeout_s):
+        if schema is reader._LONG_PICK_SCHEMA:
+            assert "front matter" in prompt and len(images) == 4
+            return dict(overview=[2], thermal=[16], mechanical=[32])
+        return dict(packages=[dict(package_name="P", cited_pages=[2])])
+
+    monkeypatch.setattr(reader, "_call_luna", luna)
+    with pytest.raises(ValueError, match="Missing rendered-page citations"):
+        reader.extract_one_pdf(tmp_path / "long.pdf", "P", "0" * 64)
+    with pytest.raises(ValueError, match="Conflicting pin_count"):
+        reader._merge_packages({}, [dict(package_name="P", pin_count=4), dict(package_name="p", pin_count=8)])
+
+
+def test_luna_thermal_refresh_targets_missing_long_packages(tmp_path, monkeypatch):
+    from scripts import luna_pdf_reader as reader
+
+    export = tmp_path / "parts.json"
+    export.write_text('{"parts":[]}')
+    out = tmp_path / "visual_metadata.json"
+    records = {}
+    for name, pages, packages in [
+        ("short", 32, [{}]),
+        ("long", 33, [{"tj_max_k": 423.15}]),
+        ("empty", 40, []),
+        ("mixed", 60, [{"r_theta_jb_k_per_w": 2}, {}]),
+        ("covered", 80, [{"psi_jt_k_per_w": 1}]),
+    ]:
+        pdf = tmp_path / f"{name}.pdf"
+        pdf.write_bytes(name.encode())
+        records[hashlib.sha256(pdf.read_bytes()).hexdigest()] = dict(total_pages=pages, packages=packages)
+    out.write_text(
+        json.dumps(dict(schema_version="visual_datasheet_metadata_sha256.v2", records_by_sha256=records))
+    )
+    calls = []
+
+    def fake(pdf, hint, sha):
+        calls.append(pdf.stem)
+        return dict(
+            sha256=sha,
+            mpn="test",
+            manufacturer="test",
+            packages=[],
+            engineering_notes=[],
+            filename_matches_content=True,
+            total_pages=records[sha]["total_pages"],
+        )
+
+    monkeypatch.setattr(reader, "extract_one_pdf", fake)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "reader",
+            "--ulgp-export",
+            str(export),
+            "--assets-dir",
+            str(tmp_path),
+            "--out",
+            str(out),
+            "--upgrade-thermal-long-pdfs",
+            "--workers",
+            "1",
+        ],
+    )
+    assert reader.main() == 0 and sorted(calls) == ["empty", "long", "mixed"]
+
+
+@pytest.mark.parametrize("read_failed", [False, True])
+def test_split_local_failure_vs_document_failure(tmp_path, monkeypatch, read_failed):
+    from dataclasses import replace
+
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    pdf = raw / "split.pdf"
+    pdf.write_bytes(b"split")
+    _visual_v2(pdf, [dict(package_name=name, page_citations={"p": [1]}) for name in ("X", "Y")])
+    sheet = extract_datasheet(pdf)
+    good, bad = sheet.specs
+    mixed = replace(
+        sheet, read_failed=read_failed, specs=[good, bad.model_copy(update={"verdict": Verdict.FAILED})]
+    )
+    monkeypatch.setattr(pipeline, "extract_datasheet", lambda *args, **kwargs: mixed)
+    build_verified_parts_library(tmp_path)
+    catalog = tmp_path / "parts_library"
+    assert get_part_bundle(catalog, "Part1:Y").overall_verdict == Verdict.FAILED
+    x = get_part_bundle(catalog, "Part1:X")
+    assert x.overall_verdict == (Verdict.FAILED if read_failed else Verdict.VERIFIED)
+    assert x.provenance_tier == (
+        ProvenanceTier.EXPLICIT_HOLD if read_failed else ProvenanceTier.DATASHEET_EXTRACTED
+    )

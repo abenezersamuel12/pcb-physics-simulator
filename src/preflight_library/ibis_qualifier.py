@@ -324,6 +324,42 @@ _TERMINATION_RESISTORS = {"rgnd", "rpower", "rac"}
 _TERMINATION_ELEMENTS = _TERMINATION_RESISTORS | {"power clamp", "gnd clamp"}
 
 
+def _transition(blocks, rising):
+    """First 20%-80% crossing pair of the first usable typical fixture."""
+    for key, _, rows in blocks:
+        if key != ("rising waveform" if rising else "falling waveform"):
+            continue
+        wave = _table(rows)
+        if len(wave) < 2 or np.any(np.diff(wave[:, 0]) <= 0):
+            continue
+        t, v = wave.T
+        swing = v[-1] - v[0]
+        if (swing if rising else -swing) <= 0:
+            continue
+        level = (v - v[0]) / swing
+
+        def crossing(fraction):
+            i = np.flatnonzero(level >= fraction)[0]
+            return np.interp(fraction, level[i - 1 : i + 1], t[i - 1 : i + 1])
+
+        duration = float(crossing(0.8) - crossing(0.2))
+        if duration > 0:
+            return duration
+    return None
+
+
+_RLC = {"r": "r_pkg_ohm", "l": "l_pkg_h", "c": "c_pkg_f"}
+
+
+def _parasitics(pairs):
+    result = {}
+    for column, value in pairs:
+        col = column.lower()
+        if col in {f"{k}_{suffix}" for k in _RLC for suffix in ("pkg", "pin")} and value.upper() != "NA":
+            result[_RLC[col[0]]] = _number(value)
+    return result
+
+
 def _electrical(blocks):
     attrs = {}
     for row in blocks[0][2]:
@@ -368,7 +404,7 @@ def _electrical(blocks):
         and _leakage_only(tables["power clamp"], power_ref)
     ):
         clamps["power clamp"] = True
-    ron = None
+    ron = down = up = None
     valid = bool(cap and cap > 1e-18) and all(clamps.values())
     failed = (cap is not None and cap < 0) or any(result is False for result in clamps.values())
     if direction in ("output", "io"):
@@ -404,6 +440,10 @@ def _electrical(blocks):
         c_comp_f=cap if cap and cap > 0 else None,
         power_clamp_vcc_minus_vpin_verified=clamps.get("power clamp") is True,
         load_line_r_on_ohm=ron,
+        pulldown_r_on_ohm=down,
+        pullup_r_on_ohm=up,
+        t_rise_s=_transition(blocks, True),
+        t_fall_s=_transition(blocks, False),
         vi_vt_consistency_passed=valid and not failed,
     )
 
@@ -443,11 +483,20 @@ def qualify_ibis(
     *,
     mpn: str | None = None,
     package_name: str | None = None,
+    ibis_component_name: str | None = None,
 ) -> list[IbisEndpointSpec]:
     path = Path(path)
     raw, source = read_source(path, provenance)
     blocks = _sections(raw.decode("latin1"))
-    target = _select_component([a[0] for k, a, _ in blocks if k == "component"], mpn, package_name)
+    names = [a[0] for k, a, _ in blocks if k == "component"]
+    if ibis_component_name is None:
+        target = _select_component(names, mpn, package_name)
+    else:
+        if names.count(ibis_component_name) != 1:
+            raise ValueError(f"Expected one IBIS component named {ibis_component_name!r}")
+        target = ibis_component_name
+    package = {}
+    pin_rlc = {}
     headers = {k: a[0] for k, a, _ in blocks if a}
     filename = headers.get("file name", path.name)
     check = _check(raw, source, filename if "__ibis__" in path.name else path.name)
@@ -464,6 +513,8 @@ def qualify_ibis(
     for i, (key, args, rows) in enumerate(blocks):
         if key == "component":
             component = args[0]
+        elif key == "package" and component == target:
+            package = _parasitics((row[0], row[1]) for row in rows if len(row) >= 2)
         elif key in ("pin", "series pin mapping", "diff pin", "series switch groups") and component != target:
             continue
         elif key in ("pin", "series pin mapping"):
@@ -473,6 +524,7 @@ def qualify_ibis(
                 label = ":".join(row[:2]) if key == "pin" else "->".join(row[:2])
                 if key == "pin":
                     signal_pins.add((component, row[0]))
+                    pin_rlc[label] = _parasitics(zip(args[2:] or ("R_pin", "L_pin", "C_pin"), row[3:]))
                 group = row[3] if key == "series pin mapping" and len(row) > 3 else None
                 pins.append((component, label, row[2], group))
         elif key == "diff pin":
@@ -532,6 +584,7 @@ def qualify_ibis(
                     model_name=name,
                     **check,
                     **electrical,
+                    **(package | pin_rlc.get(pin, {})),
                     verdict=verdict,
                 )
             )

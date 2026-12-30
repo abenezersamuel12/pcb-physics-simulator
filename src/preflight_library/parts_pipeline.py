@@ -12,8 +12,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.errors import InfraViolation, InfraViolationCode, ProvenanceTier, Verdict
-from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest, SourceProvenance
-from .datasheet_b2 import extract_datasheet
+from schemas.part_bundle import (
+    PartBundle,
+    PartCatalogEntry,
+    PartCatalogManifest,
+    SourceProvenance,
+    PackagePinSpec,
+)
+from .datasheet_b2 import extract_datasheet, visual_sidecar
 from .ibis_qualifier import qualify_ibis
 from .parts_query import unique_keys
 from .spice_qualifier import qualify_spice
@@ -22,7 +28,7 @@ from .touchstone_qualifier import qualify_touchstone
 _GROUPS = (
     ("spice", "spice_models", {".lib", ".cir", ".mod"}),
     ("ibis", "ibis_endpoints", {".ibs"}),
-    ("touchstone", "touchstones", {".s1p", ".s2p", ".s3p", ".s4p"}),
+    ("touchstone", "touchstones", {f".s{n}p" for n in range(1, 13)}),
     ("datasheet", "datasheets", {".pdf"}),
 )
 
@@ -49,11 +55,37 @@ class _PartMetadata(BaseModel):
     breakdown_sweep_v: float | None = Field(None, gt=1.2, le=200)
     bidirectional: bool | None = None
     entry_symbol: str | None = None
+    ibis_component_name: str | None = None
+    aliases: list[str] | None = None
+    lcsc_code: str | None = None
+    lcsc_id: str | None = None
+    legacy_id: str | None = None
+    package_pin_map: list[PackagePinSpec] | None = None
+    pinout: list[PackagePinSpec] | None = None
+    terminal_roles: dict[str, str] | None = None
+    pin_count: int | None = Field(None, gt=0)
+    expected_z_cm_ohm: float | None = Field(None, gt=0)
+    test_freq_hz: float | None = Field(None, gt=0)
+    max_r_dc_ohm: float | None = Field(None, gt=0)
+    vgs_test_v: float | None = None
+    rds_on_max_ohm: float | None = Field(None, gt=0)
+    if_test_a: float | None = Field(None, gt=0)
+    vf_max_v: float | None = Field(None, gt=0)
+    beta_max: float | None = Field(None, gt=0)
+    load_current_a: float | None = Field(None, gt=0)
+    measurement_topology: str | None = None
+    dc_bias_v: float | None = None
+    temp_c: float | None = None
+    dielectric_class: str | None = None
 
     @model_validator(mode="after")
     def validate_specs(self):
         if any(getattr(self, key) is None for key in self.model_fields_set):
             raise ValueError("Omit unspecified metadata instead of null")
+        if self.vgs_test_v == 0:
+            raise ValueError("vgs_test_v must be nonzero")
+        if self.package_pin_map and self.pinout and self.package_pin_map != self.pinout:
+            raise ValueError("Conflicting package_pin_map and pinout")
         rails = self.supply_rails_v
         if rails is not None and (len(rails) != 2 or rails[0] <= rails[1]):
             raise ValueError("supply_rails_v must be [positive rail, negative rail]")
@@ -110,7 +142,7 @@ def _ordering_records(root, sources, *, curated):
             key = part["part_id"], part["spice_closure_sha256"]
             if key in records:
                 raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate ordering record {key}")
-            identity = {k: part[k] for k in ("mpn", "manufacturer", "package") if part.get(k)}
+            identity = {k: part[k] for k in ("mpn", "manufacturer", "package", "lcsc_code") if part.get(k)}
             if "package" in identity:
                 identity["package"] = re.sub(r"^(SOT|SOD|SOP|TO)(?=\d)", r"\1-", identity["package"])
             records[key] = {**identity, "_ordering_source": f"{rel} sha256={digest}"}
@@ -135,17 +167,17 @@ def _inputs(root):
             yield from _directory_inputs(root, directory, kind, field, suffixes, sources, orders)
 
 
-# The OEM netlist is distributed alongside the separately qualified S-parameters.
-_SPICE_FIXTURES = {
-    "DLW21SN900SQ2_murata_official.mod": dict(
-        part_id="murata_cm_choke_dlw21sn900sq2l_spice",
-        mpn="DLW21SN900SQ2L",
-        manufacturer="Murata",
-        package_name="FILTER-SMD_4P-L2.0-W1.2-BL_DLW21H",
-        category="cm_choke",
-        entry_symbol="DLW21SN900SQ2_spice",
-    )
-}
+_BIAS_FIELDS = (
+    "expected_z_cm_ohm",
+    "test_freq_hz",
+    "max_r_dc_ohm",
+    "vgs_test_v",
+    "rds_on_max_ohm",
+    "if_test_a",
+    "vf_max_v",
+    "beta_max",
+    "load_current_a",
+)
 
 
 def _directory_inputs(root, directory, kind, field, suffixes, sources, orders):
@@ -166,9 +198,9 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources, orders):
             InfraViolationCode.IV_ACCOUNTING, f"Missing sources {sorted(rows.keys() - files.keys())}"
         )
     for name, path in sorted(files.items()):
-        row = {**_SPICE_FIXTURES.get(name, {}), **rows.get(name, {})}
+        row = rows.get(name, {}).copy()
         if kind == "datasheet":
-            sidecar = path.with_name("visual_metadata.json").relative_to(root.parent).as_posix()
+            sidecar = visual_sidecar(path).relative_to(root.parent).as_posix()
             row["_visual_sha256"] = sources.get(sidecar, {}).get("sha256")
         relpath = path.relative_to(root.parent).as_posix()
         if item := sources.get(relpath):
@@ -178,7 +210,7 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources, orders):
                         InfraViolationCode.IV_REPLAY_DRIFT,
                         f"Source index disagrees with manifest: {relpath}",
                     )
-            for key in ("mpn", "manufacturer", "package", "package_name", "part_id"):
+            for key in ("mpn", "manufacturer", "package", "package_name", "part_id", "lcsc_code", "aliases"):
                 if item.get(key) and not row.get(key):
                     row[key] = item[key]
             # Preserve the manifest's origin and rights, never inherit a historical pass.
@@ -199,6 +231,8 @@ def _directory_inputs(root, directory, kind, field, suffixes, sources, orders):
 
 
 def _spice_category(row):
+    if row.get("category") == "ic_active":
+        row = {**row, "category": ""}
     if row.get("category") is not None and row["category"] != "":
         return row["category"]
     family = (row.get("bench_kind") or "").lower().split("_")[0]
@@ -281,14 +315,42 @@ def _spice_identity(row):
     return mpn, label.upper()
 
 
-def _bundle(kind, field, path, row):
-    source = _source(path, row)
-    part_id = row.get("part_id") or f"{kind}_{path.stem}"
+def _identity(kind, path, row):
     order, label = _spice_identity(row) if kind == "spice" else (None, None)
     mpn = row.get("mpn") or order or row.get("entry_symbol") or path.stem
     package = row.get("package_name") or row.get("package") or label or "unknown"
+    return row.get("manufacturer") or "unknown", mpn, package
+
+
+def _key(maker, mpn, package):
+    maker, mpn, package = (s.strip().casefold() for s in (maker, mpn, package))
+    if "unknown" in (maker, mpn, package):
+        return None
+    return maker, mpn, re.sub(r"[ -]", "", package)
+
+
+def _dirty(mpn, part_id, category):
+    return bool(
+        re.match(
+            r"(?i)^(?:SOT[-_ ]?\d+(?:[-_]\d+)?[A-Z]*$|L\d+(?:\.\d+)?-W\d|libv\d+_.*unknown_|unknown$)", mpn
+        )
+        or re.match(r"(?i)^libv\d+_.*unknown_", part_id)
+        or (
+            category == "ic_active"
+            and re.fullmatch(r"(?i)\d+(?:\.\d+)?\s*[pnuµ\u03bcmk]?(?:f|h|ohms?|Ω)", mpn)
+        )
+    )
+
+
+def _bundle(kind, field, path, row):
+    source = _source(path, row)
+    part_id = row.get("part_id") or f"{kind}_{path.stem}"
+    maker, mpn, package = _identity(kind, path, row)
     category = row.get("category") or kind
-    maker = row.get("manufacturer") or "unknown"
+    aliases = {f"{kind}_{path.stem}", path.name, row["relpath"], *row.get("aliases", [])}
+    aliases.update(row[k] for k in ("lcsc_id", "lcsc_code", "legacy_id") if row.get(k))
+    pin_map = row.get("package_pin_map") or row.get("pinout") or []
+    engineering_notes = []
     notes = []
     if "_ordering_source" in row:
         notes.append("Ordering identity from " + row["_ordering_source"])
@@ -296,6 +358,13 @@ def _bundle(kind, field, path, row):
         notes.append("Explicit metadata " + json.dumps(row["_metadata"], sort_keys=True))
     groups = {}
     if kind == "spice":
+        # A lead-count suffix constrains coverage but never supplies a pin function.
+        count = re.fullmatch(r"(?i)(?:[A-Z]{0,3}(?:SOP|QFN|QFP|DIP)|SOIC|SOT-?\d+-)[ -]?(\d{1,3})", package)
+        package_count = int(count[1]) if count else None
+        declared = row.get("expected_pin_count") or row.get("pin_count")
+        if declared and package_count and declared != package_count:
+            notes.append("Conflicting lead counts in package label and metadata")
+            pin_map = []
         rails = row.get("supply_rails_v")
         bench = (row.get("bench_kind") or "").lower().split("_")
         spec = qualify_spice(
@@ -309,11 +378,30 @@ def _bundle(kind, field, path, row):
             breakdown_sweep_v=row.get("breakdown_sweep_v"),
             vin_v=row.get("vin_v"),
             require_explicit_rails=True,
+            package_pin_map=pin_map,
+            pin_count=declared or package_count,
+            terminal_roles=row.get("terminal_roles"),
+            **{k: row[k] for k in _BIAS_FIELDS if k in row},
             bidirectional="bidir" in bench if row.get("bidirectional") is None else row["bidirectional"],
         )
         category = spec.behavioral_fixture
-        if not row.get("mpn") and not order:
+        if not spec.pin_binding_verified:
+            notes.append(
+                f"pin_binding_unverified: {spec.subckt_name} requires unambiguous terminal roles and complete non-NC package coverage"
+            )
+        if category == "cm_choke" and not (row.get("expected_z_cm_ohm") and row.get("max_r_dc_ohm")):
+            notes.append("Missing choke limits: expected_z_cm_ohm and max_r_dc_ohm required")
+        if not row.get("mpn") and not _spice_identity(row)[0]:
             notes.append("Search key from model symbol or filename. Ordering MPN unavailable.")
+        defaults = {
+            "diode": ("if_test_a", "vf_max_v"),
+            "mosfet": ("vgs_test_v", "rds_on_max_ohm"),
+            "bjt": ("beta_max",),
+            "ldo_reg": ("load_current_a",),
+            "cm_choke": ("test_freq_hz",),
+        }
+        if missing := sorted(set(defaults.get(category, ())) - row.keys()):
+            notes.append("Generic behavioral screening defaults for " + ", ".join(missing))
         if category == "opamp" and rails is None:
             notes.append("Missing supply_rails_v")
         if category in {"ldo_reg", "shunt_ref"} and row.get("expected_voltage_v") is None:
@@ -326,14 +414,30 @@ def _bundle(kind, field, path, row):
             notes.append("No identified device category")
         specs = [spec]
     elif kind == "ibis":
-        specs = qualify_ibis(path, source, mpn=row.get("mpn"), package_name=package)
+        specs = qualify_ibis(
+            path,
+            source,
+            mpn=row.get("mpn"),
+            package_name=package,
+            ibis_component_name=row.get("ibis_component_name"),
+        )
         for e in specs:
             pins = groups.setdefault(f"{e.component_name}/{e.model_name}", [])
             if e.pin_name not in pins:
                 pins.append(e.pin_name)
         notes.append("Typical corner, all mapped signal pins and selector choices")
     elif kind == "touchstone":
-        specs = [qualify_touchstone(path, source)]
+        specs = [
+            qualify_touchstone(
+                path,
+                source,
+                **{
+                    k: row[k]
+                    for k in ("measurement_topology", "dc_bias_v", "temp_c", "dielectric_class")
+                    if k in row
+                },
+            )
+        ]
     else:
         sheet = extract_datasheet(
             path,
@@ -352,15 +456,29 @@ def _bundle(kind, field, path, row):
         overrides = row.get("_metadata", {})
         mpn = overrides.get("mpn") or sheet.mpn or mpn
         maker = overrides.get("manufacturer") or sheet.manufacturer or maker
-        specs = sheet.specs
-        package = ", ".join(sorted(sheet.packages)) or "unknown"
+        # Carry a document-wide read failure through package splitting, independently
+        # of a failure or hold confined to a single package.
+        specs = [
+            spec.model_copy(update={"verdict": Verdict.FAILED}) if sheet.read_failed else spec
+            for spec in sheet.specs
+        ]
+        package = ", ".join(sorted(sheet.packages)) or row.get("target_package") or package
+        engineering_notes = [
+            note for spec in specs if spec.verdict == Verdict.VERIFIED for note in spec.engineering_notes
+        ]
+        if len(specs) == 1 and specs[0].verdict == Verdict.VERIFIED and specs[0].pinout:
+            if pin_map:
+                _check_maps([specs[0].pinout, [PackagePinSpec.model_validate(p) for p in pin_map]])
+            pin_map = specs[0].pinout
         notes.extend(sheet.hazards)
         notes.append(
             json.dumps(
                 dict(
                     reader="visual_metadata.json"
                     if sheet.visual_metadata_sha256
-                    else "pdftotext -layout -enc UTF-8",
+                    else "manual_verified"
+                    if row.get("tj_max_k") or any(k.startswith("r_theta") for k in row)
+                    else "visual_metadata_missing",
                     visual_metadata_sha256=sheet.visual_metadata_sha256,
                     scores=sheet.scores,
                     package_dimensions_nm=sheet.package_dimensions_nm,
@@ -377,6 +495,10 @@ def _bundle(kind, field, path, row):
         verdict = Verdict.VERIFIED
     else:
         verdict = Verdict.INCONCLUSIVE
+    if _dirty(mpn, part_id, row.get("category") or category):
+        notes.append(f"quarantine: non-MPN identity {mpn!r} ({part_id})")
+        if verdict != Verdict.FAILED:
+            verdict = Verdict.INCONCLUSIVE
     tier = ProvenanceTier.EXPLICIT_HOLD
     if verdict == Verdict.VERIFIED:
         if kind == "datasheet":
@@ -394,15 +516,263 @@ def _bundle(kind, field, path, row):
         provenance_tier=tier,
         overall_verdict=verdict,
         notes=notes,
+        aliases=sorted(aliases - {part_id}),
+        package_pin_map=pin_map,
+        engineering_notes=list(dict.fromkeys(engineering_notes)),
         logical_pin_groups=groups,
         **{field: specs},
     )
 
 
+def _match_companions(inputs):
+    """Use an indexed OEM network's ordering metadata for its unindexed sibling netlist.
+
+    Require agreement of directory, filename token and declared subcircuit.
+    Never copy source provenance, measurements or historical verdicts.
+    """
+    networks = {}
+    for kind, _, path, row in inputs:
+        if kind == "touchstone" and row.get("mpn") and row.get("manufacturer"):
+            networks.setdefault((path.parent, path.stem.casefold()), []).append(row)
+    for kind, _, path, row in inputs:
+        if kind != "spice" or row.get("mpn") or row.get("part_id"):
+            continue
+        symbols = re.findall(r"(?im)^\s*\.subckt\s+(\S+)", path.read_text("latin1"))
+        if not symbols:
+            continue
+        token = symbols[0].casefold().removesuffix("_spice")
+        matches = networks.get((path.parent, token), [])
+        if len(matches) != 1 or not re.fullmatch(re.escape(token) + r"(?:_.*)?", path.stem.casefold()):
+            continue
+        match = matches[0]
+        if row.get("manufacturer") and row["manufacturer"].casefold() != match["manufacturer"].casefold():
+            continue
+        for k in ("mpn", "manufacturer", "package", "package_name", "category", *_BIAS_FIELDS):
+            if match.get(k) is not None:
+                row.setdefault(k, match[k])
+        row.setdefault("entry_symbol", symbols[0])
+        legacy = "_".join(str(match.get(k, "")).lower() for k in ("manufacturer", "category", "mpn"))
+        row["aliases"] = [*row.get("aliases", []), legacy + "_spice"]
+
+
+def _group_key(bundle):
+    return _key(bundle.manufacturer, bundle.mpn, bundle.package_name) or ("source", bundle.part_id.casefold())
+
+
+def _canonical_id(key):
+    slug = re.sub(r"[^\w.+-]+", "_", "_".join(key))[:96]
+    return slug + "_" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:12]
+
+
+def _attach_sheets(groups, sheets):
+    """Isolate package ratings. Never apply another variant's pin map to an order."""
+    # An ordering suffix alone is insufficient. Require corroboration from the selected IBIS component.
+    components = {}
+    for key, peers in groups.items():
+        if key[0] == "source" and len(key) == 2:
+            continue
+        for peer in peers:
+            if peer.ibis_endpoints and peer.overall_verdict != Verdict.FAILED:
+                code = peer.ibis_endpoints[0].component_name.replace("_", "").casefold()
+                if peer.mpn.casefold() in (code, code + "r", code + "t"):
+                    components.setdefault((peer.manufacturer.casefold(), code), set()).add(key)
+    for b in sheets:
+        if not b.datasheets:
+            groups.setdefault(_group_key(b), []).append(b)
+            continue
+        split = len(b.datasheets) > 1
+        quarantined = any(n.startswith("quarantine:") for n in b.notes)
+        for spec in b.datasheets:
+            package = spec.package_name
+            key = _key(b.manufacturer, b.mpn, package)
+            peers = components.get((b.manufacturer.casefold(), (b.mpn + package).casefold()), set())
+            matched = key is not None and len(peers) == 1 and spec.verdict == Verdict.VERIFIED
+            if not split and not matched:
+                groups.setdefault(_group_key(b), []).append(b)
+                continue
+
+            aliases = {b.mpn, b.part_id, *b.aliases}
+            if split:
+                aliases = {f"{alias}:{package}" for alias in aliases}
+            verdict = spec.verdict
+            if quarantined and verdict != Verdict.FAILED:
+                verdict = Verdict.INCONCLUSIVE
+            if matched:
+                key = next(iter(peers))
+                order = next(peer for peer in groups[key] if peer.ibis_endpoints)
+            variant = b.model_copy(
+                update=dict(
+                    part_id=_canonical_id(key or (b.part_id, package)) if split else b.part_id,
+                    manufacturer=order.manufacturer if matched else b.manufacturer,
+                    mpn=order.mpn if matched else b.mpn,
+                    package_name=order.package_name if matched else package,
+                    aliases=sorted(aliases),
+                    datasheets=[spec],
+                    overall_verdict=verdict,
+                    provenance_tier=ProvenanceTier.DATASHEET_EXTRACTED
+                    if verdict == Verdict.VERIFIED
+                    else ProvenanceTier.EXPLICIT_HOLD,
+                    package_pin_map=spec.pinout if spec.verdict == Verdict.VERIFIED else [],
+                    engineering_notes=spec.engineering_notes if spec.verdict == Verdict.VERIFIED else [],
+                )
+            )
+            if matched:
+                groups[key].append(variant)
+            else:
+                groups.setdefault(_group_key(variant), []).append(variant)
+
+
+def _check_maps(maps):
+    def signature(pins):
+        return frozenset((p.pin_number, p.pin_name, p.role, p.unit_index) for p in pins)
+
+    if maps and any(signature(m) != signature(maps[0]) for m in maps):
+        raise ValueError("Conflicting package pin maps for the same part")
+
+
+def _package_evidence(peers, rows):
+    """Collect physical evidence before qualifying any model of this order."""
+    peers = [b for b in peers if b.overall_verdict != Verdict.FAILED]
+    maps = [b.package_pin_map for b in peers if b.package_pin_map]
+    for row in rows:
+        explicit = row.get("package_pin_map") or row.get("pinout")
+        if explicit:
+            maps.append([PackagePinSpec.model_validate(p) for p in explicit])
+    _check_maps(maps)
+    counts = {row[k] for row in rows for k in ("pin_count", "expected_pin_count") if row.get(k)}
+    resistances = set()
+    for b in peers:
+        for spec in b.datasheets:
+            if spec.verdict != Verdict.VERIFIED:
+                continue
+            if spec.pin_count:
+                counts.add(spec.pin_count)
+            if spec.rds_on_ohm:
+                resistances.add(spec.rds_on_ohm)
+    if len(counts) > 1:
+        raise ValueError("Conflicting package pin counts for the same part")
+    for row in rows:
+        if counts:
+            row["expected_pin_count"] = next(iter(counts))
+        if len(resistances) == 1:
+            # This is a screening margin on typical Rds(on), never a published maximum.
+            row.setdefault("rds_on_max_ohm", 2.0 * next(iter(resistances)))
+        if maps:
+            row["package_pin_map"] = maps[0]
+
+
+def _quarantine_entry(b, empty_sources):
+    # One record per source artifact, even for an IBIS file with many endpoints.
+    if b.touchstones:
+        spec = b.touchstones[0]
+        modality, source = "touchstone", spec.touchstone_provenance
+        reason = "Non-passive network" if not spec.kurokawa_passive else "Network verification failed"
+    elif b.spice_models:
+        spec = b.spice_models[0]
+        modality, source = "spice", spec.model_provenance
+        reason = f"{spec.behavioral_fixture} qualification {spec.qualification_status}"
+    elif b.ibis_endpoints:
+        modality, source = "ibis", b.ibis_endpoints[0].ibis_provenance
+        reason = "IBIS endpoint verification failed"
+    else:
+        modality = "datasheet"
+        source = b.datasheets[0].pdf_provenance if b.datasheets else empty_sources[b.part_id]
+        reason = next((n for n in b.notes if "mismatch" in n), "Datasheet verification failed")
+    return dict(
+        part_id=b.part_id,
+        mpn=b.mpn,
+        modality=modality,
+        source_path=source.source_path,
+        sha256=source.sha256,
+        reason=reason,
+    )
+
+
+def _merge(key, peers, quarantine, empty_sources):
+    if len(peers) == 1:
+        return peers[0]
+    if key[0] == "source" and len(key) == 2:
+        raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate unresolved part_id {key[1]}")
+    active = [b for b in peers if b.overall_verdict != Verdict.FAILED]
+    if active and len(active) != len(peers):
+        quarantine.extend(
+            _quarantine_entry(b, empty_sources) for b in peers if b.overall_verdict == Verdict.FAILED
+        )
+        peers = active
+    canonical = _canonical_id(key)
+    aliases = {alias for b in peers for alias in [b.part_id, *b.aliases]} - {canonical}
+    rank = {Verdict.FAILED: 0, Verdict.INCONCLUSIVE: 1, Verdict.VERIFIED: 2}
+    verdict = min((b.overall_verdict for b in peers), key=rank.get)
+    tier = ProvenanceTier.EXPLICIT_HOLD
+    if verdict == Verdict.VERIFIED:
+        tiers = {b.provenance_tier for b in peers}
+        tier = next(
+            t
+            for t in (
+                ProvenanceTier.BOUNDED_FAMILY_PRIOR,
+                ProvenanceTier.VENDOR_VERIFIED,
+                ProvenanceTier.DATASHEET_EXTRACTED,
+            )
+            if t in tiers
+        )
+    groups = {}
+    for peer in peers:
+        for label, pins in peer.logical_pin_groups.items():
+            groups[label] = list(dict.fromkeys(groups.get(label, []) + pins))
+    evidence = {}
+    _package_evidence(peers, [evidence])
+    return PartBundle(
+        part_id=canonical,
+        manufacturer=peers[0].manufacturer,
+        mpn=peers[0].mpn,
+        package_name=peers[0].package_name,
+        category=next(
+            (b.category for b in peers if b.category not in {"datasheet", "ibis", "touchstone", "unknown"}),
+            peers[0].category,
+        ),
+        aliases=sorted(aliases),
+        overall_verdict=verdict,
+        provenance_tier=tier,
+        logical_pin_groups=groups,
+        package_pin_map=evidence.get("package_pin_map", []),
+        engineering_notes=list(dict.fromkeys(n for b in peers for n in b.engineering_notes)),
+        notes=[n for b in peers for n in b.notes],
+        **{field: [s for b in peers for s in getattr(b, field)] for _, field, _ in _GROUPS},
+    )
+
+
+def _unified(inputs, quarantine):
+    empty_sources = {}
+    _match_companions(inputs)
+    groups, sheets, pending = {}, [], []
+    for item in inputs:
+        if item[0] == "spice":
+            pending.append(item)
+            continue
+        b = _bundle(*item)
+        if item[0] == "datasheet":
+            if not b.datasheets and b.overall_verdict == Verdict.FAILED:
+                empty_sources[b.part_id] = _source(item[2], item[3])
+            sheets.append(b)
+        else:
+            groups.setdefault(_group_key(b), []).append(b)
+    _attach_sheets(groups, sheets)
+    by_order = {}
+    for kind, _, path, row in pending:
+        key = _key(*_identity(kind, path, row)) or ("file", row["relpath"])
+        by_order.setdefault(key, []).append(row)
+    for key, rows in by_order.items():
+        _package_evidence(groups.get(key, []), rows)
+    for kind, field, path, row in pending:
+        b = _bundle(kind, field, path, row)
+        groups.setdefault(_group_key(b), []).append(b)
+    for key, peers in groups.items():
+        yield _merge(key, peers, quarantine, empty_sources)
+
+
 def _write(path, model):
-    raw = (
-        json.dumps(model.model_dump(mode="json"), sort_keys=True, indent=2, allow_nan=False) + "\n"
-    ).encode()
+    data = model.model_dump(mode="json") if isinstance(model, BaseModel) else model
+    raw = (json.dumps(data, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
     tmp = NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with tmp:
@@ -434,6 +804,7 @@ def build_verified_parts_library(
     bundles = {}
     metadata = load_parts_metadata(pcb_data_dir, parts_metadata)
     used = set()
+    inputs = []
     for kind, field, path, row in _inputs(root):
         part_id = row.get("part_id") or f"{kind}_{path.stem}"
         keys = {part_id, row["relpath"], path.relative_to(root).as_posix()} & metadata.keys()
@@ -443,7 +814,11 @@ def build_verified_parts_library(
             used.update(keys)
             overrides = metadata[next(iter(keys))]
             row = {**row, **overrides, "_metadata": overrides}
-        b = _bundle(kind, field, path, row)
+        if not re.fullmatch(r"[\w.+-]+", part_id):
+            raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Invalid part_id {part_id}")
+        inputs.append((kind, field, path, row))
+    quarantine = []
+    for b in _unified(inputs, quarantine):
         if not re.fullmatch(r"[\w.+-]+", b.part_id) or b.part_id.casefold() in bundles:
             raise InfraViolation(
                 InfraViolationCode.IV_ACCOUNTING, f"Invalid or duplicate part_id {b.part_id}"
@@ -483,6 +858,7 @@ def build_verified_parts_library(
         failed_parts=counts[Verdict.FAILED],
         inconclusive_parts=counts[Verdict.INCONCLUSIVE],
     )
+    _write(out / "quarantine_manifest.json", dict(schema_version="part_quarantine.v1", entries=quarantine))
     _write(out / "catalog_manifest.json", manifest)
     # Publish the replacement manifest before pruning obsolete generated files.
     _prune_stale(folder, entries)
