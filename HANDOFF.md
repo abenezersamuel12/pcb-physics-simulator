@@ -4,8 +4,16 @@
 **Branch:** `main` (Baseline `bc0f333` -> Milestone 2 complete through `e852136` + docs)
 **Status:** `MILESTONE_2_COMPLETE_READY_FOR_MILESTONE_3`
 
+<!-- begin generated inventory -->
+## Current checkout inventory
+
+- 10 decisions (`ADR-001..010`) and 21,130 physical Python lines under `src/`.
+- Raw manifest lists 4,887 files totaling 1,936,346,493 bytes.
+- Parts catalog lists 2,457 parts (2,217 VERIFIED, 154 FAILED, 86 INCONCLUSIVE).
+<!-- end generated inventory -->
+
 ## Verified Milestone 2 State (`B1 -> B2 -> B3 -> B4[dc/thermal/si/pi/rf] <-> B5 -> B6` + `pcb-data/`)
-- **Locked Decisions:** `ADR-001..009` (`ADR-009`: parallel thermal + 3D ROI, additive integer `FabProcessCalibration` + `ThermalBoundarySpec` + JEDEC 2R banning `R_theta_JA`, expanded upfront parts library, `1,200 s` VPS cap).
+- **Locked Decisions:** `ADR-001..010` (`ADR-009`: parallel thermal + 3D ROI, additive integer `FabProcessCalibration` + `ThermalBoundarySpec` + JEDEC 2R banning `R_theta_JA`, expanded upfront parts library, `1,200 s` VPS cap).
 - **Offline Dual-Arch Multiphysics Image (`blank-slate-pcb-sim:m2`, `--network none`, `USER 65534`):**
   - `Clipper2 2.0.1`, `Gmsh 4.13.1`, `Elmer 9.0`, `Palace 0.20`, `openEMS 0.0.35 + nf2ff`, `ngspice 44.2`, `IBISCHK7 V7.2.1`, `scikit-rf 2.3.0`, `pdftotext 25.03.0`.
   - ARM64 (Colima): `sha256:f5afd5cc516c89257b5c60d3f3b40afd407ee4e930022020c110df2ef4e69db2`

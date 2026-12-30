@@ -18,6 +18,10 @@ dependencies = [
     "pyyaml==6.0.2",
 ]
 
+[project.optional-dependencies]
+m2 = ["palace-solver==0.20.0.post1", "h5py==3.13.0"]
+dev = ["pytest==8.3.5", "ruff==0.12.4"]
+
 [project.scripts]
 pcb-sim = "supervisor.cli:main"
 parts-query = "preflight_library.parts_query_cli:main"
