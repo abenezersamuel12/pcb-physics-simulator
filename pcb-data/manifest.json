@@ -13168,6 +13168,17 @@
       "source_origin": "legacy-scratch:collinear-10board-norm-experiment/raw/datasheets/lib10_diode_1n4148w_sod_123.pdf"
     },
     {
+      "bucket": "datasheets_mb4",
+      "bytes": 390187,
+      "notes": "Official Diodes Inc. 1N4148W/BAV16W SOD-123 datasheet DS30086 Rev 32-2",
+      "provenance_tier": "vendor_verified",
+      "relpath": "raw_models/datasheets_mb4/1N4148W_SOD123_Diodes_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "f3bdb7a3d28c04d0148c300ddb0307000291dfce3a1deef62b3906383371a3f1",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.diodes.com/datasheet/download/1N4148W.pdf"
+    },
+    {
       "bucket": "raw_models_datasheets",
       "bytes": 449989,
       "notes": "Raw MB4 datasheet PDF pending Method B2 extraction",
@@ -13375,6 +13386,17 @@
       "sha256": "fba3ebde45cfad0a5208dbf7f3f89234bfdcc5ef8b88f18e1609dcc5c5c50e1e",
       "source_kind": "official_oem",
       "source_origin": "legacy-brain:8f2d76df-5d3e-4504-8752-0018868c3116/scratch/mb4_preflight/datasheets/Vishay_293D_Tantalum.pdf"
+    },
+    {
+      "bucket": "datasheets_mb4",
+      "bytes": 28296,
+      "notes": "SHA-256-pinned Gemini Helium visual page-image extraction metadata for all 21 datasheets",
+      "provenance_tier": "vendor_verified",
+      "relpath": "raw_models/datasheets_mb4/visual_metadata.json",
+      "rights_tag": "redistributable",
+      "sha256": "bb5e8abf66c01a444f593b2ae2452dbbae2e8f12563095618d258a0695cb3084",
+      "source_kind": "internal_authored",
+      "source_origin": "gemini-helium:page_image_visual_extraction_v1"
     },
     {
       "bucket": "raw_models_ibis_oem",
@@ -14400,6 +14422,17 @@
       "source_origin": "legacy-scratch:ibis-touchstone-isolated-sandbox/raw_k/assets/90/9013d3f52dd1b185931f282d08d2b8c18dd2874dd3cb34d0684c2729163d25be.s4p"
     },
     {
+      "bucket": "touchstone_murata_24",
+      "bytes": 8343,
+      "notes": "Official Murata SimSurfing SPICE netlist for DLW21SN900SQ2L (ngspice 44.2 verified: R_dc=0.231 ohm, Z_cm@100MHz=95.8 ohm)",
+      "provenance_tier": "vendor_verified",
+      "relpath": "raw_models/touchstone_murata_24/DLW21SN900SQ2_murata_official.mod",
+      "rights_tag": "oem_terms_restricted",
+      "sha256": "f20f353f6be879f24a825ca83aa922b8c9983a166aa7966a483dae865c3c83e1",
+      "source_kind": "official_oem",
+      "source_origin": "https://ds.murata.com/simsurfing/cmcc.html?lcid=en-us (GetNetList DLW21SN900SQ2)"
+    },
+    {
       "bucket": "raw_models_touchstone_oem",
       "bytes": 69012,
       "notes": "OEM Murata Touchstone salvaged from sandbox (GJM1555C1H150FB01D)",
@@ -14745,9 +14778,21 @@
       "bytes": 297557285,
       "files": 155
     },
+    "datasheets_mb4": {
+      "bytes": 511867,
+      "files": 3
+    },
     "hardware_atx_padne": {
       "bytes": 1980413,
       "files": 24
+    },
+    "hardware_benchmarks_gerber2ems": {
+      "bytes": 12102943,
+      "files": 107
+    },
+    "hardware_benchmarks_kitherm": {
+      "bytes": 17907811,
+      "files": 805
     },
     "hardware_rf_si_corpora": {
       "bytes": 10117163,
@@ -14757,27 +14802,35 @@
       "bytes": 617460,
       "files": 5
     },
+    "raw_models": {
+      "bytes": 1957,
+      "files": 1
+    },
     "raw_models_datasheets": {
       "bytes": 18914906,
       "files": 20
     },
     "raw_models_ibis_oem": {
-      "bytes": 2577553,
+      "bytes": 2577168,
       "files": 12
     },
     "raw_models_spice": {
-      "bytes": 153774,
+      "bytes": 151184,
       "files": 75
     },
     "raw_models_touchstone_oem": {
-      "bytes": 1880002,
+      "bytes": 1879162,
       "files": 25
     },
     "redteam_fixtures": {
       "bytes": 5146508,
       "files": 10
+    },
+    "touchstone_murata_24": {
+      "bytes": 8343,
+      "files": 1
     }
   },
-  "total_bytes": 382998754,
-  "total_files": 1339
+  "total_bytes": 383425580,
+  "total_files": 1342
 }
