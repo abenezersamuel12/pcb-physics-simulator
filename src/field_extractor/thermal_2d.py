@@ -2,12 +2,13 @@
 
 Each stack layer has its own temperature field. Exterior half cells are
 eliminated locally, including the surface sources and nonlinear boundary law.
-Cut edges are adiabatic. No package or junction model is implicit here.
+ROI cuts are adiabatic. Physical edges exchange heat with their surroundings.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
 
 import numpy as np
@@ -107,6 +108,19 @@ class Contact:
 
 
 @dataclass
+class Package:
+    cid: int
+    side: int
+    watts: float
+    rb: float
+    rt: float
+    top_area: float
+    side_area: float
+    height: float
+    footprint: sh.Geometry
+
+
+@dataclass
 class Domain:
     outline: sh.Geometry
     layers: list[Layer]
@@ -119,6 +133,8 @@ class Domain:
     study: str
     bores: dict[int, sh.Geometry]
     exclusions: list[str]
+    outer: sh.Geometry
+    packages: list[Package]
 
     def barrel_cells(self):
         # B4 DC exports via I²R at the drill centre on each end layer.
@@ -152,7 +168,15 @@ class Domain:
         )
 
 
-def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=None, crop_box=None):
+def _domain(
+    board,
+    canonical,
+    device_power_map_w=None,
+    spatial_joule_heat_map=None,
+    crop_box=None,
+    *,
+    package_escape=False,
+):
     _require(board.board_id == canonical.board_id, "Board identity mismatch")
     fab = board.fab_process_calibration or FabProcessCalibration()
     bc = board.thermal_boundary or ThermalBoundarySpec(ambient_temp_mk=board.stackup.ambient_temp_mk)
@@ -252,6 +276,18 @@ def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=No
             bores[k] = holes
     resolved = {(p.component_id, p.pad_id): _poly(p.polygon) for p in canonical.topology.resolved_terminals}
     overrides = dict(device_power_map_w or {})
+    packages = []
+    legacy_contacts = None
+    if not exact.post_drill_copper and not exact.pre_drill_copper:
+        legacy_contacts = {
+            pid
+            for island in canonical.topology.components
+            if island.total_area_nm2 > 0
+            for pid in island.pad_ids
+        }
+    courtyard = {
+        i for row in board.preflight_audit if row.code == "COURTYARD_FALLBACK" for i in row.affected_ids
+    }
     contacts = []
     openings = [[], []]
     contract = board.contract.thermal
@@ -299,6 +335,43 @@ def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=No
             continue
         area = math.fsum(p.area for p in patches)
         _require(not required or area > 0, f"No thermal pads for {c.refdes}")
+        if package_escape and power and c.r_theta_jc_top_mk_per_w and c.r_theta_jb_mk_per_w:
+            body = sh.Polygon(list(map(_xy, c.body_outline))) if len(c.body_outline) >= 3 else sh.Polygon()
+            plate = getattr(bc, SIDES[side] + "_convection_mode") == "cold_plate"
+            # EasyEDA currently supplies only layers 48/49 (courtyards).
+            trusted = cid not in courtyard and board.source_format != "easyeda"
+            if trusted and len(c.body_outline) >= 3 and c.height_nm:
+                _require(body.is_valid and body.area, f"{c.refdes}: invalid package body")
+            if plate or (trusted and body.area and c.height_nm):
+                gb = 1000 / c.r_theta_jb_mk_per_w
+                # Same positive post-drill contact condition as B5. B4
+                # cannot infer JC_bot from pre-drill sheets or a via wall.
+                if resolve_thermal_pads(board, c) and all(
+                    p.pad_id in legacy_contacts
+                    if legacy_contacts is not None
+                    else any(
+                        _pad(p).intersection(_poly(poly)).area > 0
+                        for sheet in exact.post_drill_copper
+                        if sheet.net_id == p.net_id and sheet.layer_id == face.lid
+                        for poly in sheet.polygons
+                    )
+                    for p in group
+                ):
+                    _require(c.r_theta_jc_bot_mk_per_w, f"{c.refdes}: missing JC_bot")
+                    gb += 1000 / c.r_theta_jc_bot_mk_per_w
+                packages.append(
+                    Package(
+                        cid,
+                        side,
+                        power,
+                        1 / gb,
+                        c.r_theta_jc_top_mk_per_w / 1000,
+                        0 if plate else body.area * 1e-6,
+                        0 if plate else body.length * c.height_nm * 1e-12,
+                        c.height_nm * 1e-9,
+                        body if not plate else sh.Polygon(),
+                    )
+                )
         for p in patches:
             contacts.append(Contact(cid, c.refdes, side, p, power * p.area / area))
     _require(not overrides, f"Unknown power map keys {list(overrides)}")
@@ -347,6 +420,8 @@ def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=No
         contract.study_id if contract else "board_thermal",
         bores,
         exclusions,
+        sh.LineString(list(map(_xy, [*o.outer_ring, o.outer_ring[0]]))).intersection(outline),
+        packages,
     )
 
 
@@ -427,6 +502,8 @@ class Network:
     fine: int
     xy: np.ndarray
     copper_area: np.ndarray
+    edge_area: np.ndarray
+    exposed: np.ndarray
 
 
 def _is_sheet_bin(x, y):
@@ -617,6 +694,13 @@ def _network(d, fine=True):
         capacity[void] = 1.0
         matrix.setdiag(matrix.diagonal() + void.ravel())
     eps = np.array([d.emissivity(i, X, Y) for i in range(2)])
+    edge = np.zeros(n)
+    hits = tree.query(d.outer, predicate="intersects")
+    edge[hits] = sh.length(sh.intersection(cells[hits], d.outer)) * 1e-3
+    exposed = np.ones((2, n))
+    for side in {p.side for p in d.packages if p.top_area}:
+        cover = sh.union_all([p.footprint for p in d.packages if p.side == side])
+        exposed[side] -= _coverage(cover, cells, area)
     return Network(
         matrix,
         capacity.ravel(),
@@ -631,6 +715,8 @@ def _network(d, fine=True):
         int(sh.intersects_xy(territory, X, Y).sum()),
         np.c_[X, Y] * MM,
         fraction * remain + barrel,
+        (dz * edge).ravel(),
+        exposed,
     )
 
 
@@ -724,6 +810,18 @@ def _flux(d, side, theta, eps, law):
     return q, tangent
 
 
+def _edge_law(d):
+    # Explicit plate/insulated slab controls prescribe only through-plane flux.
+    laws = [_law(d, s) for s in range(2)]
+    free = [law for law in laws if isinstance(law[1], str)]
+    if free:
+        return free[0]
+    if any(getattr(d.bc, s + "_convection_mode") == "cold_plate" for s in SIDES):
+        return d.ambient, 0.0, False
+    h = min(law[1] or 0.0 for law in laws)
+    return d.ambient, h, any(law[2] for law in laws)
+
+
 def _boundary(d, m, u, reference=0.0):
     """Outward W, diagonal tangent, surface rises, total boundary heat."""
     losses = np.zeros_like(u)
@@ -757,6 +855,16 @@ def _boundary(d, m, u, reference=0.0):
         faces.append(theta)
         flux = q * area
         totals.append(np.sum(flux))
+        throughput += np.sum(abs(flux))
+    edge = np.flatnonzero(m.edge_area)
+    if len(edge):
+        law = _edge_law(d)
+        side = 1 if _law(d, 1) == law else 0
+        q, t = _flux(d, side, u[edge] + reference, d.fab.fr4_emissivity_ppm * 1e-6, law)
+        flux = q * m.edge_area[edge]
+        losses[edge] += flux
+        diag[edge] += t * m.edge_area[edge]
+        totals.append(flux.sum())
         throughput += np.sum(abs(flux))
     return losses, diag, np.array(faces), math.fsum(totals), throughput
 
@@ -878,14 +986,28 @@ def _temperature_cells(lid, xy_nm, temps, weights):
     ]
 
 
-def _result(d, mode, crop, backend, peak, mean, pout, pads, numerical, notes, throughput=0.0, **extra):
+def _result(
+    d,
+    mode,
+    crop,
+    backend,
+    peak,
+    mean,
+    pout,
+    pads,
+    numerical,
+    notes,
+    throughput=0.0,
+    board_watts=None,
+    **extra,
+):
     temperatures = {}
     theta = {}
     groups = {}
     for contact, temp in zip(d.contacts, pads, strict=True):
         groups.setdefault(contact.cid, []).append((contact, temp))
     for cid, group in groups.items():
-        power = math.fsum(c.watts for c, _ in group)
+        power = (board_watts or {}).get(cid, math.fsum(c.watts for c, _ in group))
         temp = math.fsum(c.shape.area * t for c, t in group) / math.fsum(c.shape.area for c, _ in group)
         for key in (f"comp:{cid}", group[0][0].ref):
             _require(key not in temperatures, "Ambiguous component alias")
@@ -931,7 +1053,14 @@ def _result(d, mode, crop, backend, peak, mean, pout, pads, numerical, notes, th
         + d.exclusions
         + [
             "Model/dimensional/input RSS terms are uncalibrated 3%/2%/2% rise priors.",
-            "Insulated edges. Pad heat and temperatures weighted by copper contact area.",
+            (
+                "Physical edge convection and radiation, insulated cuts. "
+                if mode == FidelityMode.TWO_D_ONLY
+                else "Conjugate PCB surfaces. "
+                if d.bc.enclosure
+                else "Insulated edges. "
+            )
+            + "Pad heat and temperatures weighted by copper contact area.",
         ],
         **extra,
     )
@@ -948,10 +1077,18 @@ def extract_thermal_2d(
 ) -> ThermalFieldExtraction:
     validate_thermal_inputs(board)
     _require(fidelity_mode == FidelityMode.TWO_D_ONLY, "2D solver requires 2d_only")
-    d = _domain(board, canonical, device_power_map_w, spatial_joule_heat_map, crop_box)
+    d = _domain(board, canonical, device_power_map_w, spatial_joule_heat_map, crop_box, package_escape=True)
+
+    _check_enclosure(d)
+    coupled = d.bc.enclosure is not None or bool(d.packages)
+    _require(not (coupled and d.bc.transient_duration_ms), "Package and enclosure require steady state")
 
     def solve(m):
-        u, faces, out, throughput = _steady(d, m)
+        air, notes, board_watts = None, [], {}
+        if coupled:
+            u, faces, out, throughput, air, notes, board_watts = _coupled(d, m)
+        else:
+            u, faces, out, throughput = _steady(d, m)
         _balance(d.power, out, throughput)
         pads = [
             d.ambient + np.sum(faces[c.side, idx] * w)
@@ -960,11 +1097,11 @@ def extract_thermal_2d(
         solid = m.volume > 0
         peak = max(u[solid].max(), faces[m.face_area > 0].max())
         mean = np.average(u[solid], weights=m.volume[solid])
-        return d.ambient + peak, d.ambient + mean, out, pads, throughput, u
+        return d.ambient + peak, d.ambient + mean, out, pads, throughput, u, air, notes, board_watts
 
     coarse = solve(_network(d, False))
     m = _network(d)
-    peak, mean, out, pads, throughput, u = solve(m)
+    peak, mean, out, pads, throughput, u, air, notes, board_watts = solve(m)
     temps = d.ambient + u.reshape(len(d.layers), -1)
     spatial = [
         cell
@@ -989,10 +1126,230 @@ def extract_thermal_2d(
         [
             "Numerical term: maximum coarse/fine temperature difference.",
             f"{len(d.vias)} barrels, {len(d.joule)} Joule cells, {len(pads)} pad contacts.",
-        ],
+        ]
+        + notes,
+        enclosure_internal_air_temp_k=air,
+        board_watts=board_watts,
         throughput=throughput,
         spatial_temp_map_k=spatial,
         territory_fine_cells=m.fine,
         coarse_cells=len(m.area) - m.fine,
         transient_peak_temp_k=transient,
+    )
+
+
+def _check_enclosure(d):
+    e = d.bc.enclosure
+    if e is None:
+        return
+    _require(
+        not d.power or e.wall_h_ext_mw_per_m2k or e.vent_open_area_ppm or e.fan_velocity_mm_per_s,
+        "Adiabatic sealed enclosure has no thermal sink",
+    )
+    _require(not e.fan_velocity_mm_per_s or e.vent_open_area_ppm, "Fan needs open vents")
+    x, y, X, Y = d.outline.bounds
+    _require(
+        (X - x) * MM + 2 * e.side_clearance_nm <= e.length_nm + 1
+        and (Y - y) * MM + 2 * e.side_clearance_nm <= e.width_nm + 1
+        and sum(layer.depth for layer in d.layers) * MM + e.top_clearance_nm + e.bottom_clearance_nm
+        <= e.height_nm + 1,
+        "PCB exceeds specified cavity clearances",
+    )
+    _require(
+        all(_law(d, s)[1] == "natural" for s in range(2)),
+        "Enclosure replaces free-air films, incompatible with prescribed plate/film",
+    )
+
+
+def _cavity(e):
+    dims = np.array([e.length_nm, e.width_nm, e.height_nm]) * 1e-9
+    axis = "xyz".index((e.fan_axis if e.fan_velocity_mm_per_s else e.gravity_axis)[1])
+    a, b = np.delete(dims, axis)
+    opening = a * b * e.vent_open_area_ppm * 1e-6
+    return dims[axis], 2 * a * b / (a + b), opening, 2 * (a * b + (a + b) * dims[axis] - opening)
+
+
+def _cavity_h(d, side, delta, height=0.0):
+    """Two half-gap films. Horizontal layer conduction/Rayleigh onset;
+    vertical parallel plates use Bar-Cohen's composite Elenbaas number.
+    """
+    e = d.bc.enclosure
+    length, dh, _, _ = _cavity(e)
+    gap = (e.bottom_clearance_nm, e.top_clearance_nm, e.side_clearance_nm)[side] * 1e-9 - height
+    _require(gap > 0, "Nonpositive air clearance")
+    nu, alpha, k, pr = _air_properties(d.ambient)
+    ra = 9.80665 * np.abs(delta) * gap**3 / (d.ambient * nu * alpha)
+    if e.gravity_axis[1] == "z" and side != 2:
+        unstable = (delta > 0) == (bool(side) == (e.gravity_axis == "-z"))
+        # Horizontal enclosed layer, Hollands' positive-part form.
+        nu_gap = np.where(
+            unstable,
+            1
+            + 1.44 * np.maximum(0, 1 - 1708 / np.maximum(ra, 1))
+            + np.maximum(0, (ra / 5830) ** (1 / 3) - 1),
+            1,
+        )
+    else:
+        vertical = {"x": e.length_nm, "y": e.width_nm, "z": e.height_nm}[e.gravity_axis[1]] * 1e-9
+        el = np.maximum(ra * gap / vertical, 1e-12)
+        nu_gap = np.maximum(1, (576 / el**2 + 2.873 / el**0.5) ** -0.5)
+    natural = 2 * k * nu_gap / gap
+    if not e.fan_velocity_mm_per_s:
+        return natural
+    # Thermally developing duct. Blend the entrance term with natural
+    # transport continuously down to zero velocity.
+    re = e.fan_velocity_mm_per_s * 1e-3 * dh / nu
+    gz = re * pr * dh / length
+    forced = k / dh * (3.66 * re / (1 + re) + 0.0668 * gz / (1 + 0.04 * gz ** (2 / 3)))
+    return (natural**3 + forced**3) ** (1 / 3)
+
+
+def _coupled(d, m):
+    """Solve surface, case, air and wall unknowns together in temperature rises.
+
+    Eliminate each single junction: (Rb+Rt) Qcase = Tpad - Tcase + Rb P.
+    Its multiplier removes Qcase with the same area weights used to sample
+    Tpad. Keeping that scalar avoids a dense clique across all the pad cells.
+    """
+    e = d.bc.enclosure
+    n, bulk = len(m.area), len(m.source)
+    first = bulk + 2 * n
+    air, wall = first + 2 * len(d.packages), first + 2 * len(d.packages) + 1
+    size = air + (2 if e else 0)
+    rhs = np.zeros(size)
+    rhs[:first] = np.r_[m.source, m.surface.ravel()]
+    base = m.matrix.tocoo()
+    rows = [(base.row, base.col, base.data)]
+    fixed = {}
+    surfaces = []
+
+    def add(i, j, g):
+        rows.append(tuple(a.ravel() for a in np.broadcast_arrays(i, j, g)))
+
+    def link(i, j, g):
+        add(i, i, g)
+        if j is not None:
+            add(j, j, g)
+            add(i, j, -g)
+            add(j, i, -g)
+
+    for s in range(2):
+        ids = np.arange(n) + bulk + s * n
+        area = m.face_area[s]
+        keep = area > 0
+        add(ids[~keep], ids[~keep], 1.0)
+        link(ids[keep], np.flatnonzero(keep) + s * (bulk - n), area[keep] / m.resistance[s, keep])
+        surfaces.append((ids[keep], s, area[keep] * m.exposed[s, keep], m.eps[s, keep], 0.0))
+    edge = np.flatnonzero(m.edge_area)
+    surfaces.append((edge, 2, m.edge_area[edge], d.fab.fr4_emissivity_ppm * 1e-6, 0.0))
+    for j, p in enumerate(d.packages):
+        case = first + 2 * j
+        q = case + 1
+        for c, (idx, w) in zip(d.contacts, m.weights, strict=True):
+            if c.cid == p.cid:
+                face = bulk + c.side * n + idx
+                add(face, q, w * c.watts / p.watts)
+                add(q, face, w * c.watts / p.watts)
+        add(q, q, -p.rb - p.rt)
+        add(case, q, -1.0)
+        add(q, case, -1.0)
+        rhs[q] = -p.rb * p.watts
+        if not p.top_area:
+            fixed[case] = _law(d, p.side)[0] - d.ambient
+        else:
+            surfaces.extend([(case, p.side, p.top_area, 0.9, p.height), (case, 2, p.side_area, 0.9, 0.0)])
+    constant = len(rows)
+    if e:
+        length, _, opening, area_wall = _cavity(e)
+        ext = area_wall * e.wall_h_ext_mw_per_m2k / 1000
+        ratio = sum(np.sum(a) for _, _, a, _, _ in surfaces) / area_wall
+    u = np.full(size, 1.0 if d.power else 0.0)
+    for _ in range(60):
+        del rows[constant:]
+        external = []
+        forcing = rhs.copy()
+        film = {}
+
+        def reject(i, g, offset=0.0):
+            link(i, None, g)
+            forcing[i] += g * offset
+            external.append((i, g, offset))
+
+        for ids, s, area, eps, height in surfaces:
+            t = u[ids] + d.ambient
+            if e:
+                h = _cavity_h(d, s, u[ids] - u[air], height)
+                tw = d.ambient + u[wall]
+                ew = e.wall_emissivity_ppm * 1e-6
+                # Diffuse-gray small surface facing a common isothermal shell, F=1.
+                eff = eps / (1 + eps * ratio * (1 / ew - 1)) if ew else 0.0
+                hr = eff * SIGMA * (t + tw) * (t * t + tw * tw) if d.bc.radiation_enabled else 0.0
+                link(ids, air, h * area)
+                link(ids, wall, hr * area)
+                g = (h + hr) * area
+            else:
+                law = _edge_law(d) if s == 2 else _law(d, s)
+                sink, h, rad = law
+                if h is None:
+                    for i in np.atleast_1d(ids):
+                        fixed[i] = sink - d.ambient
+                    continue
+                if isinstance(h, str):
+                    side = (1 if _law(d, 1) == law else 0) if s == 2 else s
+                    h = _film_h(d, side, u[ids])
+                hr = eps * SIGMA * (t + d.ambient) * (t * t + d.ambient**2) if rad else 0.0
+                g = (h + hr) * area
+                reject(ids, g, sink - d.ambient)
+            if np.isscalar(ids):
+                film[ids] = film.get(ids, 0.0) + g
+        if e:
+            speed = e.fan_velocity_mm_per_s / 1000 or 0.62 * math.sqrt(
+                9.80665 * length * abs(u[air]) / d.ambient
+            )
+            vent = 101325 / (287.05 * d.ambient) * 1007 * opening * speed
+            link(air, wall, area_wall * _cavity_h(d, 2, u[air] - u[wall]))
+            reject(air, vent)
+            reject(wall, ext)
+            if not d.power and not ext and not vent:
+                fixed[wall] = 0.0
+        i, j, v = (np.concatenate(x) for x in zip(*rows))
+        matrix = sparse.coo_matrix((v, (i, j)), shape=(size, size)).tocsc()
+        free = np.ones(size, bool)
+        free[list(fixed)] = False
+        sol = np.zeros_like(u)
+        sol[list(fixed)] = list(fixed.values())
+        try:
+            sol[free] = _factor(matrix[free][:, free]).solve((forcing - matrix @ sol)[free])
+        except RuntimeError as exc:
+            raise AssumptionViolation(HypothesisId.H11, "Singular enclosure/package system") from exc
+        _require(np.isfinite(sol).all(), "Nonfinite package or cavity temperature")
+        if np.max(abs(sol - u)) < 1e-8 * max(1, np.max(abs(sol))):
+            break
+        u = 0.8 * sol + 0.2 * u
+    else:
+        _require(False, "Package/cavity iteration did not converge")
+    reactions = (forcing - matrix @ sol)[~free]
+    flux = [np.sum(g * (sol[i] - offset)) for i, g, offset in external] + list(reactions)
+    notes = []
+    if any(p.top_area for p in d.packages):
+        notes.append("Package emissivity assumed 0.90. Covered PCB area excluded from free surface.")
+    for j, p in enumerate(d.packages):
+        case = first + 2 * j
+        qt = sol[case + 1]
+        g = film.get(case, 0.0)
+        gt = 1 / p.rt if case in fixed else g / (1 + p.rt * g)
+        notes.append("package.v1 " + json.dumps([p.cid, p.watts - qt, qt, d.ambient + sol[case], gt]))
+    if e:
+        notes.append(
+            f"Wall {d.ambient + sol[wall]:.12g} K, exterior {ext * sol[wall]:.12g} W, "
+            f"exhaust {vent * sol[air]:.12g} W."
+        )
+    return (
+        sol[:bulk],
+        sol[bulk:first].reshape(2, n),
+        math.fsum(flux),
+        sum(map(abs, flux)),
+        d.ambient + sol[air] if e else None,
+        notes,
+        {p.cid: p.watts - sol[first + 2 * j + 1] for j, p in enumerate(d.packages)},
     )

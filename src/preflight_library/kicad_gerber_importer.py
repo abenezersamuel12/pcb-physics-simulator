@@ -361,16 +361,21 @@ def _prune_rings(a, prune):
             pad.layer_ids[:] = keep
 
 
-def _body_outline(lines, bottom):
+def _body_outline(lines, bottom, log=None, component_id=None):
     side = "B" if bottom else "F"
-    for kind in ("CrtYd", "Fab"):
+    for kind in ("Fab", "CrtYd"):
         for face in (side, "F" if bottom else "B"):
             paths = lines.get(f"{face}.{kind}")
             if not paths:
                 continue
             loops = polygonize(get_parts(unary_union(paths)))
             if not loops.is_empty:
-                shell = max(loops.geoms, key=lambda p: p.area)
+                if kind == "CrtYd" and log is not None:
+                    audit(log, "COURTYARD_FALLBACK", f"{face}.CrtYd only, no usable Fab body", component_id)
+                # Fab often partitions a package into mould, leads and tab.
+                # Join contiguous faces without bridging detached graphics.
+                bodies = get_parts(unary_union(loops.geoms)) if kind == "Fab" else loops.geoms
+                shell = max(bodies, key=lambda p: p.area)
                 return [point(*v) for v in shell.exterior.coords[:-1]]
     return []
 
@@ -606,7 +611,7 @@ def import_kicad_pcb_to_board_ir(
                         body[_value(item, "layer")].append(line)
                 elif isinstance(item, list) and item[0] == "zone" and _get(item, "keepout"):
                     _keepout(a, item, layers, _value(item, "uuid", f"{sid}/{j}"), comp.component_id)
-            comp.body_outline.extend(_body_outline(body, comp.side == "bottom"))
+            comp.body_outline.extend(_body_outline(body, comp.side == "bottom", log, comp.component_id))
         elif n[0] in ("segment", "arc"):
             a.metal(
                 "arc" if n[0] == "arc" else "track",

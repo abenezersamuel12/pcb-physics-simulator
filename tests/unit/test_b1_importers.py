@@ -1857,7 +1857,7 @@ def test_kicad_metadata_shapes_and_peg(tmp_path):
     )
     u, c, j = b.components
     assert [u.part_id, c.part_id, j.part_id] == ["IC42", "C123", "spec.pdf"]
-    assert Polygon(list(map(xy, u.body_outline))).equals(box(10 * MM, -10 * MM, 14 * MM, -7 * MM))
+    assert Polygon(list(map(xy, u.body_outline))).equals(box(10 * MM, -10 * MM, 11 * MM, -9 * MM))
     assert Polygon(list(map(xy, c.body_outline))).equals(
         Polygon([(20 * MM, -20 * MM), (22 * MM, -20 * MM), (22 * MM, -21 * MM)])
     )
@@ -2196,3 +2196,32 @@ def test_legacy_easyeda_preserves_non_fr4_material(tmp_path):
     core = b.stackup.layers[1]
     assert (core.name, core.thickness_nm, core.tan_delta_ppm) == ("RO4350B", 320040, None)
     assert not any(e.code == "S133" for e in b.preflight_audit)
+
+
+def test_fabrication_body_precedes_audited_courtyard():
+    from preflight_library.kicad_gerber_importer import _body_outline
+
+    fab = box(0, 0, 9_900_000, 6_500_000)
+    courtyard = box(0, 0, 11_100_000, 7_000_000)
+    log = []
+    lines = {"F.Fab": [fab.exterior], "F.CrtYd": [courtyard.exterior]}
+    assert Polygon(map(xy, _body_outline(lines, False, log, 7))).equals(fab)
+    assert not log
+    lines.pop("F.Fab")
+    assert Polygon(map(xy, _body_outline(lines, False, log, 7))).equals(courtyard)
+    assert [(row.code, row.affected_ids) for row in log] == [("COURTYARD_FALLBACK", [7])]
+
+
+def test_kicad_fab_joined_body_and_tab():
+    from preflight_library.kicad_gerber_importer import _body_outline
+
+    lines = {
+        "F.Fab": [
+            box(0, 0, 6_220_000, 6_500_000).exterior,
+            box(6_220_000, 1_000_000, 7_220_000, 5_500_000).exterior,
+        ],
+        "F.CrtYd": [box(-MM, -MM, 9 * MM, 8 * MM).exterior],
+    }
+    body = Polygon(map(xy, _body_outline(lines, False)))
+    assert body.bounds == (0, 0, 7_220_000, 6_500_000)
+    assert body.area == 6_220_000 * 6_500_000 + 1_000_000 * 4_500_000

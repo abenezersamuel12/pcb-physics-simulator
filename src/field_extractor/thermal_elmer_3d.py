@@ -7,7 +7,8 @@ the faceted cylindrical liners. Coordinates become metres on export.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import time
 import math
 import os
 from pathlib import Path
@@ -34,6 +35,10 @@ from schemas.field_model import ThermalFieldExtraction
 from .gmsh_mesher import GMSH_LOCKS
 from .thermal_2d import (
     validate_thermal_inputs,
+    Layer,
+    _check_enclosure,
+    _cavity,
+    _air_properties,
     _temperature_cells,
     _film_h,
     SIGMA,
@@ -509,6 +514,12 @@ def extract_thermal_elmer_3d(
     elmer_bin="ElmerSolver",
 ) -> ThermalFieldExtraction:
     validate_thermal_inputs(board)
+    if board.thermal_boundary and board.thermal_boundary.enclosure:
+        _require(fidelity_mode in (FidelityMode.TWO_D_PLUS_3D_ROI, FidelityMode.FULL_3D), "Invalid 3D mode")
+        _require(crop_box is None or fidelity_mode != FidelityMode.FULL_3D, "Full board cannot use crop")
+        d = _domain(board, canonical, device_power_map_w, spatial_joule_heat_map, crop_box)
+        _check_enclosure(d)
+        return _conjugate(d, fidelity_mode, crop_box, elmer_bin)
     binary = shutil.which(elmer_bin)
     if not binary:
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, "ElmerSolver binary unavailable")
@@ -540,4 +551,584 @@ def extract_thermal_elmer_3d(
         ],
         throughput=throughput,
         spatial_temp_map_k=spatial,
+    )
+
+
+_CAVITY_LIMIT = 350_000
+_WALL, _IN, _OUT, _PIN = range(1, 5)
+
+
+def _cavity_cap(n):
+    if n > _CAVITY_LIMIT:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_COMPLEXITY, f"Conjugate mesh {n} exceeds {_CAVITY_LIMIT} tets"
+        )
+
+
+def _regime(d, rise):
+    e = d.bc.enclosure
+    length, dh, _, _ = _cavity(e)
+    nu, alpha, _, _ = _air_properties(d.ambient)
+    if e.fan_velocity_mm_per_s:
+        re = e.fan_velocity_mm_per_s * 1e-3 * dh / nu
+        _require(re <= 2300, f"Laminar duct bound exceeded Re={re:.8g}")
+        return f"Re={re:.8g}"
+    ra = 9.80665 * length**3 * abs(rise) / (d.ambient * nu * alpha)
+    _require(ra <= 1e6, f"Laminar buoyancy bound exceeded Ra={ra:.8g}")
+    return f"Ra={ra:.8g}"
+
+
+def _flow_axis(e):
+    axis = e.fan_axis if e.fan_velocity_mm_per_s else e.gravity_axis
+    sign = 1 if axis[0] == "+" else -1
+    return "xyz".index(axis[1]), sign if e.fan_velocity_mm_per_s else -sign
+
+
+@dataclass
+class CavityMesh:
+    mesh: Mesh
+    board: Mesh
+    # One-based node ids in mesh, in original board order.
+    board_nodes: np.ndarray
+    emissivities: dict
+    air_id: int
+    wall_id: int
+    reference: int | None
+
+
+def _cavity_mesh(d, spacing):
+    """Extrude one common partition. Reuse the PCB's actual material and
+    heat tags, filling only the complement (including open bores) with air.
+    The enclosure specification has no wall stock: assume a 1 mm shell.
+    """
+    e = d.bc.enclosure
+    axis, sign = _flow_axis(e)
+    x, y, X, Y = d.outline.bounds
+    centre = np.array([(x + X) / 2, (y + Y) / 2])
+    half = np.array([e.length_nm, e.width_nm]) / 2e6
+    _require(
+        np.all(half - [(X - x) / 2, (Y - y) / 2] >= e.side_clearance_nm / 1e6 - 1e-7)
+        and np.all(half > [(X - x) / 2, (Y - y) / 2]),
+        "PCB exceeds cavity width or length",
+    )
+    lo, hi = centre - half, centre + half
+    inner = sh.box(*lo, *hi)
+    outer = sh.box(*(lo - 1), *(hi + 1))
+    vent = e.vent_open_area_ppm * 1e-6
+    a, b = lo.copy(), hi.copy()
+    # Opposed strip ports. Extend into the shell, but not the corner posts.
+    if axis < 2:
+        a[axis] -= 1
+        b[axis] += 1
+    transverse = 1 if axis == 0 else 0
+    a[transverse] = centre[transverse] - half[transverse] * vent
+    b[transverse] = centre[transverse] + half[transverse] * vent
+    aperture = sh.box(*a, *b) if vent else sh.Polygon()
+    masks = [d.outline, inner, aperture]
+    projected = replace(d, outline=outer, layers=d.layers + [Layer(None, 0, g) for g in masks])
+    dz = [layer.depth for layer in d.layers]
+    high, low = e.top_clearance_nm / 1e6, e.bottom_clearance_nm / 1e6
+    extra = e.height_nm / 1e6 - high - low - sum(dz)
+    _require(extra >= -1e-6, "PCB exceeds cavity height")
+    high += max(0.0, extra) / 2
+    low += max(0.0, extra) / 2
+    _require(min(low, high) > 0, "Air gap required above and below PCB")
+    _cavity_cap(3 * (len(d.layers) + 2 + math.ceil((high + low) * 2 / spacing)))
+
+    def graded(gap):
+        n = max(3, math.ceil(2 * gap / spacing))
+        return gap * np.linspace(0.0, 1.0, n + 1) ** 1.35
+
+    z = np.r_[
+        -low - 1, -graded(low)[:0:-1], 0.0, np.cumsum(dz), sum(dz) + graded(high)[1:], sum(dz) + high + 1
+    ]
+    steps = len(z) - 1
+    _cavity_cap(3 * steps * max(1, math.ceil(outer.area / spacing**2)))
+    xy, tri = _triangulate(projected, spacing, steps)
+    _cavity_cap(3 * steps * len(tri))
+    tri = np.sort(tri, axis=1)
+    cx, cy = xy[tri].mean(axis=1).T
+    pcb, inside, port = [sh.intersects_xy(g, cx, cy) for g in masks]
+    board = _extrude(d, xy, tri[pcb], [1] * len(d.layers))
+    air_id = len(board.bodies) + 1
+    wall_id = air_id + 1
+    n = len(xy)
+    nodes = np.c_[np.tile(xy, (len(z), 1)), np.repeat(z, n)] * 0.001
+    distance, idx = cKDTree(nodes).query(board.nodes)
+    _require(max(distance) < 1e-12 and len(set(idx)) == len(idx), "PCB interface mismatch")
+    pcb_tets = idx[board.tets - 1]
+    tets, tags = [pcb_tets], [board.body_ids]
+    start = np.searchsorted(z, 0.0)
+    occupied = np.zeros((len(d.layers), len(tri)), bool)
+    # The lowest tet of every solid prism contains the three bottom nodes.
+    lookup = {tuple(row): i for i, row in enumerate(tri)}
+    for tet in pcb_tets[::3]:
+        occupied[tet[0] // n - start, lookup[tuple(sorted(tet[:3] % n))]] = True
+    for k in range(steps):
+        shell = k in (0, steps - 1)
+        fluid = inside if not shell else np.zeros_like(inside)
+        opening = (
+            port & ~inside
+            if not shell and axis != 2
+            else port & inside
+            if shell and axis == 2
+            else np.zeros_like(inside)
+        )
+        keep = ~opening
+        if start <= k < start + len(d.layers):
+            keep &= ~occupied[k - start]
+        u, v, w = (tri[keep] + k * n).T
+        block = np.stack(
+            [np.c_[u, v, w, w + n], np.c_[u, v, w + n, v + n], np.c_[u, u + n, v + n, w + n]], axis=1
+        )
+        p = nodes[block[:, 0]]
+        flip = np.linalg.det(p[:, 1:] - p[:, :1]) < 0
+        block[flip] = block[flip][:, :, [1, 0, 2, 3]]
+        tets.append(block.reshape(-1, 4))
+        tags.append(np.repeat(np.where(fluid[keep], air_id, wall_id), 3))
+    elements = np.concatenate(tets)
+    tags = np.concatenate(tags)
+    used, inverse = np.unique(elements.ravel(), return_inverse=True)
+    nodes = nodes[used]
+    elements = inverse.reshape(-1, 4) + 1
+    idx = np.searchsorted(used, idx) + 1
+    # Pair identically triangulated faces by global node ids. Normals
+    # on radiators point out of the adjacent solid and into the air.
+    faces = elements[:, [(0, 2, 1), (1, 2, 3), (0, 1, 3), (0, 3, 2)]].reshape(-1, 3)
+    keys = np.sort(faces, axis=1)
+    order = np.lexsort(keys.T)
+    same = np.all(np.diff(keys[order], axis=0) == 0, axis=1)
+    _require(not np.any(same[1:] & same[:-1]), "Nonmanifold enclosure")
+    exterior = order[~(np.r_[False, same] | np.r_[same, False])]
+    pairs = np.c_[order[:-1][same], order[1:][same]]
+    air = tags[pairs // 4] == air_id
+    interfaces = pairs[air.sum(axis=1) == 1]
+    solid = interfaces[tags[interfaces // 4] != air_id]
+    boundary = []
+    emissivities = {}
+    ref = None
+    for i in exterior:
+        tag = _WALL
+        if tags[i // 4] == air_id:
+            face = nodes[faces[i] - 1]
+            _require(vent and np.ptp(face[:, axis]) < 1e-10, "Unexpected open cavity")
+            mid = centre[axis] if axis < 2 else (sum(dz) + high - low) / 2
+            tag = _IN if sign * (face[0, axis] * 1000 - mid) < 0 else _OUT
+        boundary.append((tag, int(i // 4 + 1), faces[i]))
+    for i in solid:
+        if tags[i // 4] == wall_id:
+            eps = e.wall_emissivity_ppm * 1e-6
+            if not vent and ref is None:
+                ref = int(faces[i, 0])
+        else:
+            xyz = nodes[faces[i] - 1] * 1000
+            mid = xyz.mean(axis=0)
+            eps = d.fab.fr4_emissivity_ppm * 1e-6
+            if np.ptp(xyz[:, 2]) < 1e-10:
+                eps = float(d.emissivity(int(mid[2] > 0), *mid[:2]))
+        tag = emissivities.setdefault(eps, 6 + len(emissivities))
+        boundary.append((tag, int(i // 4 + 1), faces[i]))
+    _require(not vent or {_IN, _OUT} <= {t for t, _, _ in boundary}, "Unresolved vents")
+    mesh = Mesh(nodes, elements, tags, board.bodies, board.body_layers, boundary, [])
+    # This build forms dense Gebhart factors. Bound storage separately
+    # from the tetrahedra to avoid exhausting a 6 GiB worker.
+    if d.bc.radiation_enabled and 48 * len(solid) ** 2 > 4 * 1024**3:
+        raise CandidateViolation(
+            CandidateViolationCode.CV_COMPLEXITY, "Radiation factors exceed memory budget"
+        )
+    return CavityMesh(mesh, board, idx, emissivities, air_id, wall_id, ref)
+
+
+def _write_cavity(path, cm):
+    m = cm.mesh
+    _write_mesh(path, m)
+    if cm.reference is not None:
+        nb, ne = len(m.boundary), len(m.tets)
+        (path / "mesh.header").write_text(f"{len(m.nodes)} {ne} {nb + 1}\n3\n101 1\n303 {nb}\n504 {ne}\n")
+        with (path / "mesh.boundary").open("a") as f:
+            f.write(f"{nb + 1} {_PIN} 0 0 101 {cm.reference}\n")
+
+
+def _conjugate_sif(d, cm):
+    e = d.bc.enclosure
+    axis, sign = _flow_axis(e)
+    gravity = [0] * 3
+    gravity["xyz".index(e.gravity_axis[1])] = 1 if e.gravity_axis[0] == "+" else -1
+    linear = """  Linear System Solver = Iterative
+  Linear System Iterative Method = BiCGStabl
+  Linear System Preconditioning = ILU1
+  Linear System Max Iterations = 1500
+  Linear System Convergence Tolerance = 1e-12
+  Nonlinear System Max Iterations = 40
+  Nonlinear System Convergence Tolerance = 1e-9
+  Steady State Convergence Tolerance = 1e-8"""
+    sections = [
+        f"""Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "."
+End
+Simulation
+  Coordinate System = Cartesian 3D
+  Simulation Type = Steady State
+  Steady State Max Iterations = 60
+  Output Intervals = 1
+  {'View Factors = File "mesh.viewfactors"' if d.bc.radiation_enabled else ""}
+End
+Constants
+  Gravity(4) = {" ".join(map(str, gravity))} 9.80665
+  Stefan Boltzmann = {SIGMA}
+End
+Equation 1
+  Active Solvers(2) = 2 3
+End
+Equation 2
+  Active Solvers(3) = 1 2 3
+  Convection = Computed
+End
+Initial Condition 1
+  Temperature = {d.ambient}
+End
+Solver 1
+  Equation = "Navier-Stokes"
+  Procedure = "FlowSolve" "FlowSolver"
+  Variable = Flow Solution[Velocity:3 Pressure:1]
+  Stabilize = Logical True
+  Nonlinear System Newton After Iterations = 3
+  Nonlinear System Newton After Tolerance = 1e-3
+{linear}
+End
+Solver 2
+  Equation = "Heat Equation"
+  Stabilize = Logical True
+  Procedure = "HeatSolve" "HeatSolver"
+  Variable = Temperature
+  Variable DOFs = 1
+  Calculate Loads = Logical True
+  Save Bulk System = Logical True
+{linear}
+End
+Solver 3
+  Exec Solver = After Simulation
+  Equation = "output"
+  Procedure = "ResultOutputSolve" "ResultOutputSolver"
+  Output File Name = "solution"
+  Vtu Format = Logical True
+  Ascii Output = Logical False
+  Single Precision = Logical False
+  Scalar Field 1 = String "Temperature"
+  Scalar Field 2 = String "Temperature Loads"
+  Vector Field 1 = String "Velocity"
+End"""
+    ]
+    for tag in range(1, cm.wall_id + 1):
+        force = ""
+        if tag == cm.air_id:
+            props = f"""Density = 1.2
+  Heat Capacity = 1007
+  Heat Conductivity = 0.0263
+  Viscosity = 1.846e-5
+  Heat Expansion Coefficient = {1 / d.ambient}
+  Reference Temperature = {d.ambient}"""
+            if not e.fan_velocity_mm_per_s:
+                force = "Boussinesq = Logical True"
+        elif tag == cm.wall_id:
+            props = "Density = 1800\n  Heat Capacity = 1000\n  Heat Conductivity = 1.0"
+        else:
+            metal, power = cm.board.bodies[tag - 1]
+            layer = d.layers[cm.board.body_layers[tag - 1]]
+            k, kz, cap = layer.material(metal)
+            rho = 8960 if metal else 1800
+            props = f"""Density = {rho}
+  Heat Capacity = {cap / rho}
+  Heat Conductivity(3,3) = Real {k} 0 0 0 {k} 0 0 0 {kz}"""
+            force = f"Volumetric Heat Source = Real {power:.17g}"
+        sections.append(f"""Body {tag}
+  Target Bodies(1) = {tag}
+  Equation = {2 if tag == cm.air_id else 1}
+  Material = {tag}
+  Initial Condition = 1
+  {f"Body Force = {tag}" if force else ""}
+End
+Material {tag}
+  {props}
+End""")
+        if force:
+            sections.append(f"Body Force {tag}\n  {force}\nEnd")
+    conditions = {
+        _WALL: f"External Temperature = {d.ambient}\n  Heat Transfer Coefficient = {e.wall_h_ext_mw_per_m2k / 1000}"
+    }
+
+    def velocity(speed):
+        return "\n  ".join(f"Velocity {j + 1} = {sign * speed if j == axis else 0}" for j in range(3))
+
+    if cm.reference is not None:
+        conditions[_PIN] = "Pressure = 0"
+    else:
+        # A zero normal traction outlet imposes ambient gauge pressure
+        # weakly, retaining the pressure test functions for continuity.
+        conditions[_OUT] = "External Pressure = 0"
+        inlet = (
+            velocity(e.fan_velocity_mm_per_s / 1000) if e.fan_velocity_mm_per_s else "External Pressure = 0"
+        )
+        conditions[_IN] = inlet + f"\n  Temperature = {d.ambient}"
+    for eps, tag in cm.emissivities.items():
+        conditions[tag] = velocity(0.0)
+        if d.bc.radiation_enabled:
+            conditions[tag] += (
+                f"\n  Radiation = Diffuse Gray\n  Emissivity = {eps}\n  Radiation Boundary = Integer 1"
+            )
+    for i, (tag, bc) in enumerate(conditions.items(), 1):
+        sections.append(f"Boundary Condition {i}\n  Target Boundaries(1) = {tag}\n  {bc}\nEnd")
+    return "\n".join(sections) + "\n"
+
+
+def _nodal(path, m):
+    """Read appended binary Float64 so thin copper gradients retain precision."""
+    files = list(path.glob("solution*.vtu"))
+    _require(len(files) == 1, "Missing or ambiguous conjugate solution")
+    try:
+        header, data = files[0].read_bytes().split(b'<AppendedData encoding="raw">', 1)
+        piece = ET.fromstring(header + b"</VTKFile>").find(".//Piece")
+        data = memoryview(data)[data.index(b"_") + 1 :]
+
+        def read(a, count):
+            offset = int(a.get("offset"))
+            size = int.from_bytes(data[offset : offset + 4], "little")
+            _require(
+                size == 8 * count * len(m.nodes) and a.get("type") == "Float64", "Invalid VTU field size"
+            )
+            return np.frombuffer(data, "<f8", size // 8, offset + 4)
+
+        points = read(piece.find("Points/DataArray"), 3).reshape(-1, 3)
+        fields = {a.get("Name").lower(): a for a in piece.findall("PointData/DataArray")}
+        distance, ids = cKDTree(points).query(m.nodes)
+        _require(max(distance) < 1e-10 and len(set(ids)) == len(ids), "Conjugate VTU node mismatch")
+        temp = read(fields["temperature"], 1)[ids]
+        vel = read(fields["velocity"], 3).reshape(-1, 3)[ids]
+        loads = read(fields["temperature loads"], 1)[ids]
+    except (ValueError, KeyError, AttributeError, TypeError, ET.ParseError) as exc:
+        raise AssumptionViolation(HypothesisId.H11, "Malformed conjugate VTU") from exc
+    _require(
+        np.isfinite(temp).all() and min(temp) > 0 and np.isfinite(vel).all() and np.isfinite(loads).all(),
+        "Invalid conjugate solution",
+    )
+    return temp, vel, loads
+
+
+def _gradients(m, t):
+    tet = m.tets - 1
+    p = m.nodes[tet]
+    jac = p[:, 1:] - p[:, :1]
+    volume = np.linalg.det(jac) / 6
+    _require(np.all(volume > 0), "Nonpositive tetrahedral volume")
+    basis = np.linalg.inv(jac).transpose(0, 2, 1)
+    basis = np.concatenate([-basis.sum(axis=1, keepdims=True), basis], axis=1)
+    gradient = np.einsum("ijk,ij->ik", basis, t[tet] - t[tet[:, :1]])
+    return volume, basis, gradient
+
+
+def _air_balance(d, cm, temp, vel, loads):
+    m = cm.mesh
+    selected = m.body_ids == cm.air_id
+    fluid = replace(m, tets=m.tets[selected])
+    volume, basis, grad = _gradients(fluid, temp)
+    rho_cp = 1.2 * 1007
+    tet = fluid.tets - 1
+    u = vel[tet]
+    mean_u = u.mean(axis=1)
+    adv = rho_cp * np.sum(volume * np.einsum("ij,ij->i", mean_u, grad))
+    # Reassemble air-side loads at the shared solid nodes, excluding
+    # interior nodes and the ambient Dirichlet boundary. The denominator
+    # is heat entering air, not board power bypassing it via radiation.
+    transport = np.einsum("ijk,ik->ij", u, grad)
+    convection = rho_cp * (transport + transport.sum(axis=1, keepdims=True)) / 20
+    conduction = 0.0263 * np.einsum("ijk,ik->ij", basis, grad)
+    reaction = np.bincount(
+        tet.ravel(), weights=(volume[:, None] * (convection + conduction)).ravel(), minlength=len(temp)
+    )
+    shared = np.unique([v for k, _, v in m.boundary if k in cm.emissivities.values()]) - 1
+    heat_in = np.maximum(reaction[shared], 0).sum()
+    air = np.average(temp[fluid.tets - 1].mean(axis=1), weights=volume)
+    # Exact quadratic P1 x P1 boundary integral. Subtract the inlet
+    # datum before integrating to decouple enthalpy from mass error.
+    flow, exhaust = [], 0.0
+    for tag in (_IN, _OUT):
+        face = np.array([v for k, _, v in m.boundary if k == tag], int).reshape(-1, 3) - 1
+        p = m.nodes[face]
+        normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]) / 2
+        vn = np.einsum("ijk,ik->ij", vel[face], normal)
+        theta = temp[face] - d.ambient
+        flow.append(vn.sum() / 3)
+        exhaust += rho_cp * np.sum(vn * (theta + theta.sum(axis=1, keepdims=True))) / 12
+    if cm.reference is None and (d.power or d.bc.enclosure.fan_velocity_mm_per_s):
+        _require(flow[0] < 0 and flow[1] > 0, "No through-flow in vented cavity")
+    # Check the domain integral of div u even when there are no ports.
+    continuity = volume @ np.einsum("ijk,ijk->i", u, basis)
+    scale = (
+        np.dot(volume, np.linalg.norm(mean_u, axis=1)) / _cavity(d.bc.enclosure)[0]
+        if cm.reference is not None
+        else max(map(abs, flow))
+    )
+    mass = max(abs(sum(flow)), abs(continuity)) / max(scale, 1e-18)
+    _require(heat_in > 0 or not d.power, "No heat transferred to air")
+    drift = abs(adv - exhaust) / max(heat_in, 1e-12)
+    closed = np.array([v for k, _, v in m.boundary if k == _WALL]) - 1
+    p = m.nodes[closed]
+    area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+    external = (
+        np.dot(area, temp[closed].mean(axis=1) - d.ambient) * d.bc.enclosure.wall_h_ext_mw_per_m2k / 1000
+    )
+    inlet = np.unique(np.array([v for k, _, v in m.boundary if k == _IN], int)) - 1
+    return air, mass, drift, adv, exhaust, external, -loads[inlet].sum(), flow, heat_in
+
+
+def _board_balance(d, cm, temp):
+    """Integrate the solid-only FE reaction at the PCB/air shared DOFs.
+    Reassemble the conductive weak form independently from the nodal field.
+    """
+    b = cm.board
+    t = temp[cm.board_nodes - 1]
+    tet = b.tets - 1
+    volume, basis, grad = _gradients(b, t)
+    props = []
+    for layer, (metal, q) in zip(b.body_layers, b.bodies, strict=True):
+        k, kz, _ = d.layers[layer].material(metal)
+        props.append((k, k, kz, q))
+    material = np.array(props)[b.body_ids - 1]
+    residual = volume[:, None] * (
+        np.einsum("ijk,ik->ij", basis, grad * material[:, :3]) - material[:, 3, None] / 4
+    )
+    nodal = np.bincount(tet.ravel(), weights=residual.ravel(), minlength=len(t))
+    air_nodes = np.unique(cm.mesh.tets[cm.mesh.body_ids == cm.air_id])
+    interface = np.isin(cm.board_nodes, air_nodes)
+    out = -nodal[interface].sum()
+    pads = np.zeros((len(d.contacts), 2))
+    for tag, _, face in b.boundary:
+        xyz = b.nodes[face - 1]
+        area = np.linalg.norm(np.cross(xyz[1] - xyz[0], xyz[2] - xyz[0])) / 2
+        for i in b.patches[tag - 1][2]:
+            pads[i] += (area * t[face - 1].mean(), area)
+    _require(np.all(pads[:, 1] > 0), "Missing PCB pad")
+    avg = t[tet].mean(axis=1)
+    spatial = []
+    layers = np.asarray(b.body_layers)[b.body_ids - 1]
+    copper = np.array([metal for metal, _ in b.bodies])[b.body_ids - 1]
+    for i, layer in enumerate(d.layers):
+        keep = (layers == i) & copper
+        if keep.any():
+            spatial.extend(
+                _temperature_cells(
+                    layer.lid, b.nodes[tet[keep], :2].mean(axis=1) * 1e9, avg[keep], volume[keep]
+                )
+            )
+    return max(t), np.average(avg, weights=volume), out, list(pads[:, 0] / pads[:, 1]), spatial
+
+
+def _conjugate_run(d, cm, binary, view, deadline):
+    with tempfile.TemporaryDirectory(prefix="b4-conjugate-") as root:
+        path = Path(root)
+        _write_cavity(path, cm)
+        (path / "case.sif").write_text(_conjugate_sif(d, cm))
+        for exe in [view, binary] if d.bc.radiation_enabled else [binary]:
+            try:
+                result = subprocess.run(
+                    [exe, "case.sif"],
+                    cwd=root,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=max(0.001, deadline - time.monotonic()),
+                    env={**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "LC_ALL": "C"},
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise InfraViolation(InfraViolationCode.IV_TIMEOUT, "Conjugate Elmer deadline") from exc
+            except OSError as exc:
+                raise InfraViolation(
+                    InfraViolationCode.IV_OUTAGE, "Conjugate Elmer executable unavailable"
+                ) from exc
+            log = result.stdout.lower()
+            _require(
+                result.returncode == 0 and "all done" in log and "did not converge" not in log,
+                f"Conjugate {'ViewFactors' if exe == view else 'ElmerSolver'} failure ({result.returncode})",
+            )
+            if exe == view:
+                _require(
+                    (path / "mesh.viewfactors").is_file() and (path / "mesh.viewfactors").stat().st_size > 0,
+                    "Missing radiation factors",
+                )
+            else:
+                _require(
+                    "flowsolve:" in log and "heatsolve:" in log and "ss (iter=60)" not in log,
+                    "Conjugate coupling failed to converge",
+                )
+                _require(
+                    not d.bc.radiation_enabled or "loading view factors" in log,
+                    "Elmer did not load view factors",
+                )
+        temp, velocity, loads = _nodal(path, cm.mesh)
+    board = _board_balance(d, cm, temp)
+    _balance(d.power, board[2])
+    air = _air_balance(d, cm, temp, velocity, loads)
+    _regime(d, max(temp) - min(d.ambient, min(temp)))
+    undershoot = max(0.0, d.ambient - float(temp.min()))
+    _require(
+        undershoot <= 0.1 * max(1.0, board[0] - d.ambient),
+        f"Conjugate temperature undershoot {undershoot:.8g} K exceeds limit",
+    )
+    return board, air, undershoot
+
+
+def _conjugate(d, mode, crop, elmer_bin):
+    deadline = time.monotonic() + 600
+    _require(d.bc.transient_duration_ms is None, "Elmer extraction is steady state only")
+    e = d.bc.enclosure
+    minimum_rise = 0.0
+    if d.power and not e.vent_open_area_ppm:
+        # A sealed shell must reject all input through its outer Robin
+        # surface. This lower bound can already rule out a laminar solve.
+        a, b, c = np.array([e.length_nm, e.width_nm, e.height_nm]) * 1e-9 + 0.002
+        minimum_rise = d.power / (2 * (a * b + b * c + c * a) * e.wall_h_ext_mw_per_m2k * 1e-3)
+    _regime(d, minimum_rise)
+    _require(crop is None, "Conjugate airflow requires the complete PCB inside the enclosure")
+    binary, view = shutil.which(elmer_bin), shutil.which("ViewFactors")
+    if not binary or (d.bc.radiation_enabled and not view):
+        raise InfraViolation(InfraViolationCode.IV_OUTAGE, "ElmerSolver or ViewFactors unavailable")
+    # Bound the final mesh before spending time on the convergence check.
+    fine = _cavity_mesh(d, 2.8)
+    coarse = _cavity_mesh(d, 4.0)
+    old, old_air, _ = _conjugate_run(d, coarse, binary, view, deadline)
+    board, fluid, undershoot = _conjugate_run(d, fine, binary, view, deadline)
+    peak, mean, out, pads, spatial = board
+    air, mass, drift, adv, exhaust, external, inlet, flow, heat_in = fluid
+    _require(mass <= 1e-3, f"Cavity mass residual {mass:.8g}")
+    _require(drift <= 0.05, f"Refined convective enthalpy drift {drift:.8g}")
+    regime = _regime(d, peak - d.ambient)
+    refinement = max(
+        [abs(peak - old[0]), abs(mean - old[1]), abs(air - old_air[0])]
+        + [abs(x - y) for x, y in zip(pads, old[3], strict=True)]
+    )
+    numerical = math.hypot(refinement, drift * abs(peak - d.ambient), undershoot)
+    return _result(
+        d,
+        mode if crop is not None else FidelityMode.FULL_3D,
+        crop,
+        ELMER_BACKEND,
+        peak,
+        mean,
+        out,
+        pads,
+        numerical,
+        [
+            f"FlowSolve + HeatSolve, {regime}, {len(coarse.mesh.tets)} / {len(fine.mesh.tets)} tets.",
+            "Diffuse gray ViewFactors." if d.bc.radiation_enabled else "Radiation disabled.",
+            "1 mm shell, k=1 W/(m K). Opposed strip vents. Air at 1.2 kg/m³, cp=1007 J/(kg K).",
+            f"Solid FE reaction. Air drift is |bulk advection - port enthalpy| / {heat_in:.12g} W entering air.",
+            f"Wall {external:.12g} W, inlet reaction {inlet:.12g} W, bulk {adv:.12g} W, exhaust {exhaust:.12g} W.",
+            f"Port flows {flow[0]:.12g}, {flow[1]:.12g} m³/s. Numerical RSS includes drift times peak rise.",
+            f"min_temp_undershoot_k={undershoot:.4f}",
+        ],
+        spatial_temp_map_k=spatial,
+        enclosure_internal_air_temp_k=air,
+        air_mass_balance_residual=mass,
+        air_enthalpy_residual=drift,
     )

@@ -312,7 +312,14 @@ def _thermal(board, canonical, mode, state, rails, superposed):
     kwargs = dict(fidelity_mode=mode, device_power_map_w=power, spatial_joule_heat_map=heat)
     if mode == FidelityMode.TWO_D_ONLY:
         return extract_thermal_2d(board, canonical, **kwargs)
-    crop = _thermal_crop(board, canonical, power or {}) if mode == FidelityMode.TWO_D_PLUS_3D_ROI else None
+    # The airflow domain is the complete cavity. An artificial PCB cut
+    # would expose a fictitious radiating surface and open a bypass duct.
+    enclosed = board.thermal_boundary and board.thermal_boundary.enclosure
+    crop = (
+        _thermal_crop(board, canonical, power or {})
+        if mode == FidelityMode.TWO_D_PLUS_3D_ROI and not enclosed
+        else None
+    )
     return extract_thermal_elmer_3d(board, canonical, crop_box=crop, **kwargs)
 
 
