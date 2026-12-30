@@ -583,24 +583,45 @@ def _port(pads, z, metal, *, exact=None, vias=()):
 
 
 def _foil_faces(shape, height, bridges):
-    """Make the vertical drive an explicit seam on perforated foils.
+    """Make vertical closure and drive contacts explicit seams on perforated foils.
 
-    OCC can otherwise leave a duplicate face over the embedded drive edge.
-    The vertical drive from _drive lies at constant x on both contact planes.
+    OCC can otherwise leave a duplicate face over an embedded contact edge.
     """
-    drive = bridges[-1] if bridges else []
-    levels = {pt[2] for pt in drive}
+    contacts = []
+    for bridge in bridges:
+        levels = {pt[2] for pt in bridge}
+        if len(levels) == 2 and height in levels:
+            ends = [pt[:2] for pt in bridge if pt[2] == height]
+            if len(ends) == 2 and ends[0] != ends[1]:
+                contacts.append(sh.LineString(ends))
+
     for part in sh.get_parts(sh.normalize(shape)):
         if not part.area:
             continue
-        if len(levels) == 2 and height in levels and part.interiors:
-            contact = sh.LineString([pt[:2] for pt in drive if pt[2] == height])
-            if part.covers(contact):
-                x = drive[0][0]
-                _, lo, _, hi = part.bounds
-                yield from split(part, sh.LineString([(x, lo - 1), (x, hi + 1)])).geoms
+        if not part.interiors or not contacts:
+            yield part
+            continue
+
+        faces = [part]
+        for contact in contacts:
+            # contains excludes contacts lying entirely on an existing boundary.
+            if not part.contains(contact):
                 continue
-        yield part
+            (x0, y0), (x1, y1) = contact.coords
+            xmin, ymin, xmax, ymax = part.bounds
+            scale = math.hypot(xmax - xmin, ymax - ymin) / contact.length
+            dx, dy = (x1 - x0) * scale, (y1 - y0) * scale
+            # Keep the exact endpoints even when the extension rounds off at an angle.
+            cut = sh.LineString([(x0 - dx, y0 - dy), (x0, y0), (x1, y1), (x1 + dx, y1 + dy)])
+            pieces = []
+            for face in faces:
+                # A previous cut can divide this contact across multiple faces.
+                if face.interiors and face.relate_pattern(contact, "T********"):
+                    pieces.extend(split(face, cut).geoms)
+                else:
+                    pieces.append(face)
+            faces = pieces
+        yield from sh.normalize(sh.GeometryCollection(faces)).geoms
 
 
 def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *, domain_scale=1.0):
