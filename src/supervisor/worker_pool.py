@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import atexit
 import base64
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
+import fcntl
 import hashlib
 import json
 import math
@@ -14,6 +15,7 @@ import selectors
 import platform
 import posixpath
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -60,20 +62,34 @@ def _image_catalog(catalog):
     return None
 
 
-def _data_manifest(root: Path) -> Path:
+def _data_root(root: Path) -> Path:
     # The worker sees two distinct bind mounts instead of the host's sibling layout.
-    parent = Path("/parts_data") if root == Path("/parts_catalog") else root.parent
-    return parent / "manifest.json"
+    return Path("/parts_data") if root == Path("/parts_catalog") else root.parent
 
 
-def _manifest_bytes(path: Path) -> bytes | None:
+def _data_manifest(root: Path) -> Path:
+    return _data_root(root) / "manifest.json"
+
+
+def _check_cached_file(info):
+    if info.st_nlink != 1 or info.st_mode & 0o022:
+        raise InfraViolation("IV-REPLAY-DRIFT", "Unsafe snapshot file metadata")
+
+
+def _regular_bytes(path: Path, *, cached=False) -> bytes | None:
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(mode):
         raise AssumptionViolation("H-02", "Data manifest must be a regular file, not a symlink")
-    return path.read_bytes()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise AssumptionViolation("H-02", "Expected a regular file")
+        if cached:
+            _check_cached_file(info)
+        return stream.read()
 
 
 def config_sha256(config):
@@ -89,11 +105,14 @@ def config_sha256(config):
                 manifest = (root / "catalog_manifest.json").resolve(strict=True)
                 if manifest.is_relative_to(root) and manifest.is_file():
                     identity = hashlib.sha256(manifest.read_bytes()).hexdigest()
-                    data = _manifest_bytes(_data_manifest(root))
+                    raw = _runtime_models(root)
+                    if raw is not None:
+                        values["raw_runtime_sha256"] = raw.sha256
+                    data = _regular_bytes(_data_manifest(root))
                     if data is not None:
                         values["manifest_sha256"] = hashlib.sha256(data).hexdigest()
             values["parts_catalog_dir"] = identity or "unavailable"
-        except (AssumptionViolation, OSError, ValueError, RuntimeError):
+        except (AssumptionViolation, InfraViolation, OSError, ValueError, RuntimeError):
             values["parts_catalog_dir"] = "unavailable"  # Keep failures sealable.
     payload = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
@@ -279,89 +298,253 @@ def _publish(directory, files):
         dest.write_bytes(base64.b64decode(encoded, validate=True))
 
 
+class _RuntimeModels(NamedTuple):
+    path: Path
+    fingerprint: str  # Host identity for bind-mount replacement, never part of a receipt.
+    sha256: str
+    file_count: int
+
+
 class _CatalogMount(NamedTuple):
     path: str
     catalog_manifest_sha256: str
     device: int
     inode: int
-    raw_models_path: str | None = None
-    raw_models_fingerprint: str | None = None
-    manifest_sha256: str | None = None
+    raw: _RuntimeModels | None
+    manifest_sha256: str | None
+
+    @property
+    def digest(self):
+        key = (self.catalog_manifest_sha256, self.raw.sha256 if self.raw else None, self.manifest_sha256)
+        return hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
 
 
-def _scan_raw_models(raw_dir: Path, stage_to: Path | None = None) -> tuple[str, str]:
-    """Validate regular-file containment (zero symlinks/FIFOs) and optionally stage 0o755/0o644."""
+def _walk_error(exc):
+    raise exc
+
+
+def _scan_raw_models(raw_dir: Path, stage_to: Path | None = None, *, staged=False) -> _RuntimeModels:
+    """Pin directories by descriptor. Even excluded datasheets must be safe regular files."""
     try:
-        root_stat = os.lstat(raw_dir)
-    except OSError as exc:
-        raise AssumptionViolation("H-02", "Host raw_models directory unavailable") from exc
-    if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
-        raise AssumptionViolation("H-02", "raw_models must be a regular directory, not a symlink")
-    try:
+        root_stat = raw_dir.lstat()
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise AssumptionViolation("H-02", "raw_models must be a regular directory, not a symlink")
         root = raw_dir.resolve(strict=True)
+        if "," in str(root):
+            raise AssumptionViolation("H-02", "Invalid Docker raw_models mount path")
+        identity = hashlib.sha256()
+        content = hashlib.sha256()
+        count = 0
+        pending = {root: root_stat}
+        for cur, dirs, files, fd in os.fwalk(root, onerror=_walk_error, follow_symlinks=False):
+            directory = Path(cur)
+            info = os.fstat(fd)
+            if not os.path.samestat(info, pending.pop(directory)):
+                raise InfraViolation("IV-REPLAY-DRIFT", "raw_models directory changed during scan")
+            rel = directory.relative_to(root)
+            identity.update(f"D:{rel}:{info.st_dev}:{info.st_ino}\n".encode())
+            content.update(b"D" + os.fsencode(rel) + b"\0")
+            if stage_to is not None:
+                dest = stage_to / rel
+                dest.mkdir()
+                dest.chmod(0o755)
+            dirs.sort()
+            for name in dirs:
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(entry.st_mode):
+                    raise AssumptionViolation("H-02", "Symlink or non-directory rejected in raw_models")
+                pending[directory / name] = entry
+            for name in sorted(files):
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(entry.st_mode):
+                    raise AssumptionViolation("H-02", "Symlink or special file rejected in raw_models")
+                if staged:
+                    _check_cached_file(entry)
+                if Path(name).suffix.lower() == ".pdf":
+                    if staged:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "Unexpected PDF in snapshot")
+                    continue
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as stream:
+                    if not os.path.samestat(entry, os.fstat(stream.fileno())):
+                        raise InfraViolation("IV-REPLAY-DRIFT", "raw_models file changed during scan")
+                    if stage_to is not None:
+                        hasher = hashlib.sha256()
+                        with (dest / name).open("xb") as out:
+                            while chunk := stream.read(256 * 1024):
+                                hasher.update(chunk)
+                                out.write(chunk)
+                        (dest / name).chmod(0o644)
+                    else:
+                        hasher = hashlib.file_digest(stream, "sha256")
+                    if os.fstat(stream.fileno()).st_ctime_ns != entry.st_ctime_ns:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "raw_models file changed while reading")
+                identity.update(
+                    f"F:{rel / name}:{entry.st_dev}:{entry.st_ino}:{entry.st_size}:{entry.st_mtime_ns}\n".encode()
+                )
+                content.update(b"F" + os.fsencode(rel / name) + b"\0" + hasher.digest())
+                count += 1
+        if pending:
+            raise InfraViolation("IV-REPLAY-DRIFT", "Incomplete raw_models traversal")
+        return _RuntimeModels(root, identity.hexdigest(), content.hexdigest(), count)
     except (OSError, RuntimeError) as exc:
-        raise AssumptionViolation("H-02", "Host raw_models directory unresolvable") from exc
+        raise AssumptionViolation("H-02", "Cannot safely scan raw_models") from exc
+
+
+def _runtime_models(root: Path, stage_to=None):
+    path = _data_root(root) / "raw_models"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    return _scan_raw_models(path, stage_to)
+
+
+def _catalog_mount(catalog, snapshot=None):
+    _, manifest_sha = read_catalog(catalog, snapshot / "catalog" if snapshot else None)
+    try:
+        root = Path(catalog).resolve(strict=True)
+        info = root.stat()
+    except (OSError, RuntimeError) as exc:
+        raise AssumptionViolation("H-02", "Host parts catalog unavailable") from exc
     if "," in str(root):
-        raise AssumptionViolation("H-02", "Invalid Docker raw_models mount path")
-    digest = hashlib.sha256()
-    digest.update(f"root:{root_stat.st_dev}:{root_stat.st_ino}\n".encode())
-    if stage_to is not None:
-        stage_to.mkdir(mode=0o755, parents=True, exist_ok=True)
-        stage_to.chmod(0o755)
+        raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
+    raw = _runtime_models(root, snapshot / "raw_models" if snapshot else None)
+    data = _regular_bytes(_data_manifest(root))
+    if snapshot and data is not None:
+        (snapshot / "manifest.json").write_bytes(data)
+        (snapshot / "manifest.json").chmod(0o644)
+    return _CatalogMount(
+        str(root),
+        manifest_sha,
+        info.st_dev,
+        info.st_ino,
+        raw,
+        hashlib.sha256(data).hexdigest() if data is not None else None,
+    )
 
-    def _on_walk_err(exc: OSError) -> None:
-        raise AssumptionViolation("H-02", f"Cannot traverse raw_models: {exc.filename}") from exc
 
-    for cur, dirs, files in os.walk(root, topdown=True, onerror=_on_walk_err, followlinks=False):
-        dirs.sort()
-        files.sort()
-        cur_path = Path(cur)
-        rel_dir = cur_path.relative_to(root)
-        for name in dirs:
-            dpath = cur_path / name
+def _verify_snapshot(path: Path, mount: _CatalogMount, *, publishing=False):
+    """Trust only the host digests. A sentinel alone cannot authenticate a mutable host cache."""
+    try:
+        expected = {"catalog"}
+        if mount.raw:
+            expected.add("raw_models")
+        if mount.manifest_sha256:
+            expected.add("manifest.json")
+        if not publishing:
+            expected.add(".verified")
+        if not stat.S_ISDIR(path.lstat().st_mode) or {p.name for p in path.iterdir()} != expected:
+            raise ValueError("Invalid snapshot layout")
+        catalog = path / "catalog"
+        if not stat.S_ISDIR(catalog.lstat().st_mode):
+            raise ValueError("Unsafe catalog")
+        manifest = _regular_bytes(catalog / "catalog_manifest.json", cached=True)
+        if manifest is None or hashlib.sha256(manifest).hexdigest() != mount.catalog_manifest_sha256:
+            raise ValueError("Catalog manifest mismatch")
+        bundles = {
+            Path(entry["bundle_relpath"]): entry["bundle_sha256"]
+            for entry in json.loads(manifest).get("entries", [])
+        }
+        count = len(bundles) + 1 + (mount.raw.file_count if mount.raw else 0) + bool(mount.manifest_sha256)
+        marker = path / ".verified"
+        payload = json.dumps({"digest": mount.digest, "file_count": count}).encode()
+        if not publishing and _regular_bytes(marker, cached=True) != payload:
+            raise ValueError("Invalid snapshot sentinel")
+        for cur, dirs, files in os.walk(catalog, onerror=_walk_error):
+            directory = Path(cur)
+            if any((directory / name).is_symlink() for name in dirs):
+                raise ValueError("Unsafe catalog subdirectory")
+            if publishing:
+                directory.chmod(0o755)
+            for name in files:
+                file = directory / name
+                if file == catalog / "catalog_manifest.json":
+                    continue
+                data = _regular_bytes(file, cached=True)
+                if data is None or hashlib.sha256(data).hexdigest() != bundles.pop(file.relative_to(catalog)):
+                    raise ValueError("Catalog bundle mismatch")
+        if bundles:
+            raise ValueError("Missing catalog bundles")
+        if mount.raw:
+            raw = _scan_raw_models(path / "raw_models", staged=True)
+            if raw.sha256 != mount.raw.sha256:
+                raise ValueError("Runtime model mismatch")
+        if mount.manifest_sha256:
+            data = _regular_bytes(path / "manifest.json", cached=True)
+            if data is None or hashlib.sha256(data).hexdigest() != mount.manifest_sha256:
+                raise ValueError("Data manifest mismatch")
+        if publishing:
+            with marker.open("xb") as out:
+                out.write(payload)
+            marker.chmod(0o600)
+    except (AssumptionViolation, KeyError, ValueError, OSError) as exc:
+        raise InfraViolation("IV-REPLAY-DRIFT", "Snapshot verification failed") from exc
+
+
+@contextmanager
+def _directory_fd(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _prune_snapshots(cache, current):
+    # The parent lock excludes other publishers. Live workers hold shared directory locks.
+    older = []
+    for path in cache.iterdir():
+        if path == current or not stat.S_ISDIR(path.lstat().st_mode):
+            continue
+        if re.fullmatch(r"[0-9a-f]{64}\.tmp\.\d+\.[a-z0-9_]+", path.name):
+            shutil.rmtree(path)
+        elif re.fullmatch("[0-9a-f]{64}", path.name):
+            older.append(path)
+    for path in sorted(older, key=lambda p: p.stat().st_mtime_ns, reverse=True)[3:]:
+        with _directory_fd(path) as fd:
             try:
-                st = os.lstat(dpath)
-            except OSError as exc:
-                raise AssumptionViolation("H-02", f"Cannot inspect raw_models dir: {name}") from exc
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-                raise AssumptionViolation("H-02", f"Symlink or non-directory rejected in raw_models: {name}")
-            try:
-                resolved = dpath.resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
-                raise AssumptionViolation("H-02", f"Cannot resolve raw_models dir: {name}") from exc
-            if not resolved.is_relative_to(root):
-                raise AssumptionViolation("H-02", f"raw_models directory escapes root: {name}")
-            rel = (rel_dir / name).as_posix()
-            digest.update(f"D:{rel}:{st.st_dev}:{st.st_ino}\n".encode())
-            if stage_to is not None:
-                dest_dir = stage_to / rel_dir / name
-                dest_dir.mkdir(mode=0o755, exist_ok=True)
-                dest_dir.chmod(0o755)
-        for name in files:
-            fpath = cur_path / name
-            try:
-                st = os.lstat(fpath)
-            except OSError as exc:
-                raise AssumptionViolation("H-02", f"Cannot inspect raw_models file: {name}") from exc
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                raise AssumptionViolation("H-02", f"Symlink or special file rejected in raw_models: {name}")
-            try:
-                resolved = fpath.resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
-                raise AssumptionViolation("H-02", f"Cannot resolve raw_models file: {name}") from exc
-            if not resolved.is_relative_to(root):
-                raise AssumptionViolation("H-02", f"raw_models file escapes root: {name}")
-            rel = (rel_dir / name).as_posix()
-            digest.update(f"F:{rel}:{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}\n".encode())
-            if stage_to is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            shutil.rmtree(path)
+
+
+@contextmanager
+def _colima_snapshot(cache_dir: Path, mount: _CatalogMount, deadline):
+    cache = cache_dir / "pcb-sim-snapshots"
+    if cache_dir.resolve(strict=True) != cache_dir.absolute():
+        raise AssumptionViolation("H-02", "Unsafe Colima cache directory")
+    cache.mkdir(mode=0o700, exist_ok=True)
+    info = cache.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise AssumptionViolation("H-02", "Unsafe snapshot cache directory")
+    path = cache / mount.digest
+    with ExitStack() as lease:
+        with _directory_fd(cache) as lock:
+            while True:
                 try:
-                    payload = fpath.read_bytes()
-                except OSError as exc:
-                    raise AssumptionViolation("H-02", f"Cannot read raw_models file: {name}") from exc
-                dest = stage_to / rel_dir / name
-                dest.write_bytes(payload)
-                dest.chmod(0o644)
-    return str(root), digest.hexdigest()
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(min(0.05, _remaining(deadline)))
+            if path.exists() or path.is_symlink():
+                if _catalog_mount(mount.path) != mount:
+                    raise InfraViolation("IV-REPLAY-DRIFT", "Source changed before snapshot reuse")
+                _verify_snapshot(path, mount)
+                os.utime(path, follow_symlinks=False)
+            else:
+                prefix = f"{mount.digest}.tmp.{os.getpid()}."
+                with tempfile.TemporaryDirectory(dir=cache, prefix=prefix) as tmp:
+                    stage = Path(tmp)
+                    if _catalog_mount(mount.path, stage) != mount:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "Source changed during staging")
+                    _verify_snapshot(stage, mount, publishing=True)
+                    os.replace(stage, path)
+            fd = lease.enter_context(_directory_fd(path))
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _prune_snapshots(cache, path)
+        yield path
 
 
 class WarmWorkerPool:
@@ -372,7 +555,8 @@ class WarmWorkerPool:
             raise ValueError("unsupported worker mode")
         self.mode = mode
         self.image = docker_image
-        self._mount = self._catalog_stage = None
+        self._mount = None
+        self._snapshot = ExitStack()
         default_memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "16g"
         self._memory = os.environ.get("PCB_SIM_DOCKER_MEMORY", default_memory)
         if not re.fullmatch(r"[1-9][0-9]*[mg]", self._memory):
@@ -419,9 +603,7 @@ class WarmWorkerPool:
             self.container_digest, self._image_arch = inspected.split()
             self._name = "pcb-" + path_key(uuid.uuid4().hex)
             mount = self._mount.path if self._mount else None
-            raw_models = (
-                Path(self._mount.raw_models_path) if (self._mount and self._mount.raw_models_path) else None
-            )
+            raw_models = self._mount.raw.path if self._mount and self._mount.raw else None
             manifest = _data_manifest(Path(mount)) if mount and self._mount.manifest_sha256 else None
             cache_dir = Path.home() / "Library/Caches/colima"
             colima = "/.colima/" in self.env.get("DOCKER_HOST", "") or self.env.get(
@@ -429,29 +611,12 @@ class WarmWorkerPool:
             ).startswith("colima")
             if mount and colima and cache_dir.is_dir():
                 # Restricted Colima profiles expose the cache but not the Mac home.
-                self._catalog_stage = tempfile.TemporaryDirectory(dir=cache_dir)
-                snapshot = Path(self._catalog_stage.name) / "catalog"
-                snapshot.mkdir()
-                snapshot.chmod(0o755)
-                _, staged_sha = read_catalog(mount, snapshot)
-                if staged_sha != self._mount.catalog_manifest_sha256:
-                    raise InfraViolation("IV-REPLAY-DRIFT", "Catalog changed during staging")
-                mount = snapshot
-                if raw_models is not None:
-                    raw_snap = Path(self._catalog_stage.name) / "raw_models"
-                    _, staged_raw_fp = _scan_raw_models(raw_models, stage_to=raw_snap)
-                    if staged_raw_fp != self._mount.raw_models_fingerprint:
-                        raise InfraViolation("IV-REPLAY-DRIFT", "raw_models changed during staging")
-                    raw_models = raw_snap
-                if manifest is not None:
-                    data = _manifest_bytes(manifest)
-                    if data is None or hashlib.sha256(data).hexdigest() != self._mount.manifest_sha256:
-                        raise InfraViolation("IV-REPLAY-DRIFT", "Data manifest changed during staging")
-                    manifest = snapshot.parent / "manifest.json"
-                    manifest.write_bytes(data)
-                    manifest.chmod(0o644)
-                    if hashlib.sha256(manifest.read_bytes()).hexdigest() != self._mount.manifest_sha256:
-                        raise InfraViolation("IV-REPLAY-DRIFT", "Staged data manifest digest mismatch")
+                snapshot = self._snapshot.enter_context(_colima_snapshot(cache_dir, self._mount, deadline))
+                mount = snapshot / "catalog"
+                if raw_models:
+                    raw_models = snapshot / "raw_models"
+                if manifest:
+                    manifest = snapshot / "manifest.json"
             if mount and "," in str(mount):
                 raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
             if raw_models and "," in str(raw_models):
@@ -497,6 +662,7 @@ class WarmWorkerPool:
                 "python3",
                 *args,
             ]
+            _remaining(deadline)
             self._proc = subprocess.Popen(cmd, **options)
         else:
             # Independent side channel: a disposable solve is in a different session.
@@ -562,9 +728,7 @@ class WarmWorkerPool:
             return clean, 0
         finally:
             self._mount = None
-            if self._catalog_stage:
-                self._catalog_stage.cleanup()
-                self._catalog_stage = None
+            self._snapshot.close()
             if proc:
                 proc.stdin.close()
                 proc.stdout.close()
@@ -595,25 +759,7 @@ class WarmWorkerPool:
                 config["parts_catalog_dir"] = internal
             else:
                 # Validate on the host before launch, even for an existing Colima snapshot.
-                _, manifest_sha = read_catalog(catalog)
-                try:
-                    root = Path(catalog).resolve(strict=True)
-                    info = root.stat()
-                except (OSError, RuntimeError) as exc:
-                    raise AssumptionViolation("H-02", "Host parts catalog unavailable") from exc
-                # A bind mount pins the old directory even for a byte-identical replacement.
-                raw_path = raw_fp = None
-                sibling_raw = root.parent / "raw_models"
-                if sibling_raw.exists() or sibling_raw.is_symlink():
-                    raw_path, raw_fp = _scan_raw_models(sibling_raw)
-                sibling_manifest = _data_manifest(root)
-                data = _manifest_bytes(sibling_manifest)
-                mount = _CatalogMount(
-                    str(root), manifest_sha, info.st_dev, info.st_ino, raw_path, raw_fp,
-                    manifest_sha256=hashlib.sha256(data).hexdigest() if data is not None else None,
-                )
-                if "," in mount.path:
-                    raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
+                mount = _catalog_mount(catalog)
                 config["parts_catalog_dir"] = "/parts_catalog"
         if self._proc and self._mount != mount:
             clean, zombies = self._retire()

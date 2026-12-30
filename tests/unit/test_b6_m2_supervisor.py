@@ -2,10 +2,13 @@
 
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import time
 from types import SimpleNamespace
 
 from pydantic import ValidationError
@@ -702,6 +705,9 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
     (host / "ignored.json").write_text("unrelated")
     raw = tmp_path / "raw_models"
     raw.mkdir()
+    (raw / "vendor").mkdir()
+    for name in ("vendor/main.lib", "vendor/cap.s2p", "test.ibs", "data.bin", "book.pdf", "vendor/OEM.PdF"):
+        (raw / name).write_text(name)
     (raw / "main.mod").write_text(".include child.inc")
     (raw / "child.inc").write_text("R1 1 0 1000")
     manifest = tmp_path / "manifest.json"
@@ -734,7 +740,19 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
         assert f"type=bind,src={staged},dst=/parts_data/manifest.json,readonly" in cmd
         assert f"type=bind,src={snapshot.parent / 'raw_models'},dst=/parts_data/raw_models,readonly" in cmd
         assert "PCB_DATA_DIR=/parts_data" in cmd
-        assert (snapshot.parent / "raw_models/child.inc").read_bytes() == (raw / "child.inc").read_bytes()
+        staged_raw = snapshot.parent / "raw_models"
+        for file in raw.rglob("*"):
+            if file.is_file():
+                target = staged_raw / file.relative_to(raw)
+                if file.suffix.lower() == ".pdf":
+                    assert not target.exists()
+                else:
+                    assert target.read_bytes() == file.read_bytes()
+        assert json.loads((snapshot.parent / ".verified").read_bytes()) == {
+            "digest": snapshot.parent.name,
+            "file_count": 9,
+        }
+        assert config_sha256(SimulationRequestConfig(parts_catalog_dir=str(snapshot))) == config_sha256(cfg)
         assert mount.endswith(",readonly")
         raise OSError("intercepted")
 
@@ -743,10 +761,20 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
     monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
-    with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
-        with pytest.raises(worker_pool.WorkerFailure, match="intercepted"):
-            pool.solve(board_input(), SimulationRequestConfig(parts_catalog_dir=str(host)), "fixture")
-    assert len(snapshots) == 1 and not snapshots[0].exists()
+    cfg = SimulationRequestConfig(parts_catalog_dir=str(host))
+
+    def cold_start():
+        with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
+            with pytest.raises(worker_pool.WorkerFailure, match="intercepted"):
+                pool.solve(board_input(), cfg, "fixture")
+
+    cold_start()
+    inode = (snapshots[0].parent / "raw_models/child.inc").stat().st_ino
+    (raw / "book.pdf").write_text("offline only")
+    monkeypatch.setattr(worker_pool.tempfile, "TemporaryDirectory", lambda **kw: pytest.fail("recopied"))
+    cold_start()
+    assert len(snapshots) == 2 and snapshots[0] == snapshots[1]
+    assert (snapshots[1].parent / "raw_models/child.inc").stat().st_ino == inode
 
 
 def test_rejected_fields_gate_all_metric_aliases():
@@ -1397,7 +1425,7 @@ def test_colima_rejects_manifest_drift_before_launch(monkeypatch, tmp_path):
     with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
         with pytest.raises(InfraViolation, match="IV-REPLAY-DRIFT"):
             pool.solve(board_input(), SimulationRequestConfig(parts_catalog_dir=str(host)), "fixture")
-    assert not list(cache.iterdir())
+    assert not list((cache / "pcb-sim-snapshots").iterdir())
 
 
 def test_manifest_symlink_is_not_mounted(tmp_path):
@@ -1407,3 +1435,196 @@ def test_manifest_symlink_is_not_mounted(tmp_path):
     with WarmWorkerPool(mode="docker") as pool:
         with pytest.raises(AssumptionViolation, match="regular file"):
             pool._docker_solve(dict(config=dict(parts_catalog_dir=str(host))))
+
+
+@pytest.fixture
+def colima_inputs(tmp_path):
+    catalog = tmp_path / "catalog"
+    write_catalog(catalog)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (tmp_path / "manifest.json").write_bytes(b"{}")
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    for name in ["main.lib", "cap.s2p", "device.ibs", "child.inc"]:
+        (raw / name).write_bytes(b"model")
+    return cache, catalog
+
+
+def snapshot_for(cache, mount):
+    return worker_pool._colima_snapshot(cache, mount, time.monotonic() + 10)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "raw_models/main.lib",
+        "raw_models/cap.s2p",
+        "raw_models/device.ibs",
+        "raw_models/child.inc",
+        "manifest.json",
+        "catalog",
+    ],
+)
+def test_colima_content_change_recycles_slot(colima_inputs, monkeypatch, relative):
+    cache, host = colima_inputs
+    cfg = SimulationRequestConfig(parts_catalog_dir=str(host))
+    request = dict(config=dict(parts_catalog_dir=str(host)))
+    retired = []
+
+    with WarmWorkerPool(mode="docker") as pool:
+
+        def stop(*, responded=False):
+            retired.append(pool._proc)
+            pool._proc = None
+            return True, 0
+
+        monkeypatch.setattr(pool, "_stop", stop)
+        pool._docker_solve(request)
+        old_mount = pool._mount
+        with snapshot_for(cache, old_mount) as old_path:
+            original = config_sha256(cfg)
+            slot = pool._proc = object()
+            pool._docker_solve(request)
+            assert not retired
+            if relative == "catalog":
+                write_catalog(host, [("other", "new")])
+            else:
+                file = host.parent / relative
+                info = file.stat()
+                file.write_bytes(b"x" * info.st_size)
+                os.utime(file, ns=(info.st_atime_ns, info.st_mtime_ns))
+            pool._docker_solve(request)
+            assert retired == [slot] and pool._proc is None
+            assert config_sha256(cfg) != original
+            with snapshot_for(cache, pool._mount) as new_path:
+                assert new_path != old_path and old_path.exists()
+                assert config_sha256(
+                    SimulationRequestConfig(parts_catalog_dir=str(new_path / "catalog"))
+                ) == config_sha256(cfg)
+            with pytest.raises(InfraViolation, match="IV-REPLAY-DRIFT"):
+                with snapshot_for(cache, old_mount):
+                    pytest.fail("reused stale source")
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "marker", "raw", "manifest", "bundle", "extra", "link", "hardlink", "root"]
+)
+def test_colima_cache_tamper_fails_closed(colima_inputs, fault):
+    cache, catalog = colima_inputs
+    mount = worker_pool._catalog_mount(catalog)
+    with snapshot_for(cache, mount) as path:
+        marker = path / ".verified"
+        model = path / "raw_models/main.lib"
+        if fault == "missing":
+            marker.unlink()
+        elif fault == "marker":
+            marker.write_text("{}")
+        elif fault == "raw":
+            info = model.stat()
+            model.write_bytes(b"wrong")
+            os.utime(model, ns=(info.st_atime_ns, info.st_mtime_ns))
+        elif fault == "manifest":
+            (path / "manifest.json").write_bytes(b"[]")
+        elif fault == "bundle":
+            (path / "catalog/part.json").write_bytes(b"{}")
+        elif fault == "extra":
+            (path / "raw_models/surprise.pdf").touch()
+        elif fault in ("link", "hardlink"):
+            model.unlink()
+            source = catalog.parent / "raw_models/main.lib"
+            if fault == "link":
+                model.symlink_to(source)
+            else:
+                model.hardlink_to(source)
+        else:
+            path.rename(cache / "elsewhere")
+            path.symlink_to(cache / "elsewhere")
+    with pytest.raises(InfraViolation, match="IV-REPLAY-DRIFT"):
+        with snapshot_for(cache, mount):
+            pytest.fail("mounted an invalid snapshot")
+
+
+@pytest.mark.parametrize("fault", ["file", "pdf", "directory", "root", "fifo", "cache", "traversal"])
+def test_colima_rejects_unsafe_sources(colima_inputs, fault):
+    cache, catalog = colima_inputs
+    raw = catalog.parent / "raw_models"
+    if fault == "root":
+        raw.rename(catalog.parent / "outside")
+        raw.symlink_to(catalog.parent / "outside")
+    elif fault == "directory":
+        (raw / "vendor").symlink_to(catalog)
+    elif fault == "fifo":
+        os.mkfifo(raw / "pipe.pdf")
+    elif fault == "cache":
+        (cache / "pcb-sim-snapshots").symlink_to(catalog)
+    elif fault == "traversal":
+        manifest = write_catalog(catalog)
+        manifest["entries"][0]["bundle_relpath"] = "../raw_models/main.lib"
+        (catalog / "catalog_manifest.json").write_text(json.dumps(manifest))
+    else:
+        (raw / ("book.PDF" if fault == "pdf" else "extra.lib")).symlink_to(catalog / "part.json")
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        with snapshot_for(cache, worker_pool._catalog_mount(catalog)):
+            pytest.fail("mounted an unsafe source")
+
+
+def test_colima_concurrent_publish_and_prune(colima_inputs, monkeypatch):
+    cache, catalog = colima_inputs
+    mount = worker_pool._catalog_mount(catalog)
+    published = []
+    replace = os.replace
+
+    def publish(src, dest):
+        assert src.parent == dest.parent and src.name.startswith(dest.name + ".tmp.")
+        assert (src / ".verified").is_file()
+        published.append(dest)
+        replace(src, dest)
+
+    def acquire(_):
+        with snapshot_for(cache, mount) as path:
+            return path
+
+    monkeypatch.setattr(worker_pool.os, "replace", publish)
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        paths = list(workers.map(acquire, range(3)))
+    assert paths == [paths[0]] * 3 and published == [paths[0]]
+    with snapshot_for(cache, mount) as held:
+        for i in range(5):
+            (catalog.parent / "manifest.json").write_text(str(i))
+            newest = worker_pool._catalog_mount(catalog)
+            with snapshot_for(cache, newest):
+                assert (held / ".verified").is_file()
+    with snapshot_for(cache, newest) as latest:
+        assert not held.exists()
+        assert len(list(latest.parent.iterdir())) == 4
+
+
+@pytest.mark.parametrize("target", ["catalog/part.json", "raw_models/main.lib", "manifest.json"])
+def test_colima_verifies_written_bytes_before_publish(colima_inputs, monkeypatch, target):
+    cache, catalog = colima_inputs
+    mount = worker_pool._catalog_mount(catalog)
+    stage = worker_pool._catalog_mount
+
+    def corrupt_copy(root, snapshot=None):
+        result = stage(root, snapshot)
+        if snapshot:
+            (snapshot / target).write_bytes(b"corrupt")
+        return result
+
+    monkeypatch.setattr(worker_pool, "_catalog_mount", corrupt_copy)
+    with pytest.raises(InfraViolation, match="IV-REPLAY-DRIFT"):
+        with snapshot_for(cache, mount):
+            pytest.fail("mounted corrupt copy")
+    assert not list((cache / "pcb-sim-snapshots").iterdir())
+
+
+def test_colima_catalog_only_no_data(tmp_path):
+    cache, catalog = tmp_path / "cache", tmp_path / "catalog"
+    cache.mkdir()
+    write_catalog(catalog)
+    mount = worker_pool._catalog_mount(catalog)
+    for _ in range(2):
+        with snapshot_for(cache, mount) as path:
+            assert {p.name for p in path.iterdir()} == {"catalog", ".verified"}
+            assert json.loads((path / ".verified").read_text())["file_count"] == 2
