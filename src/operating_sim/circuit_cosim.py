@@ -282,18 +282,16 @@ def _bindings(component, part, model, prefix, pins):
     require(len(set(header)) == len(header) and header, f"{ref}: invalid SPICE header")
     require(not declared or declared == header, f"{ref}: SPICE terminal metadata differs from deck")
     units = defaultdict(dict)
-    if model.pin_binding_verified:
-        for binding in model.pin_bindings:
-            unit = units[binding.unit_index]
-            key = binding.subckt_terminal.casefold()
-            require(key not in unit and binding.package_pin_numbers, f"{ref}: ambiguous binding for {key}")
-            unit[key] = binding.package_pin_numbers
-    else:
-        require(declared and part.package_pin_map, f"{ref}: no verified SPICE pin binding")
-        for pin in part.package_pin_map:
-            key = pin.pin_name.casefold()
-            if key in header:
-                units[pin.unit_index].setdefault(key, []).append(pin.pin_number)
+    require(model.pin_binding_verified and model.pin_bindings, f"{ref}: no verified SPICE pin binding")
+    for binding in model.pin_bindings:
+        unit = units[binding.unit_index]
+        key = binding.subckt_terminal.casefold()
+        ground = binding.reference_kind == "spice_ground_ref"
+        require(
+            key not in unit and bool(binding.package_pin_numbers) != ground,
+            f"{ref}: ambiguous binding for {key}",
+        )
+        unit[key] = None if ground else binding.package_pin_numbers
 
     # A package-level subcircuit can name distinct terminals for each unit.
     # Repeated terminal sets instead instantiate one copy per explicit unit.
@@ -317,6 +315,9 @@ def _bindings(component, part, model, prefix, pins):
         unit_pads = set()
         for key in header:
             numbers = unit[key]
+            if numbers is None:
+                instance.append(None)  # Internal SPICE reference, no package contact.
+                continue
             require(len(set(numbers)) == len(numbers), f"{ref}: duplicate package pin for {key}")
             require(set(numbers) <= physical.keys(), f"{ref}: missing or NC package pin for {key}")
             pads = set().union(*(groups[physical[n][0]] for n in numbers))
@@ -336,7 +337,7 @@ def _bindings(component, part, model, prefix, pins):
 def _spice(component, part, model, voltages, binary):
     lines, prefix, pins = _closure(model)
     instances, tie_bulk = _bindings(component, part, model, prefix, pins)
-    ports = [port for instance in instances for port in instance]
+    ports = [port for instance in instances for port in instance if port is not None]
     nets = [net for _, net in ports]
     require(0 not in nets and any(n in voltages for n in nets), "Missing DC stimulus for SPICE model")
     probes = []
@@ -346,8 +347,9 @@ def _spice(component, part, model, voltages, binary):
         probes.append(f"v(n{n})")
     for i, n in enumerate(nets):
         lines.append(f"Vs{i} n{n} p{i} 0")
+    sensed = iter(f"p{i}" for i in range(len(ports)))
     for i, instance in enumerate(instances):
-        terminals = [f"p{i * len(instance) + j}" for j in range(len(instance))]
+        terminals = ["0" if port is None else next(sensed) for port in instance]
         if tie_bulk:
             terminals.append(terminals[2])
         lines.append(" ".join([f"{prefix}dut{i}", *terminals, model.subckt_name]))
@@ -488,11 +490,11 @@ def evaluate_operating_points(
         require(verified(part, c.part_id), f"{c.refdes}: unverified circuit bundle")
         drivers = _drivers(c, part, board, field_model)
         if part.spice_models:
-            require(len(part.spice_models) == 1, "Ambiguous SPICE model selection")
-            model = part.spice_models[0]
+            eligible = [m for m in part.spice_models if m.verdict == Verdict.VERIFIED]
+            require(len(eligible) == 1, "Expected exactly one verified SPICE model")
+            model = eligible[0]
             require(
                 model.qualification_status == "pass_behavioral"
-                and model.verdict == Verdict.VERIFIED
                 and model.security_scan_passed
                 and not model.security_flags
                 and _qualified_version(model.ngspice_version.strip()),

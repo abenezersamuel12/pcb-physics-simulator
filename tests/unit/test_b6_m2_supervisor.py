@@ -381,7 +381,7 @@ def test_duplicate_contract(field):
     assert b.accounting.failed_ids == ["decode:board_ir"]
 
 
-def write_catalog(path, pairs=(("part", "mpn"),), spice=False):
+def write_catalog(path, pairs=(("part", "mpn"),), spice=False, aliases=None):
     path.mkdir(exist_ok=True)
     entries = []
     for part_id, mpn in pairs:
@@ -394,7 +394,7 @@ def write_catalog(path, pairs=(("part", "mpn"),), spice=False):
             provenance_tier="explicit_hold",
             overall_verdict="INCONCLUSIVE",
         )
-        bundle = dict(common)
+        bundle = dict(common, aliases=(aliases or {}).get(part_id, []))
         if spice:
             source = dict(
                 source_kind="internal_authored",
@@ -456,6 +456,27 @@ def test_catalog_aliases_and_receipt(tmp_path):
     assert digest(a) == digest(b)
     write_catalog(b)
     assert digest(a) != digest(b)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_combined_catalog_namespace(tmp_path, reverse):
+    pairs = [("one", "DLW21SN900SQ2L"), ("two", "other"), ("Canonical", "canonical")]
+    if reverse:
+        pairs.reverse()
+    legacy = "alt_mlcc_grm188r71c104ka01"
+    write_catalog(
+        tmp_path,
+        pairs,
+        aliases={
+            "one": [legacy, legacy.upper(), "ONE"],
+            "two": ["dlw21sn900sq2l", "CANONICAL", "Canonical"],
+        },
+    )
+    parts = load_parts_catalog(tmp_path)
+    assert parts[legacy] is parts[legacy.upper()] is parts["one"] is parts["ONE"]
+    assert parts["Canonical"].part_id == "Canonical"
+    assert parts["other"] is parts["two"]
+    assert {"DLW21SN900SQ2L", "dlw21sn900sq2l", "CANONICAL", "canonical"}.isdisjoint(parts)
 
 
 @pytest.mark.parametrize("fault", ["missing", "corrupt", "tamper", "escape", "symlink", "identity"])

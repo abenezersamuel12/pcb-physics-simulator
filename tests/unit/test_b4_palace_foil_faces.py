@@ -551,3 +551,12 @@ def test_bad_split_fails_h10(monkeypatch, pieces, reason):
     with pytest.raises(AssumptionViolation, match=reason) as exc:
         list(_foil_faces(foil, 0, [bridge(c) for c in contacts]))
     assert exc.value.hypothesis_id == HypothesisId.H10
+
+
+def test_perforated_foil_with_roundoff_at_clipped_endpoint(foil):
+    # An interior contact constructed in a smaller window can extend a
+    # fraction of a nanometre past the re-intersected foil boundary.
+    line = sh.LineString([(-1e-9, 5), (8, 5)])
+    faces = list(_foil_faces(foil, 0, [bridge(line)]))
+    assert len(faces) == 2
+    assert_partition(foil, faces, [sh.LineString([(0, 5), (8, 5)])])

@@ -1,5 +1,6 @@
 """Differential plane estimates and single-loop Palace static extraction."""
 
+from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations, pairwise
 import json
 import math
@@ -400,6 +401,50 @@ def _rim_strip(left, right, axis):
     return gap
 
 
+def _pour_drive(pads, metal, axis, low, high):
+    """Trim a coplanar source to the actual exposed edges of poured lands."""
+    lid = pads[0].layer_ids[0]
+    left, right = sorted(pads, key=lambda p: _point(p)[axis])
+    # Avoid a drill on the pad centre line. Test both sides symmetrically.
+    fractions = (0.5, 0.6, 0.4, 0.7, 0.3)
+    for fraction in fractions:
+        center = low + (high - low) * fraction
+        try:
+            return _pour_section(left, right, lid, metal, axis, low, high, center)
+        except AssumptionViolation:
+            if fraction == fractions[-1]:
+                raise
+
+
+def _pour_section(left, right, lid, metal, axis, low, high, center):
+    def xy(u, v):
+        return (u, v) if axis == 0 else (v, u)
+
+    along = 1 - axis
+    edges = []
+    for p, side in [(left, 2), (right, 0)]:
+        land = polygon(p.polygon)
+        foil = metal[lid, p.net_id]
+        segments = [s for s in _slice(foil, along, center) if s.intersection(land).length]
+        _check(segments, "Missing pour contact")
+        edge = (max if side else min)(s.bounds[axis + side] for s in segments)
+        face = next(
+            (line for line in _slice(foil.boundary, axis, edge) if line.covers(sh.Point(xy(edge, center)))),
+            None,
+        )
+        _check(face is not None, "No aligned pour edge")
+        low, high = max(low, face.bounds[along]), min(high, face.bounds[along + 2])
+        edges.append(edge)
+    _check(edges[0] < edges[1] and low < center < high, "No separated pour contacts")
+    half = 0.6 * min(center - low, high - center)
+    gap = sh.box(*xy(edges[0], center - half), *xy(edges[1], center + half))
+    _check(
+        all(not g.intersection(gap).area for (layer, _), g in metal.items() if layer == lid),
+        "Bridge crosses copper",
+    )
+    return list(gap.exterior.coords)[:-1]
+
+
 def _drive(pads, z, metal):
     """Unit surface current from return to supply, with contacts on surviving metal."""
     a, b = [polygon(p.polygon).intersection(metal[p.layer_ids[0], p.net_id]) for p in pads]
@@ -441,12 +486,135 @@ def _drive(pads, z, metal):
                     contacts.append([(edge, v, za) if axis == 0 else (v, edge, za) for v in pts])
                 points = contacts[0] + contacts[1][::-1]
                 gap = sh.Polygon([pt[:2] for pt in points])
-                _check(
-                    all(not gap.intersection(g).area for (lid, _), g in metal.items() if z[lid] == za),
-                    "Bridge crosses copper",
-                )
+                if any(gap.intersection(g).area for (lid, _), g in metal.items() if z[lid] == za):
+                    points = [(*pt, za) for pt in _pour_drive(pads, metal, axis, lo, hi)]
                 return points, direction
     _check(False, "No aligned, separated port edges")
+
+
+def _faceted_bore(part, hole, via, sides):
+    """Match the post-drill area with a regular, concentric PEC wall."""
+    x, y = _point(via)
+    r = via.drill_diameter_nm / 2
+    _check(
+        all(abs(math.hypot(a - x, b - y) - r) <= 1 for a, b in hole.exterior.coords),
+        "Noncircular Palace bore contact",
+    )
+    angle = 2 * math.pi / sides
+    radius = math.sqrt(2 * hole.area / (sides * math.sin(angle)))
+    replacement = sh.Polygon(
+        [(x + radius * math.cos(i * angle), y + radius * math.sin(i * angle)) for i in range(sides)]
+    )
+    # The swept annulus must lie inside solid copper plus the
+    # original hole. No other edge, spoke or clearance may move.
+    _check(
+        part.union(hole).contains_properly(replacement)
+        and math.isclose(replacement.area, hole.area, rel_tol=1e-9),
+        "Palace bore would change clearance or thermal relief",
+    )
+    return replacement.exterior
+
+
+def _mesh_foil(part, holes, key, exact, pads):
+    lid, net = key
+    exterior = part.exterior
+    if exterior.minimum_clearance < 1000:
+        # Submicron fragments of imported curves can invalidate OCC
+        # volume meshing. Keep every bore and the surrounding spokes.
+        simple = sh.Polygon(exterior).simplify(1000)
+        original = sh.Polygon(exterior)
+        delta = original.symmetric_difference(simple)
+        _check(
+            delta.area < 0.001 * part.area
+            and all(delta.disjoint(sh.Polygon(h)) for h in holes)
+            and all(delta.disjoint(polygon(p.polygon)) for p in pads)
+            and all(delta.disjoint(other) for (layer, n), other in exact.items() if layer == lid and n != net)
+            and len(sh.get_parts(original.buffer(-1000))) == len(sh.get_parts(simple.buffer(-1000))),
+            "Palace foil cleanup changes connectivity or clearance",
+        )
+        exterior = simple.exterior
+    updated = sh.Polygon(exterior, holes)
+    _check(
+        updated.is_valid and len(updated.interiors) == len(part.interiors),
+        "Palace mesh changed foil connectivity",
+    )
+    return updated
+
+
+def _mesh_geometry(canonical, mask, exact, pads, nets, z, notes):
+    """Build local OCC faces without editing the canonical solver or fab views."""
+    dc = canonical.solver_views.dc_view
+    _check(8 <= dc.via_polygon_sides <= 16, "Invalid via faceting")
+    vias = [v for v in dc.via_barrels if mask.intersects(polygon(v.outer_disc_polygon))]
+    sides = min(12, dc.via_polygon_sides)
+    by_center = {}
+    rims = {}
+    for v in vias:
+        disc = polygon(v.outer_disc_polygon)
+        _check(mask.covers(disc), "ROI cuts via")
+        r = v.drill_diameter_nm / 2
+        x, y = _point(v)
+        if all(abs(math.hypot(a - x, b - y) - r) <= 1 for a, b in disc.exterior.coords):
+            by_center[x, y] = v
+    plates = sh.union_all([g for (lid, n), g in exact.items() if n in nets])
+    metal = {}
+    removed = 0
+    for key, g in exact.items():
+        lid, net = key
+        parts = []
+        for part in sh.get_parts(g):
+            if not part.area:
+                continue
+            if (
+                net not in nets
+                and part.disjoint(plates)
+                and not any(v.net_id == net and part.intersects(polygon(v.outer_disc_polygon)) for v in vias)
+            ):
+                removed += 1
+                continue
+            holes = []
+            for ring in part.interiors:
+                hole = sh.Polygon(ring)
+                center = hole.centroid
+                via = by_center.get((round(center.x), round(center.y)))
+                if via is not None and net == via.net_id and len(ring.coords) > sides + 1:
+                    replacement = _faceted_bore(part, hole, via, sides)
+                    ring = rims.setdefault(via.drill_id, replacement)
+                    _check(ring.equals(replacement), "Inconsistent bore across Palace foils")
+                holes.append(ring)
+            updated = _mesh_foil(part, holes, key, exact, pads)
+            parts.append(updated)
+        if parts:
+            metal[key] = parts[0] if len(parts) == 1 else sh.MultiPolygon(parts)
+            _check(metal[key].is_valid, "Palace mesh joins disconnected foil islands")
+    for v in vias:
+        if v.drill_id not in rims:
+            continue
+        lo, hi = sorted((z[v.start_layer_id], z[v.end_layer_id]))
+        old = _barrel_rim(v, z, exact)
+        new = rims[v.drill_id]
+        for (lid, n), g in metal.items():
+            if not lo <= z[lid] <= hi:
+                continue
+            if n == v.net_id:
+                _check(
+                    bool(g.intersection(new).length) == bool(exact[lid, n].intersection(old).length),
+                    "Palace barrel connectivity changed",
+                )
+            else:
+                _check(g.disjoint(sh.Polygon(new)), "Palace barrel clearance lost")
+    for p in pads:
+        key = p.layer_ids[0], p.net_id
+        land = polygon(p.polygon)
+        before = exact[key].intersection(land).area
+        after = metal[key].intersection(land).area
+        _check(before and abs(after / before - 1) < 0.01, "Palace port contact area changed")
+    notes.append(
+        f"Barrels retained {len(vias)}, excluded {len(dc.via_barrels) - len(vias)}, "
+        f"refaceted {len(rims)} at {sides} sides. Foil islands retained "
+        f"{sum(len(sh.get_parts(g)) for g in metal.values())}, excluded {removed} outside plates."
+    )
+    return metal, vias, rims
 
 
 def _barrel_rim(via, z, metal):
@@ -476,7 +644,7 @@ def _barrel_rim(via, z, metal):
     return rim
 
 
-def _reachable(pad, z, metal, vias, contacts):
+def _reachable(pad, z, metal, vias, contacts, rims):
     """Only return foil islands connected to the drive, including plated layer transitions."""
     islands = [
         (lid, g)
@@ -490,8 +658,7 @@ def _reachable(pad, z, metal, vias, contacts):
         for i, (lid, g) in enumerate(islands)
         if lid == pad.layer_ids[0]
         and any(
-            g.buffer(1e-5).covers(edge) and polygon(pad.polygon).buffer(1e-5).covers(edge)
-            for edge in contacts
+            g.buffer(1e-5).covers(edge) and g.intersection(polygon(pad.polygon)).area for edge in contacts
         )
     }
     _check(active, "Drive does not land on a connected solver foil")
@@ -499,7 +666,7 @@ def _reachable(pad, z, metal, vias, contacts):
     for via in vias:
         if via.net_id != pad.net_id:
             continue
-        rim = _barrel_rim(via, z, metal)
+        rim = rims.get(via.drill_id) or _barrel_rim(via, z, metal)
         low, high = sorted((z[via.start_layer_id], z[via.end_layer_id]))
         links.append(
             {i for i, (lid, g) in enumerate(islands) if low <= z[lid] <= high and g.intersection(rim).length}
@@ -513,7 +680,14 @@ def _reachable(pad, z, metal, vias, contacts):
             return [islands[i] for i in sorted(active)]
 
 
-def _port(pads, z, metal, *, exact=None, vias=()):
+def _launch_halo(pads, z):
+    # Five launch-to-adjacent-foil spacings localize the fringing field
+    # without charging every port for unrelated deep layers.
+    _check(len(set(z.values())) >= 2, "Missing PDN reference layer")
+    return 5 * min(abs(z[p.layer_ids[0]] - h) for p in pads for h in z.values() if h != z[p.layer_ids[0]])
+
+
+def _port(pads, z, metal, *, exact=None, vias=(), anchor_nm=None, rims=None):
     """Close the loop across a remote rail cross section, never across the driven lands."""
     drive, direction = _drive(pads, z, metal if exact is None else exact)
     # Curved contacts can span many edges, in either winding and starting at any vertex.
@@ -523,7 +697,12 @@ def _port(pads, z, metal, *, exact=None, vias=()):
         for a, b in zip(drive, drive[1:] + drive[:1])
         if a[2] == b[2] and (direction[2] or a[transverse] != b[transverse])
     ]
-    rails = [_reachable(p, z, metal, vias, contacts) for p in pads]
+    if anchor_nm is None:
+        anchor_nm = _launch_halo(pads, z)
+    if math.isfinite(anchor_nm):
+        window = sh.union_all([polygon(p.polygon) for p in pads]).envelope.buffer(anchor_nm, join_style=2)
+        metal = {key: g.intersection(window) for key, g in metal.items() if g.intersects(window)}
+    rails = [_reachable(p, z, metal, vias, contacts, rims or {}) for p in pads]
     lands = sh.union_all([polygon(p.polygon) for p in pads])
     candidates = []
     for la, a in rails[0]:
@@ -819,14 +998,27 @@ def _foil_faces(shape, height, bridges):
         if not part.area:
             continue
         # contains excludes contacts lying entirely on an existing boundary.
-        active = [c for c in contacts if part.contains(c)] if part.interiors else []
+        # Clipping at the fixed window can put a contact endpoint a few
+        # ULPs beyond a sloped edge of the original, larger foil.
+        active = (
+            [
+                c
+                for c in contacts
+                if part.contains(c)
+                or (part.contains(c.interpolate(0.5, normalized=True)) and part.buffer(1e-5).covers(c))
+            ]
+            if part.interiors
+            else []
+        )
         if not active:
             yield part
             continue
         yield from _split_foil(part, active)
 
 
-def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *, domain_scale=1.0):
+def _mesh(
+    gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *, domain_scale=1.0, rims=None
+):
     """Conformal sheet PEC model in mm. Attribute 2 encloses the surrounding air."""
     model = gmsh.model
     occ = model.occ
@@ -877,15 +1069,12 @@ def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *
             tools.append((2, tag))
             roles.append(3 + nets.index(net) if net in nets else 7)
 
-        for (lid, net), shape in metal.items():
-            for part in _foil_faces(shape, z[lid], bridges):
-                sheet(face(part, z[lid]), net)
         for via in canonical.solver_views.dc_view.via_barrels:
             ring = sh.normalize(polygon(via.barrel_ring_polygon))
             if not mask.intersects(ring):
                 continue
             _check(mask.covers(ring), "ROI cuts via")
-            coords = list(_barrel_rim(via, z, metal).coords)
+            coords = list(((rims or {}).get(via.drill_id) or _barrel_rim(via, z, metal)).coords)
             for a, b in zip(coords, coords[1:]):
                 sheet(
                     occ.addPlaneSurface(
@@ -904,12 +1093,36 @@ def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *
                     ),
                     via.net_id,
                 )
+        # First partition the dielectric stack along the continuous barrels.
+        # Coincident hole loops and wall faces in one OCC boolean can produce
+        # overlapping copies of the same dielectric volume.
+        _budget(len(occ.getEntities(0)))
+        _, mapping = occ.fragment([(3, air)], tools)
+        entities = sorted({entity for group in mapping for entity in group})
+        tools = []
+        for (lid, net), shape in metal.items():
+            for part in _foil_faces(shape, z[lid], bridges):
+                sheet(face(part, z[lid]), net)
         for i, bridge in enumerate(bridges):
             tools.append((2, occ.addPlaneSurface([curve(bridge)])))
             roles.append(5 + i)
         _budget(len(occ.getEntities(0)))
-        _, mapping = occ.fragment([(3, air)], tools)
+        _, final = occ.fragment(entities, tools)
+        remap = dict(zip(entities, final[: len(entities)], strict=True))
+        mapping = [[child for parent in group for child in remap.get(parent, [parent])] for group in mapping]
+        mapping.extend(final[len(entities) :])
         occ.synchronize()
+        expected_volume = (
+            (X - x + 2 * margin)
+            * (Y - y + 2 * margin)
+            * ((max(z.values()) - min(z.values())) * 1e-6 + 2 * margin)
+        )
+        _check(
+            math.isclose(
+                sum(occ.getMass(3, t) for _, t in model.getEntities(3)), expected_volume, rel_tol=1e-8
+            ),
+            "Overlapping or missing Palace volume",
+        )
         _budget(len(model.getEntities(0)))
         groups = {}
         for attr, parts in zip(roles, mapping[1:], strict=True):
@@ -925,7 +1138,39 @@ def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *
                 model.mesh.setSize(model.getBoundary(sorted(parts), combined=False, recursive=True), size)
         gmsh.option.setNumber("Mesh.MeshSizeMax", margin / 3)
         gmsh.option.setNumber("Mesh.MeshSizeFactor", domain_scale)
-        model.mesh.generate(3)
+        if rims:
+            # Local edge lengths on the via walls need not propagate into
+            # the entire air volume. Bound dielectric spacing independently.
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+            field = model.mesh.field.add("Box")
+            for key, value in dict(
+                XMin=x,
+                XMax=X,
+                YMin=y,
+                YMax=Y,
+                ZMin=min(z.values()) * 1e-6,
+                ZMax=max(z.values()) * 1e-6,
+                VIn=size,
+                VOut=margin / 3,
+                Thickness=size,
+            ).items():
+                model.mesh.field.setNumber(field, key, value)
+            model.mesh.field.setAsBackgroundMesh(field)
+        try:
+            model.mesh.generate(3)
+        except Exception as exc:
+            raise AssumptionViolation(HypothesisId.H10, "Palace volume meshing failed") from exc
+        # Reject orphan conductor triangles before MFEM reads the mesh.
+        if rims:
+            nodes = {node for block in model.mesh.getElements(3)[2] for node in block}
+            for attr, parts in groups.items():
+                if 3 <= attr <= 7:
+                    for _, tag in parts:
+                        triangles = model.mesh.getElements(2, tag)[2]
+                        _check(
+                            len(triangles) and all(nodes.issuperset(ids) for ids in triangles),
+                            "Detached Palace foil mesh",
+                        )
         # Meshing may split a port, but cannot change its total current-carrying area.
         for role, vertices in enumerate(bridges, 5):
             points = np.array(vertices) * 1e-6
@@ -994,6 +1239,9 @@ def _run(binary, folder, materials, other, direction, magnetic, order):
         Boundaries=bc,
         Solver=dict(
             Order=order,
+            # Full assembly for low-order CPU systems avoids applying
+            # repeated element kernels throughout the Krylov iteration.
+            PartialAssemblyOrder=3,
             Device="CPU",
             Linear=dict(Type="AMS" if magnetic else "BoomerAMG", KSPType="CG", Tol=1e-9, MaxIts=500),
             **{kind: dict(InactivePorts="Open") if magnetic else {}},
@@ -1019,7 +1267,7 @@ def _run(binary, folder, materials, other, direction, magnetic, order):
     return _matrix(folder, "M" if magnetic else "C", count)
 
 
-def _extract(board, canonical, port, mode):
+def _extract(board, canonical, port, mode, *, halo_scale=1.0):
     mode = FidelityMode(mode)
     nets = (port.supply_net_id, port.return_net_id)
     _check(nets[0] != nets[1], "Identical PDN rails")
@@ -1042,15 +1290,14 @@ def _extract(board, canonical, port, mode):
     else:
         check_geometry(board, canonical)
         z, _ = sheet_stack(board)
+        _check(math.isfinite(halo_scale) and halo_scale >= 1, "Invalid PDN halo scale")
+        halo = _launch_halo(landings, z)
         crop, mask = domain(
-            board, landings, mode, "PDN " + port.port_id, 5 * (max(z.values()) - min(z.values()))
+            board, landings, mode, "PDN " + port.port_id, math.ceil(halo * halo_scale), pdn_port=port
         )
         exact = {k: g.intersection(mask) for k, g in metal.items() if g.intersects(mask)}
-        metal = {
-            k: g.intersection(mask)
-            for k, g in sheets(canonical, match_barrels=True).items()
-            if g.intersects(mask)
-        }
+        metal, vias, rims = _mesh_geometry(canonical, mask, exact, landings, nets, z, notes)
+        crop = crop.model_copy(update={"included_net_ids": sorted({n for _, n in metal})})
         _budget(
             sum(
                 sum(
@@ -1065,7 +1312,13 @@ def _extract(board, canonical, port, mode):
         for pads in candidates:
             try:
                 closure, drive, direction = _port(
-                    pads, z, metal, exact=exact, vias=canonical.solver_views.dc_view.via_barrels
+                    pads,
+                    z,
+                    metal,
+                    exact=exact,
+                    vias=vias,
+                    rims=rims,
+                    anchor_nm=halo if mode != FidelityMode.FULL_3D else math.inf,
                 )
             except AssumptionViolation:
                 if pads == candidates[-1]:
@@ -1104,11 +1357,23 @@ def _extract(board, canonical, port, mode):
             (2, 1.0, 0.5),
             (2, 0.65, 0.5),
         )
+        if rims and mode != FidelityMode.FULL_3D:
+            # On perforated boards the geometry already resolves the bore
+            # walls. Compare quadratic solutions on independent h meshes.
+            spans = np.ptp(np.asarray(drive), axis=0)
+            size = min(0.35, min(spans[spans > 0]) * 1e-6)
+            refinements = [(2, 0.75**i, 1.0) for i in range(4)]
         try:
-            with tempfile.TemporaryDirectory(prefix="palace-") as tmp:
+            # Gmsh uses process-global state. Mesh serially on the main
+            # thread, overlapping only the independent, single-rank solves
+            # in separate directories within the worker's two CPU limit.
+            with (
+                tempfile.TemporaryDirectory(prefix="palace-") as tmp,
+                ThreadPoolExecutor(max_workers=2 if rims else 1) as pool,
+            ):
                 root = Path(tmp)
                 for step, (order, scale, domain_scale) in enumerate(refinements):
-                    values = []
+                    solves = []
                     for magnetic in (False, True):
                         folder = root / f"{step}-{'M' if magnetic else 'C'}"
                         folder.mkdir()
@@ -1124,8 +1389,12 @@ def _extract(board, canonical, port, mode):
                             size * scale,
                             canonical,
                             domain_scale=domain_scale,
+                            rims=rims,
                         )
-                        values.append(_run(binary, folder, materials, other, direction, magnetic, order))
+                        solves.append(
+                            pool.submit(_run, binary, folder, materials, other, direction, magnetic, order)
+                        )
+                    values = [solve.result() for solve in solves]
                     cap, loop = values
                     if previous:
                         delta = 100 * max(abs(a / b - 1) for a, b in zip(previous, values))
@@ -1138,6 +1407,10 @@ def _extract(board, canonical, port, mode):
         notes.append(f"Maximum capacitance/inductance shift {delta:.6g}% across final refinements.")
     dim = 50.0 if crop is None else 5.0
     num = delta if crop else 5.0
+    assumed = any(a.code == "ASSUMED_DIELECTRIC" for a in board.preflight_audit)
+    e_input = 10.0 if assumed else 5.0
+    if assumed:
+        notes.append("ASSUMED_DIELECTRIC from offline input. Estimated input uncertainty doubled.")
     return PdnExtraction(
         port_id=port.port_id,
         observable_key=f"pdn:{port.port_id}",
@@ -1160,14 +1433,17 @@ def _extract(board, canonical, port, mode):
             e_numerical=num,
             e_model=10.0,
             e_dimensional=dim,
-            e_input=5.0,
-            e_total=math.hypot(num, 10, dim, 5),
+            e_input=e_input,
+            e_total=math.hypot(num, 10, dim, e_input),
             unit="%",
         ),
     )
 
 
 def extract_pdn_ports(
-    board, canonical, *, fidelity_mode=FidelityMode.TWO_D_PLUS_3D_ROI
+    board, canonical, *, fidelity_mode=FidelityMode.TWO_D_PLUS_3D_ROI, halo_scale=1.0
 ) -> list[PdnExtraction]:
-    return [_extract(board, canonical, p, fidelity_mode) for p in board.contract.pdn_ports]
+    """Scale the outer ROI for sensitivity checks without moving the remote load."""
+    return [
+        _extract(board, canonical, p, fidelity_mode, halo_scale=halo_scale) for p in board.contract.pdn_ports
+    ]

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from operating_sim._common import bounds, source_bytes
+from operating_sim._common import bounds, source_bytes, verified
 from operating_sim.circuit_cosim import _rails, evaluate_operating_points
 from operating_sim.pdn_skrf import _parallel_y, bilinear_s_to_y, evaluate_pdn_impedances, schur_decap_sweep
 from operating_sim.simulator import NUMERIC_ONLY_NOTE, simulate_operating_point
@@ -1184,7 +1184,53 @@ def test_h07_no_reasonless_skips(domain):
         simulate_operating_point(b, c, f, parts=cap_parts())
 
 
-def test_no_positional_or_partial_spice_binding(tmp_path):
+def test_spice_reference_and_eligible_model(tmp_path, monkeypatch):
+    path = tmp_path / "part.lib"
+    path.write_text(".subckt divider hi ref lo\nR1 hi lo 100\nR2 hi ref 1k\n.ends divider\n")
+    ground = pb.SubcktPinBinding(subckt_terminal="ref", role="reference", reference_kind="spice_ground_ref")
+    parts = spice(
+        path,
+        subckt_terminals=["hi", "ref", "lo"],
+        pin_bindings=[binding("hi", "1"), ground, binding("lo", "2")],
+    )
+    part = parts["U1"]
+    part.aliases.append("legacy")
+    assert verified(part, "legacy") and not verified(part, "LEGACY")
+    model = part.spice_models[0]
+    held = change(model, verdict=Verdict.INCONCLUSIVE)
+    part.spice_models.insert(0, held)
+
+    def solve(binary, lines, probes, tol):
+        assert "Xdut0 p0 0 p1 divider" in lines
+        assert probes == ["v(n1)", "v(n2)", "i(vs0)", "i(vs1)"]
+        return [11.9, 0, 0.1309, -0.119], []
+
+    monkeypatch.setattr("operating_sim.circuit_cosim._solve", solve)
+    b, _, f = fixture(dc=True)
+    case = evaluate_operating_points(b, f, parts=parts)[-1]
+    assert case.node_voltages_v == {"1": 11.9, "2": 0}
+    assert case.device_currents_a == {"1": 0.1309, "2": -0.119}
+    extra, _, fields = fixture(device(nets=(1, 2, 3)), dc=True)
+    with pytest.raises(AssumptionViolation, match="unmapped"):
+        evaluate_operating_points(extra, fields, parts=parts)
+    for models in ([held], [model, model]):
+        part.spice_models[:] = models
+        with pytest.raises(AssumptionViolation, match="exactly one verified"):
+            evaluate_operating_points(b, f, parts=parts)
+
+
+def test_filter_verified_touchstone(tmp_path):
+    spec = touchstone(tmp_path)
+    held = change(spec, verdict=Verdict.INCONCLUSIVE)
+    parts = bundle("C1", touchstones=[held, spec])
+    assert evaluate_pdn_impedances(*pdn_data(), parts=parts)[0].z_mag_ohm
+    for models in ([held], [spec, spec]):
+        parts["C1"].touchstones[:] = models
+        with pytest.raises(AssumptionViolation, match="exactly one verified"):
+            evaluate_pdn_impedances(*pdn_data(), parts=parts)
+
+
+def test_no_positional_or_partial_spice_binding(tmp_path, monkeypatch):
     path = tmp_path / "part.lib"
     path.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
     b, _, f = fixture(dc=True)
@@ -1197,6 +1243,9 @@ def test_no_positional_or_partial_spice_binding(tmp_path):
         with pytest.raises(AssumptionViolation) as exc:
             evaluate_operating_points(b, f, parts=spice(path, **invalid), ngspice_bin="must-not-run")
         assert exc.value.hypothesis_id == HypothesisId.H02
+    monkeypatch.setattr("operating_sim.circuit_cosim._solve", lambda *args: ([11.9, 0, 0.119, -0.119], []))
+    case = evaluate_operating_points(b, f, parts=spice(path, pin_binding_verified=True))[-1]
+    assert case.device_currents_a == {"1": 0.119, "2": -0.119}
     # Both pads are accounted for, but the same unit uses pad 1 twice.
     b, _, f = fixture(device(nets=(1, 1)), dc=True)
     parts = spice(path, pin_bindings=[binding("hi", "1", "2"), binding("lo", "1")])
@@ -1219,6 +1268,14 @@ def test_verified_package_pin_map_and_spice_heat(tmp_path):
             pb.PackagePinSpec(pin_number="2", pin_name="hi", role="supply"),
             pb.PackagePinSpec(pin_number="1", pin_name="lo", role="return"),
         ]
+    )
+    b, _, f = fixture(device(nets=(2, 1)), dc=True)
+    with pytest.raises(AssumptionViolation, match="no verified SPICE pin binding"):
+        evaluate_operating_points(b, f, parts=parts, ngspice_bin="must-not-run")
+    parts["U1"].spice_models[0] = change(
+        parts["U1"].spice_models[0],
+        pin_binding_verified=True,
+        pin_bindings=[binding("hi", "2"), binding("lo", "1")],
     )
     for nominal in (0, 1_000_000):
         data = fixture(device(nets=(2, 1), dissipation_uw=nominal), dc=True)

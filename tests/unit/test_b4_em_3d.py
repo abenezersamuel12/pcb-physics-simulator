@@ -583,7 +583,7 @@ def test_palace_adaptive_refinement(monkeypatch, tmp_path, converges_at, driftin
     meshes = []
     solves = []
 
-    def mesh(*args, domain_scale):
+    def mesh(*args, domain_scale, rims):
         meshes.append((args[-2], domain_scale))
         return {1: 1.0}, False
 
@@ -1998,3 +1998,165 @@ def test_missing_solver_outputs_have_stable_names(tmp_path):
         with pytest.raises(AssumptionViolation, match=name) as error:
             fn(*args)
         assert str(tmp_path) not in str(error.value) and "random" not in str(error.value)
+
+
+def test_projected_launch_requires_connected_unobstructed_return():
+    _, k = coupon(rf=True)
+    feed, ret = k.topology.resolved_terminals
+    ret = ret.model_copy(update=dict(polygon=rect(1, 1, 2, 2), center=point(1.5, 1.5)))
+    z = {1: 300, 2: 100, 3: 200}
+    metal = {(1, 1): roi.polygon(feed.polygon), (2, 2): sh.box(MM, MM, 6 * MM, 6 * MM)}
+    axis, lo, hi = rf._gap((feed, ret), z, metal)
+    assert axis == 2 and lo == [4 * MM, 4 * MM, 100] and hi == [4 * MM, 4 * MM, 300]
+    with pytest.raises(AssumptionViolation, match="obstructed"):
+        rf._gap((feed, ret), z, metal | {(3, 3): metal[1, 1]})
+    metal[2, 2] = roi.polygon(ret.polygon).union(metal[1, 1])
+    with pytest.raises(AssumptionViolation, match="connected return"):
+        rf._gap((feed, ret), z, metal)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_complex_s_and_in_band_far_field(monkeypatch, dual):
+    b, k = coupon(rf=True, dual=dual)
+    p = b.contract.rf_ports[0]
+    f = np.linspace(p.freq_start_hz, p.freq_stop_hz, p.freq_points)
+    b.contract.rf_ports[0] = p.model_copy(
+        update=dict(eval_freq_start_hz=int(f[3]), eval_freq_stop_hz=int(f[8]))
+    )
+    calls = []
+
+    def sweep(root, binary, port, canonical, scene, axes, freqs, far=None):
+        s = np.zeros((len(f), len(scene.gaps), len(scene.gaps)), complex)
+        s[:, 0, 0] = 0.5
+        s[1, 0, 0] = 0.01
+        s[6, 0, 0] = 0.15 - 0.2j
+        if dual:
+            s[:, 1, 0] = 0.3 + 0.4j
+        if far is not None:
+            calls.append(far)
+        return s, np.ones(len(f)), (0.5, 0)
+
+    monkeypatch.setattr(rf.shutil, "which", lambda binary: binary)
+    monkeypatch.setattr(rf, "_sweep", sweep)
+    monkeypatch.setattr(rf, "_far", lambda folder, binary, freq, *args: (calls.append(freq) or 4.0, 2.0))
+    (row,) = rf.extract_rf_ports(b, k)
+    assert row.f_res_ghz == pytest.approx(f[6] * 1e-9)
+    assert row.s11_min_db == pytest.approx(20 * math.log10(0.25))
+    assert row.s11_re[6] == 0.15 and row.s11_im[6] == -0.2
+    assert row.s21_re == ([0.3] * len(f) if dual else [])
+    assert row.s21_im == ([0.4] * len(f) if dual else [])
+    assert calls == ([] if dual else [f[6], f[6]])
+
+
+@pytest.mark.parametrize("start,stop,slope", [(2, 6, 1), (2, 6, -1), (2, 3, 1)])
+def test_unbracketed_window_is_never_a_resonance(start, stop, slope):
+    b, _ = coupon(rf=True)
+    p = b.contract.rf_ports[0].model_copy(
+        update=dict(eval_freq_start_hz=start * 10**9, eval_freq_stop_hz=stop * 10**9, freq_start_hz=10**9)
+    )
+    f = np.arange(1, 10) * 1e9
+    with pytest.raises(AssumptionViolation, match="band edge|three samples"):
+        rf._resonance_index(p, f, 10 + slope * np.arange(9))
+
+
+def test_bounded_pdn_does_not_reseed_from_neighbours():
+    b, k = via_coupon()
+    port = b.contract.pdn_ports[0]
+    template = b.drills[-1]
+    b.drills.extend(
+        template.model_copy(update={"drill_id": i + 3, "center": point(5.4 + 0.8 * i, 4)}) for i in range(3)
+    )
+    pads = k.topology.resolved_terminals
+    crop, mask = roi.domain(b, pads, FidelityMode.TWO_D_PLUS_3D_ROI, "PDN", 100000, pdn_port=port)
+    assert crop.max_x_nm == 5900000 and mask.covers(sh.Point(5.4 * MM, 4 * MM))
+    assert crop.included_component_ids == [1, 2]
+    assert not mask.covers(sh.Point(6.2 * MM, 4 * MM))
+
+
+def test_mesh_only_bores_keep_spokes_and_exact_geometry():
+    b, k = via_coupon()
+    before = k.model_dump_json()
+    exact = roi.sheets(k)
+    z, _ = roi.sheet_stack(b)
+    # Add a narrow spoke outside the annular land.
+    spoke = sh.box(2 * MM, 4 * MM, 2.6 * MM, 4 * MM + 10000)
+    exact[1, 1] = exact[1, 1].union(spoke)
+    mask = sh.box(0, 0, 8 * MM, 8 * MM)
+    pads = k.topology.resolved_terminals
+    notes = []
+    m, vias, rims = pdn._mesh_geometry(k, mask, exact, pads, (1, 2), z, notes)
+    assert len(vias) == len(rims) == 2 and (1, 3) not in m
+    assert m[1, 1].covers(spoke)
+    for v in vias:
+        rim = rims[v.drill_id]
+        assert len(rim.coords) == 13
+        for lid in (1, 2):
+            assert m[lid, v.net_id].covers(rim)
+            assert m[lid, v.net_id].area == pytest.approx(exact[lid, v.net_id].area, rel=1e-10)
+    assert k.model_dump_json() == before
+    # A clearance intrusion at a new polygon corner must stop extraction.
+    exact[1, 4] = sh.box(3200100, 3999900, 3202000, 4000100)
+    with pytest.raises(AssumptionViolation, match="clearance"):
+        pdn._mesh_geometry(k, mask, exact, pads, (1, 2), z, [])
+
+
+def test_pdn_closure_is_fixed_as_halo_grows():
+    b, k = coupon()
+    pads = k.topology.resolved_terminals
+    z, _ = roi.sheet_stack(b)
+
+    def closure(span):
+        metal = {key: sh.box(-span, -span, span, span) for key in roi.sheets(k)}
+        return pdn._port(pads, z, metal, anchor_nm=MM)[0]
+
+    assert closure(4 * MM) == closure(6 * MM)
+
+
+def test_pdn_window_includes_declared_decap_only():
+    b, k = _decap_coupon([(3, 1), (15, 1)])
+    b.contract.pdn_ports[0].decap_component_ids[:] = [3]
+    crop, mask = roi.domain(
+        b,
+        k.topology.resolved_terminals,
+        FidelityMode.TWO_D_PLUS_3D_ROI,
+        "PDN",
+        100000,
+        pdn_port=b.contract.pdn_ports[0],
+    )
+    assert set(crop.included_component_ids) == {1, 2, 3}
+    assert all(mask.covers(roi.pad_footprint(pad)) for pad in b.components[2].pads)
+    assert not any(mask.intersects(roi.pad_footprint(pad)) for pad in b.components[3].pads)
+
+
+def test_pour_drive_terminates_at_real_rail_edges():
+    b, k = via_coupon()
+    pads = [p.model_copy(update={"layer_ids": [1]}) for p in k.topology.resolved_terminals]
+    z, _ = roi.sheet_stack(b)
+    metal = {
+        (1, 1): sh.box(2 * MM, 2 * MM, 3.6 * MM, 6 * MM),
+        (1, 2): sh.box(3.9 * MM, 2 * MM, 5 * MM, 6 * MM),
+    }
+    drive, direction = pdn._drive(pads, z, metal)
+    assert {x for x, y, height in drive} == {3.6 * MM, 3.9 * MM}
+    assert direction == [-1, 0, 0]
+    metal[1, 3] = sh.box(3.7 * MM, 2 * MM, 3.8 * MM, 6 * MM)
+    with pytest.raises(AssumptionViolation, match="crosses copper"):
+        pdn._drive(pads, z, metal)
+
+
+def test_projected_diagonal_trace_grid_does_not_skip_the_bend():
+    b, k = coupon(rf=True)
+    trace = ir.CopperPrimitive(
+        primitive_id=5,
+        kind="track",
+        layer_id=1,
+        net_id=1,
+        start=point(2, 3),
+        end=point(4, 5),
+        width_nm=185000,
+    )
+    b.copper.append(trace)
+    axes = rf._track_lines(b, {(1, 1): 185000}, sh.box(0, 0, 8 * MM, 8 * MM))
+    for knots in axes:
+        assert np.max(np.diff(sorted(knots))) <= 0.55 * trace.width_nm
+    assert rf._track_lines(b, {(2, 1): 185000}, sh.box(0, 0, 8 * MM, 8 * MM)) == (set(), set())

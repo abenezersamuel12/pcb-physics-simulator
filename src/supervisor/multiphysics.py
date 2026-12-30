@@ -269,8 +269,15 @@ def read_catalog(catalog_dir, snapshot=None):
             raise ValueError("Inconsistent manifest counts")
     except (ValueError, OSError, RuntimeError, RecursionError) as exc:
         raise AssumptionViolation("H-02", "Missing, unsafe or invalid parts catalog") from exc
-    aliases = Counter(p.mpn for p in parts.values())
-    index = parts | {p.mpn: p for p in parts.values() if aliases[p.mpn] == 1 and p.mpn not in parts}
+    owners = {}
+    for part in parts.values():
+        for key in (part.part_id, part.mpn, *part.aliases):
+            owners.setdefault(key.casefold(), set()).add(part.part_id)
+    index = parts.copy()
+    for part in parts.values():
+        for key in (part.mpn, *part.aliases):
+            if len(owners[key.casefold()]) == 1:
+                index.setdefault(key, part)
     return index, hashlib.sha256(raw_manifest).hexdigest()
 
 
