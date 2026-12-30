@@ -8,7 +8,14 @@ import skrf
 from scipy.optimize import brentq, minimize_scalar
 
 from schemas.coupled_state import PdnImpedanceResult
-from schemas.errors import AssumptionViolation, HypothesisId, SkipReason, Verdict
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolation,
+    CandidateViolationCode,
+    HypothesisId,
+    SkipReason,
+    Verdict,
+)
 
 from ._common import NUMERIC_ONLY, bounds, require, source_bytes, verified
 
@@ -88,10 +95,41 @@ def _attached(topology, port, c):
     return True
 
 
+def _reciprocal(value):
+    """Represent a pole as inf+0j, without a NaN imaginary component."""
+    return np.divide(1, value, out=np.full_like(value, np.inf, dtype=complex), where=value != 0)
+
+
+def _shunt_thru(s, z0):
+    # Series fixture arms contribute to Z11 and Z22, but not Z21.
+    s12, s21 = s[:, 0, 1], s[:, 1, 0]
+    thru = (s12 + s21) / 2
+    det = (1 - s[:, 0, 0]) * (1 - s[:, 1, 1]) - s12 * s21
+    scale = 2 * np.sqrt(z0[0] * z0[1])
+    branch = np.divide(det, scale * thru, out=np.full_like(thru, np.inf), where=thru != 0)
+
+    # Recover the reciprocal transfer wave via Z21. At a singular I-S
+    # the inverse map is undefined, so check the open/short limit directly.
+    regular = det != 0
+    back = det[regular] * _reciprocal(branch[regular]) / scale
+    err = float(np.max(np.abs(back - thru[regular]), initial=0))
+    require(
+        err <= 1e-12 and np.all(branch[~regular] == np.where(thru[~regular] == 0, np.inf, 0)),
+        "Shunt-through round-trip exceeds 1e-12",
+    )
+    return branch, err
+
+
 def _network(spec, port):
     require(
-        spec.verdict == Verdict.VERIFIED and spec.kurokawa_passive and spec.port_count in (1, 2),
+        spec.verdict == Verdict.VERIFIED and spec.kurokawa_passive,
         "Unqualified Touchstone model",
+    )
+    topology = spec.measurement_topology
+    counts = {"one_port": 1, "two_port_series_thru": 2, "two_port_shunt_thru": 2}
+    require(
+        counts.get(topology) == spec.port_count,
+        f"Unsupported or inconsistent Touchstone topology {topology} for a two-terminal decap",
     )
     source = spec.touchstone_provenance
     data = source_bytes(source)
@@ -121,17 +159,32 @@ def _network(spec, port):
         and np.max(np.abs(network.s - network.s.swapaxes(-1, -2))) <= 1e-6,
         "Non-passive or non-reciprocal decap",
     )
-    y, err = bilinear_s_to_y(network.s, spec.port_z0_ohm)
-    # Differential drive (+V/2, -V/2) and differential current (I1-I2)/2.
-    branch = y[:, 0, 0] if spec.port_count == 1 else (y[:, 0, 0] + y[:, 1, 1] - y[:, 1, 0] - y[:, 0, 1]) / 4
+    s = network.s
+    if topology == "two_port_shunt_thru":
+        branch, err = _shunt_thru(s, spec.port_z0_ohm)
+        if np.any(np.isinf(branch)):
+            # Interpolate intervals touching a short in impedance so that
+            # infinite admittance does not spread to neighbouring frequencies.
+            impedance = _reciprocal(branch)
+
+            def measured(grid):
+                y = np.interp(grid, f, branch)
+                return np.where(np.isinf(y), _reciprocal(np.interp(grid, f, impedance)), y)
+
+            return measured, err, f
+    else:
+        y, err = bilinear_s_to_y(s, spec.port_z0_ohm)
+        if topology == "one_port":
+            branch = y[:, 0, 0]
+        else:
+            branch = (y[:, 0, 0] + y[:, 1, 1] - y[:, 1, 0] - y[:, 0, 1]) / 4
     return lambda grid: np.interp(grid, f, branch), err, f
 
 
-def _capacitance(board, port, part, sheet):
-    """Optional verified bundle annotation: dc_bias:<PDF SHA256>:[[volts, farads], ...]."""
-    cap = sheet.nominal_capacitance_f
-    if sheet.max_voltage_v is None:
-        return cap
+_CLASS_II = {"X5R", "X7R", "X7S", "Y5V"}
+
+
+def _bias(board, port, part):
     biases = {
         abs(r.source_voltage_mv) / 1000
         for r in board.contract.dc_rails
@@ -146,13 +199,44 @@ def _capacitance(board, port, part, sheet):
 
         biases = {abs(nominal_mv(port.supply_net_id) - nominal_mv(port.return_net_id)) / 1000}
     require(len(biases) == 1, f"{part.part_id}: ambiguous or missing DC bias")
-    bias = biases.pop()
-    require(bias <= sheet.max_voltage_v, f"{part.part_id}: exceeds voltage rating")
-    if not bias or "mlcc" not in (part.category + " " + part.package_name).lower():
-        return cap
-    prefix = f"dc_bias:{sheet.pdf_provenance.sha256}:"
-    rows = [n.removeprefix(prefix) for n in part.notes if n.startswith(prefix)]
-    require(len(rows) == 1, f"{part.part_id}: verified MLCC bias curve required")
+    return biases.pop()
+
+
+def _bias_correction(board, port, part, notes, *, network=None, nominal=None):
+    """Return the change in 1/C, preserving measured series resistance and inductance."""
+    sheets = [s for s in part.datasheets if s.verdict == Verdict.VERIFIED]
+    ratings = [s.max_voltage_v for s in sheets if s.max_voltage_v is not None]
+    if not ratings:
+        notes.append(f"{part.part_id}: voltage rating unavailable in verified datasheets")
+    classes = {s.dielectric_class for s in sheets}
+    if network:
+        classes.add(network.dielectric_class)
+    classes.discard("na")
+    require(len(classes) <= 1, f"{part.part_id}: conflicting dielectric classes")
+    sensitive = bool(classes & _CLASS_II)
+    if not ratings and not sensitive:
+        return 0.0
+    bias = _bias(board, port, part)
+    if ratings and bias > min(ratings):
+        raise CandidateViolation(
+            CandidateViolationCode.CV_SCHEMA,
+            f"{part.part_id}: {bias:g} V exceeds voltage rating {min(ratings):g} V",
+            {"bias_v": bias, "max_voltage_v": min(ratings), "port_id": port.port_id},
+        )
+    if not sensitive:
+        return 0.0
+    measured = network.dc_bias_v if network else 0.0
+    require(measured is not None, f"{part.part_id}: unknown Class-II Touchstone DC bias")
+    measured = abs(measured)
+    if measured == bias:
+        return 0.0
+    # Verified annotation format: dc_bias:<PDF SHA256>:[[volts, farads], ...].
+    prefixes = {f"dc_bias:{s.pdf_provenance.sha256}:" for s in sheets}
+    rows = [n.removeprefix(prefix) for n in part.notes for prefix in prefixes if n.startswith(prefix)]
+    require(
+        len(rows) == 1,
+        f"{part.part_id}: DC bias mismatch ({measured:g} vs {bias:g} V), verified MLCC bias curve required",
+    )
     try:
         curve = np.asarray(json.loads(rows[0]), float)
     except (TypeError, ValueError) as exc:
@@ -164,20 +248,34 @@ def _capacitance(board, port, part, sheet):
         and np.isfinite(curve).all()
         and np.all(np.diff(curve[:, 0]) > 0)
         and np.all(curve[:, 1] > 0)
-        and curve[0, 0] <= bias <= curve[-1, 0],
+        and curve[0, 0] <= bias <= curve[-1, 0]
+        and (network is None or curve[0, 0] <= measured <= curve[-1, 0]),
         "Invalid bias curve or extrapolation",
     )
-    return float(np.interp(bias, curve[:, 0], curve[:, 1]))
+    target = np.interp(bias, curve[:, 0], curve[:, 1])
+    original = nominal if network is None else np.interp(measured, curve[:, 0], curve[:, 1])
+    return 1 / target - 1 / original
 
 
-def _branch(board, port, c, part, loop_h):
+def _branch(board, port, c, part, loop_h, path_h, notes):
     require(verified(part, c.part_id), f"{c.refdes}: verified decap model required")
     if part.touchstones:
         require(len(part.touchstones) == 1, "Ambiguous Touchstone selection")
+        spec = part.touchstones[0]
+        correction = _bias_correction(board, port, part, notes, network=spec)
         try:
-            return _network(part.touchstones[0], port)
+            measured, error, frequencies = _network(spec, port)
         except (ValueError, IndexError, UnicodeError, OSError) as exc:
             raise AssumptionViolation(HypothesisId.H02, f"{c.refdes}: malformed Touchstone file") from exc
+        if not correction:
+            return measured, error, frequencies
+        notes.append(f"{c.refdes}: DC bias corrected using series capacitance curve")
+
+        def corrected(f):
+            y = measured(f)
+            return _reciprocal(_reciprocal(y) + correction / (2j * np.pi * f))
+
+        return corrected, error, frequencies
     sheets = [
         s
         for s in part.datasheets
@@ -188,23 +286,49 @@ def _branch(board, port, c, part, loop_h):
     ]
     require(len(sheets) == 1, f"{c.refdes}: explicit verified C, ESL and ESR required")
     sheet = sheets[0]
-    cap = _capacitance(board, port, part, sheet)
+    correction = _bias_correction(board, port, part, notes, nominal=sheet.nominal_capacitance_f)
+    cap = 1 / (1 / sheet.nominal_capacitance_f + correction)
+    require(cap > 0, f"{c.refdes}: inconsistent DC bias capacitance")
+    if correction:
+        notes.append(f"{c.refdes}: DC bias corrected capacitance {cap:.12g} F")
     inductance = sheet.nominal_inductance_h
 
     def branch(f):
         jw = 2j * np.pi * f
         impedance = sheet.esr_ohm + jw * inductance + 1 / (jw * cap)
         # A lossless short at exact series resonance forces Zport to zero.
-        return np.divide(1, impedance, out=np.full_like(impedance, np.inf), where=impedance != 0)
+        return _reciprocal(impedance)
 
     return (
         branch,
         None,
-        [1 / (2 * np.pi * np.sqrt(inductance * cap)), 1 / (2 * np.pi * np.sqrt(cap * loop_h))],
+        [1 / (2 * np.pi * np.sqrt((inductance + path_h) * cap)), 1 / (2 * np.pi * np.sqrt(cap * loop_h))],
     )
 
 
-def _sweep(port, extraction, branches, seeds):
+def _paths(extraction, attached):
+    tables = (
+        extraction.decap_mounting_inductance_h,
+        extraction.decap_spreading_resistance_ohm,
+        extraction.decap_spreading_inductance_h,
+    )
+    if not any(tables):
+        return {}
+    paths = {}
+    for cid in attached:
+        require(
+            all(cid in table for table in tables if table),
+            f"Missing PDN placement for decap {cid}",
+        )
+        mounting, r, spreading = [t.get(cid, 0.0) for t in tables]
+        require(
+            all(0 <= x < np.inf for x in (mounting, r, spreading)), f"Invalid PDN placement for decap {cid}"
+        )
+        paths[cid] = (r, mounting + spreading)
+    return paths
+
+
+def _sweep(port, extraction, branches, seeds, paths):
     r, inductance, c = extraction.r_dc_ohm, extraction.l_loop_h, extraction.c_diff_f
     lo, hi = port.freq_start_hz, port.freq_stop_hz
     seeds.append(1 / (2 * np.pi * np.sqrt(inductance * c)))
@@ -216,16 +340,53 @@ def _sweep(port, extraction, branches, seeds):
     grid = np.unique(np.r_[grid, np.sqrt(grid[:-1] * grid[1:])])
 
     def admittance(f):
+        # Use the series-reduced branches to bracket susceptance zeros.
         jw = 2j * np.pi * f
         y = 1 / (r + jw * inductance) + jw * c
         with np.errstate(divide="ignore", invalid="ignore"):
-            for branch in branches:
-                y = y + branch(f)
+            for cid, branch in branches.items():
+                load = branch(f)
+                if paths:
+                    resistance, h = paths[cid]
+                    load = _reciprocal(resistance + jw * h + _reciprocal(load))
+                y = y + load
         return y
 
     def impedance(f):
         with np.errstate(divide="ignore", invalid="ignore"):
-            mag = np.abs(1 / admittance(f))
+            if not paths:
+                mag = np.abs(1 / admittance(f))
+            else:
+                jw = 2j * np.pi * f
+                z = _reciprocal(1 / (r + jw * inductance) + jw * c)
+                # Independent paths share the IC port. Eliminate one remote
+                # port at a time to avoid a dense frequency x N x N matrix.
+                for cid, branch in branches.items():
+                    resistance, h = paths[cid]
+                    path = resistance + jw * h
+                    load = np.asarray(branch(f))
+                    series = path + _reciprocal(load)
+                    # Pivot on the smaller parallel impedance to avoid subtracting
+                    # nearly equal terms. At a bare pole the first finite path
+                    # becomes the base, terminated by zero bare admittance.
+                    swap = np.abs(series) < np.abs(z)
+                    base = np.where(swap, series, z)
+                    remote = np.where(swap, series, z + path)
+                    termination = np.where(swap, _reciprocal(z), load)
+                    # Two opens stay open. A coincident pair of shorts stays
+                    # short. Neither limit belongs in the dense solve.
+                    opened = np.isinf(base)
+                    short = np.isinf(termination)
+                    base = np.where(opened, 0, base)
+                    remote = np.where(opened, 0, remote)
+                    matrix = np.stack([base, base, base, remote], axis=-1).reshape(np.shape(f) + (2, 2))
+                    try:
+                        reduced = schur_decap_sweep(matrix, np.where(short, 0, termination)[..., None])
+                    except np.linalg.LinAlgError as exc:
+                        raise AssumptionViolation(HypothesisId.H02, "Singular PDN termination") from exc
+                    shorted = np.divide(base * path, remote, out=np.zeros_like(base), where=base != 0)
+                    z = np.where(opened, np.inf, np.where(short, shorted, reduced))
+                mag = np.abs(z)
         require(np.all(np.isfinite(mag)), "Singular or nonfinite PDN response")
         return mag
 
@@ -282,15 +443,26 @@ def evaluate_pdn_impedances(board, canonical, field_model, *, parts=None) -> lis
             )
             continue
         require(e.l_loop_h and e.c_diff_f and e.r_dc_ohm is not None, "Missing bare PDN RLC")
-        branches, seeds, errors = [], [], []
+        paths = _paths(e, attached)
+        notes = []
+        if attached:
+            notes.append(
+                "Schur reduction of individual decap paths"
+                if paths
+                else "No placement data. Ideal lumped decap node."
+            )
+        branches, seeds, errors = {}, [], []
         for cid in attached:
             device = devices[cid]
-            branch, err, f = _branch(board, port, device, (parts or {}).get(device.part_id), e.l_loop_h)
-            branches.append(branch)
+            path_h = paths[cid][1] if paths else 0.0
+            branch, err, f = _branch(
+                board, port, device, (parts or {}).get(device.part_id), e.l_loop_h, path_h, notes
+            )
+            branches[cid] = branch
             seeds.extend(f)
             if err is not None:
                 errors.append(err)
-        grid, z = _sweep(port, e, branches, seeds)
+        grid, z = _sweep(port, e, branches, seeds, paths)
         index = int(np.argmax(z))
         peak = float(z[index])
         fail = port.target_z_mohm is not None and peak > port.target_z_mohm / 1000
@@ -306,6 +478,7 @@ def evaluate_pdn_impedances(board, canonical, field_model, *, parts=None) -> lis
                 error_bounds=bounds("ohm", peak, e.impedance_error_bounds),
                 notes=[
                     *e.notes,
+                    *notes,
                     *([NUMERIC_ONLY] if not e.impedance_error_bounds else []),
                     *[f"Detached decap {cid}: 0 A" for cid in detached],
                 ],

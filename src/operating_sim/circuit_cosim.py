@@ -1,4 +1,4 @@
-"""Signed DC rails, verified SPICE closures and IBIS high-state DC load lines."""
+"""Signed DC rails, verified SPICE closures and IBIS DC load lines."""
 
 import hashlib
 import json
@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 from schemas.coupled_state import OperatingPointResult
@@ -259,20 +260,74 @@ def circuit_case_id(c, endpoint=None):
     return f"ibis:{c.refdes}:{endpoint.component_name}:{endpoint.model_name}:{endpoint.pin_name}:{endpoint.corner}"
 
 
-def _spice(component, model, voltages, binary):
-    lines, prefix, pins = _closure(model)
-    pads = {p.pin_number: p.net_id for p in component.pads if not p.is_nc}
-    # Conventional MOS has a fourth bulk terminal. A three-terminal
-    # discrete device ties bulk to source. VDMOS is already three-terminal.
-    tie_bulk = prefix == "M" and len(pins) == 4 and len(pads) == 3
+def _bindings(component, part, model, prefix, pins):
+    """Return ordered groups of package numbers per instance, in deck header order."""
+    ref = component.refdes
+    header = [pin.casefold() for pin in pins]
+    declared = [pin.casefold() for pin in model.subckt_terminals]
+    # Only a qualified three-terminal MOS interface authorizes the internal bulk tie.
+    tie_bulk = prefix == "M" and len(header) == 4 and declared == header[:3]
     if tie_bulk:
-        pins = pins[:3]
-    require(len(pads) == len(pins) and len(set(pins)) == len(pins), "SPICE pin count mismatch")
-    # A named header maps by name. Numbered package pins otherwise follow
-    # the declared subcircuit order, with no guessed supply or return.
-    order = pins if set(pins) == pads.keys() else [str(i + 1) for i in range(len(pins))]
-    require(set(order) == pads.keys(), "Ambiguous SPICE pin binding")
-    nets = [pads[n] for n in order]
+        header = declared
+    require(len(set(header)) == len(header) and header, f"{ref}: invalid SPICE header")
+    require(not declared or declared == header, f"{ref}: SPICE terminal metadata differs from deck")
+    units = defaultdict(dict)
+    if model.pin_binding_verified:
+        for binding in model.pin_bindings:
+            unit = units[binding.unit_index]
+            key = binding.subckt_terminal.casefold()
+            require(key not in unit and binding.package_pin_numbers, f"{ref}: ambiguous binding for {key}")
+            unit[key] = binding.package_pin_numbers
+    else:
+        require(declared and part.package_pin_map, f"{ref}: no verified SPICE pin binding")
+        for pin in part.package_pin_map:
+            key = pin.pin_name.casefold()
+            if key in header:
+                units[pin.unit_index].setdefault(key, []).append(pin.pin_number)
+
+    # A package-level subcircuit can name distinct terminals for each unit.
+    # Repeated terminal sets instead instantiate one copy per explicit unit.
+    keys = [key for unit in units.values() for key in unit]
+    if len(set(keys)) == len(keys):
+        units = {1: {k: v for unit in units.values() for k, v in unit.items()}}
+    groups = defaultdict(set)
+    physical = {}
+    for pad in component.pads:
+        if pad.is_nc:
+            continue
+        number = pad.pin_number
+        identity = pad.logical_pin_group_id, pad.net_id
+        require(physical.setdefault(number, identity) == identity, f"{ref}: conflicting pad {number}")
+        groups[pad.logical_pin_group_id].add(number)
+    instances = []
+    mapped_pads = set()
+    for index, unit in sorted(units.items()):
+        require(set(unit) == set(header), f"{ref}: incomplete SPICE pin binding for unit {index}")
+        instance = []
+        unit_pads = set()
+        for key in header:
+            numbers = unit[key]
+            require(len(set(numbers)) == len(numbers), f"{ref}: duplicate package pin for {key}")
+            require(set(numbers) <= physical.keys(), f"{ref}: missing or NC package pin for {key}")
+            pads = set().union(*(groups[physical[n][0]] for n in numbers))
+            nets = {physical[n][1] for n in pads}
+            require(len(nets) == 1, f"{ref}: split nets on terminal {key}")
+            # A series junction may serve different terminals on distinct units.
+            require(unit_pads.isdisjoint(pads), f"{ref}: ambiguous SPICE pin for {key}")
+            unit_pads |= pads
+            mapped_pads |= pads
+            instance.append((tuple(sorted(pads)), nets.pop()))
+        require(instance not in instances, f"{ref}: duplicate SPICE unit binding")
+        instances.append(instance)
+    require(mapped_pads == physical.keys(), f"{ref}: unmapped non-NC SPICE pad")
+    return instances, tie_bulk
+
+
+def _spice(component, part, model, voltages, binary):
+    lines, prefix, pins = _closure(model)
+    instances, tie_bulk = _bindings(component, part, model, prefix, pins)
+    ports = [port for instance in instances for port in instance]
+    nets = [net for _, net in ports]
     require(0 not in nets and any(n in voltages for n in nets), "Missing DC stimulus for SPICE model")
     probes = []
     for n in sorted(set(nets)):
@@ -281,25 +336,31 @@ def _spice(component, model, voltages, binary):
         probes.append(f"v(n{n})")
     for i, n in enumerate(nets):
         lines.append(f"Vs{i} n{n} p{i} 0")
-    terminals = [f"p{i}" for i in range(len(nets))]
-    if tie_bulk:
-        terminals.append(terminals[2])
-    lines.append(" ".join([prefix + "dut", *terminals, model.subckt_name]))
+    for i, instance in enumerate(instances):
+        terminals = [f"p{i * len(instance) + j}" for j in range(len(instance))]
+        if tie_bulk:
+            terminals.append(terminals[2])
+        lines.append(" ".join([f"{prefix}dut{i}", *terminals, model.subckt_name]))
     values, notes = _solve(binary, lines, probes + [f"i(vs{i})" for i in range(len(nets))], SPICE_TOL)
     reltol, vntol, _ = SPICE_TOL
     node_count = len(set(nets))
     v = dict(zip(sorted(set(nets)), values[:node_count], strict=True))
-    currents = dict(zip(order, values[node_count:], strict=True))
+    currents = defaultdict(float)
+    nodes = {}
+    for (numbers, net), current in zip(ports, values[node_count:], strict=True):
+        # One sense source measures the total, never an invented per-pad split.
+        currents[",".join(numbers)] += current
+        nodes.update(dict.fromkeys(numbers, v[net]))
     require(
         all(math.isclose(v[n], voltages[n], rel_tol=reltol, abs_tol=vntol) for n in v if n in voltages),
         "SPICE operating point violates rail stimulus",
     )
-    power = math.fsum(v[pads[p]] * currents[p] for p in order)
+    power = math.fsum(v[n] * i for n, i in zip(nets, values[node_count:], strict=True))
     peak = max(map(abs, v.values()))
     return OperatingPointResult(
         case_id=circuit_case_id(component),
         verdict=Verdict.VERIFIED,
-        node_voltages_v={p: v[pads[p]] for p in order},
+        node_voltages_v=nodes,
         device_currents_a=currents,
         device_powers_w={component.refdes: power},
         error_bounds=bounds("V", peak, numerical=vntol + reltol * peak, hypothesis=HypothesisId.H02),
@@ -309,53 +370,100 @@ def _spice(component, model, voltages, binary):
     )
 
 
-def _drivers(component, endpoints):
-    # Validate even non-drivers before selecting the high-state fixtures.
+def _drivers(component, part, board, fields):
     drivers = []
-    for s in endpoints:
+    for s in part.ibis_endpoints:
+        label = f"{component.refdes}: IBIS {s.component_name}/{s.pin_name}"
         require(
             s.verdict == Verdict.VERIFIED
             and s.ibischk_executed
             and not s.ibischk_errors
             and s.vi_vt_consistency_passed,
-            f"{component.refdes}: unqualified IBIS endpoint {s.component_name}/{s.pin_name}",
+            f"{label}: unqualified endpoint",
         )
-        if s.direction in ("output", "io"):
-            require(s.load_line_r_on_ohm and s.c_comp_f, f"{component.refdes}: incomplete driver load line")
-            drivers.append(s)
+        numbers = {pin.pin_number for pin in part.package_pin_map if pin.pin_name == s.pin_name}
+        numbers.add(s.pin_name)
+        pads = [p for p in component.pads if p.pin_number in numbers and not p.is_nc]
+        if component.pads:
+            require(
+                len({(p.logical_pin_group_id, p.net_id) for p in pads}) == 1 and pads[0].net_id,
+                f"{label}: missing or ambiguous pad",
+            )
+        if s.direction not in ("output", "io"):
+            continue
+        legacy = s.pullup_r_on_ohm is None and s.pulldown_r_on_ohm is None
+        up = s.load_line_r_on_ohm if legacy else s.pullup_r_on_ohm
+        require(
+            up and (legacy or s.pulldown_r_on_ohm) and s.c_comp_f, f"{label}: incomplete driver load line"
+        )
+        net = pads[0].net_id if pads else None
+        lines = [r for r in fields.si_lines if net and net in (r.net_id, r.companion_net_id)]
+        routes = [r for r in board.contract.si_routes if net and net in (r.net_id, r.companion_net_id)]
+        if lines or routes:
+            require(
+                len(lines) == 1
+                and lines[0].verdict == Verdict.VERIFIED
+                and lines[0].z0_ohm
+                and math.isfinite(lines[0].z0_ohm)
+                and (not routes or [r.route_id for r in routes] == [lines[0].route_id]),
+                f"{label}: missing or ambiguous verified SI impedance",
+            )
+            load = lines[0].z0_ohm
+            note = f"SI route {lines[0].route_id}, R_load={load:g} ohm"
+        else:
+            load, note = 50.0, "No matching SI route. Using 50 ohm load."
+        drivers.append((s, up, load, note))
     return drivers
 
 
-def _ibis(c, s, binary):
+def _ibis(c, s, up, load, note, binary):
     lines = [
         f"Vcc vcc 0 {s.vcc_v:.17g}",
-        f"Ron vcc pin {s.load_line_r_on_ohm:.17g}",
-        "Rload pin 0 50",
+        f"Ron vcc pin {up:.17g}",
+        f"Rload pin 0 {load:.17g}",
         f"Ccomp pin 0 {s.c_comp_f:.17g}",
     ]
     probes = ["v(pin)", "i(vcc)"]
     if s.power_clamp_vcc_minus_vpin_verified:
         lines.append("Eclamp clamp 0 vcc pin 1")
         probes.append("v(clamp)")
-    (v, i, *clamp), notes = _solve(binary, lines, probes, IBIS_TOL)
-    expected = s.vcc_v * 50 / (50 + s.load_line_r_on_ohm)
-    err = max(abs(v - expected), abs(v + 50 * i))
+    down = s.pulldown_r_on_ohm
+    if down is not None:
+        lines.extend(
+            [f"Vlow supply 0 {s.vcc_v:.17g}", f"Rlow supply low {load:.17g}", f"Rdown low 0 {down:.17g}"]
+        )
+        probes.extend(["v(low)", "i(vlow)"])
+    (v, i, *extra), notes = _solve(binary, lines, probes, IBIS_TOL)
+    notes.extend([note, f"High-state pullup {up:g} ohm, C_comp open at DC"])
+    expected = s.vcc_v * load / (load + up)
+    err = max(abs(v - expected), abs(v + load * i))
     nodes = {"pin": v}
-    if clamp:
-        nodes["vcc_minus_vpin"] = clamp[0]
-        err = max(err, abs(clamp[0] - (s.vcc_v - v)))
+    currents = {"load": -i}
+    powers = {"load": -i * v, "driver": -i * (s.vcc_v - v)}
+    if s.power_clamp_vcc_minus_vpin_verified:
+        nodes["vcc_minus_vpin"] = extra.pop(0)
+        err = max(err, abs(nodes["vcc_minus_vpin"] - (s.vcc_v - v)))
     else:
         notes.append("No verified POWER Clamp table. Driver load line only.")
+    if down is not None:
+        low, current = extra
+        err = max(err, abs(low - s.vcc_v * down / (load + down)), abs(low + down * current))
+        nodes["pin_low"] = low
+        currents["load_low"] = -current
+        powers.update(load_low=-current * (s.vcc_v - low), driver_low=-current * low)
+        notes.append(f"Low-state pulldown {down:g} ohm")
+    else:
+        notes.append("Legacy single-resistance fixture. Low state unavailable.")
     reltol, vntol, _ = IBIS_TOL
     tol = vntol + reltol * s.vcc_v
     return OperatingPointResult(
         case_id=circuit_case_id(c, s),
         verdict=Verdict.VERIFIED if err <= tol else Verdict.FAILED,
         node_voltages_v=nodes,
-        device_currents_a={"load": -i},
-        device_powers_w={"load": -i * v, "driver": -i * (s.vcc_v - v)},
+        device_currents_a=currents,
+        device_powers_w=powers,
         error_bounds=bounds("V", v, numerical=max(err, tol), hypothesis=HypothesisId.H02),
-        notes=notes + ["High-state DC load line, C_comp open at DC"],
+        notes=notes,
     )
 
 
@@ -368,7 +476,7 @@ def evaluate_operating_points(
         if not part or not (part.spice_models or part.ibis_endpoints):
             continue
         require(verified(part, c.part_id), f"{c.refdes}: unverified circuit bundle")
-        drivers = _drivers(c, part.ibis_endpoints)
+        drivers = _drivers(c, part, board, field_model)
         if part.spice_models:
             require(len(part.spice_models) == 1, "Ambiguous SPICE model selection")
             model = part.spice_models[0]
@@ -380,9 +488,7 @@ def evaluate_operating_points(
                 and _qualified_version(model.ngspice_version.strip()),
                 f"{c.refdes}: behavioral SPICE qualification required",
             )
-            if not shutil.which(ngspice_bin):
-                raise InfraViolation(InfraViolationCode.IV_OUTAGE, "ngspice unavailable")
-            cases.append(_spice(c, model, voltages, ngspice_bin))
-        cases.extend(_ibis(c, s, ngspice_bin) for s in drivers)
+            cases.append(_spice(c, part, model, voltages, ngspice_bin))
+        cases.extend(_ibis(c, *driver, ngspice_bin) for driver in drivers)
     require(len(cases) == len({r.case_id for r in cases}), "Duplicate operating case")
     return cases

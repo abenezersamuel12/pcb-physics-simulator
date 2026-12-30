@@ -1,12 +1,13 @@
 """B6 field/operating-point coordination and closed-world observable accounting."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import inspect
 import json
 import math
 from pathlib import Path
 
+from schemas.board_ir import ThermalBoundarySpec
 from schemas.coupled_state import PhysicsMetric
 from schemas.errors import (
     AssumptionViolation,
@@ -366,6 +367,11 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
     if operating is None and None not in states.values():
         return None, None
 
+    if contract.thermal and board.thermal_boundary is None:
+        # Materialize the stackup default for B4 solvers that otherwise create
+        # their own default boundary. Leave the canonical input unchanged.
+        boundary = ThermalBoundarySpec(ambient_temp_mk=board.stackup.ambient_temp_mk)
+        board = board.model_copy(update={"thermal_boundary": boundary})
     prior = feedback = previous = None
     limit, tol = config.max_electrothermal_iters, config.electrothermal_tol_k
     for step in range(1, limit + 1):
@@ -387,9 +393,7 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
                 skip_reason=_OUTAGE,
                 solver_backend="unavailable",
                 fidelity_mode=config.domain_fidelity.get("thermal", config.fidelity_mode),
-                ambient_temp_k=board.thermal_boundary.ambient_temp_mk / 1000
-                if board.thermal_boundary
-                else 298.15,
+                ambient_temp_k=board.thermal_boundary.ambient_temp_mk / 1000,
                 notes=["B4 returned no thermal field"],
             )
             fields = fields.model_copy(update={"thermal_field": thermal})
@@ -416,17 +420,29 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
         mean, peak = thermal.mean_board_temp_k, thermal.max_board_temp_k
         if mean is None or peak is None:
             raise InfraViolation(_BAD, "Missing verified board temperatures")
+        cells = thermal.spatial_temp_map_k
+        temperatures = {(c.layer_id, c.x_nm, c.y_nm): c.temp_k for c in cells}
+        if len(temperatures) != len(cells):
+            raise InfraViolation(_BAD, "Duplicate spatial temperature cell")
         delta = 0.0
         if previous:
             delta = max(abs(mean - previous[0]), abs(peak - previous[1]))
+            if temperatures.keys() != previous[2].keys():
+                raise InfraViolation(_BAD, "Spatial temperature grid changed during Picard iteration")
+            for key, temp in temperatures.items():
+                delta = max(delta, abs(temp - previous[2][key]))
         elif any(r.verdict != Verdict.SKIPPED for r in fields.dc_rails):
-            delta = abs(mean - 298.15)
+            # The first DC solve uses the stackup's reference resistivity.
+            reference = board.stackup.copper_rho_ref_temp_mk / 1000.0
+            delta = abs(mean - reference)
+            for temp in temperatures.values():
+                delta = max(delta, abs(temp - reference))
         # The first junction residual compares against ambient, not a prior solve.
         # A changed heat source must reach B4 even if that residual is zero.
         power_shift = False
         if step == 1:
             for component in board.components:
-                if component.dissipation_uw > 0:
+                if component.dissipation_uw > 0 or component.refdes in state.device_power_map_w:
                     updated = state.device_power_map_w.get(component.refdes)
                     if updated is None:
                         raise InfraViolation(_BAD, f"Missing coupled power for {component.refdes}")
@@ -438,9 +454,16 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
             final = state.model_copy(update=dict(converged=False, residual_k=max(delta, state.residual_k)))
             verdict = _FAIL if physics.overall_verdict == _FAIL else Verdict.INCONCLUSIVE
             return fields, physics.model_copy(update=dict(final_coupled_state=final, overall_verdict=verdict))
-        previous, prior = (mean, peak), state
-        # Junction designators and B4 copper keys can collide. Only B5 gets junctions.
-        feedback = state.model_copy(update={"temperature_field_k": {"board:mean": mean}})
+        previous, prior = (mean, peak, temperatures), state
+        # Keep junction keys out of the copper namespace. Older DC solvers
+        # consume layer means, spatial solvers receive the full cell map.
+        copper = {"board:mean": mean}
+        layers = defaultdict(list)
+        for cell in cells:
+            layers[cell.layer_id].append(cell.temp_k)
+        for layer, values in layers.items():
+            copper[f"layer:{layer}"] = math.fsum(values) / len(values)
+        feedback = state.model_copy(update={"temperature_field_k": copper, "spatial_temp_map_k": cells})
 
 
 def _field_rows(fields):
@@ -600,6 +623,32 @@ def _physics_metrics(physics, states):
         yield metric
 
 
+def _pdn_parameter_bounds(port, contract, unit, value):
+    """Propagate B4's fractional extraction uncertainty to each static parameter."""
+    bounds = port.impedance_error_bounds
+    if bounds is None or value is None or port.r_dc_ohm is None or not 0 < port.r_dc_ohm < math.inf:
+        return None
+    if bounds.unit == "%":
+        reference = 100.0
+    elif bounds.unit == "ohm":
+        # Undo B4's scaling at the *bare* peak. A decap-loaded peak would
+        # make a static L/C uncertainty depend on the choice of capacitors.
+        from field_extractor.extractor import _bare_peak
+
+        if not contract or not port.l_loop_h or not port.c_diff_f:
+            return None
+        reference = _bare_peak(contract, port.r_dc_ohm, port.l_loop_h, port.c_diff_f)
+        if not math.isfinite(reference) or reference <= 0:
+            return None
+    else:
+        return None
+    return ErrorDecomposition(
+        unit=unit,
+        combination_rule=bounds.combination_rule,
+        **{k: v * value / reference for k, v in bounds.model_dump().items() if k.startswith("e_")},
+    )
+
+
 def _metrics(fields, states, physics, board):
     if not fields:
         return []
@@ -638,10 +687,12 @@ def _metrics(fields, states, physics, board):
         for name in ("z0_ohm", "z_diff_ohm"):
             add("si:" + line.route_id, name, line, "ohm", line.z0_error_bounds)
     modes = {}
+    contracts = {p.port_id: p for p in board.contract.pdn_ports}
     for port in fields.pdn_ports:
         modes[port.port_id] = port.fidelity_mode
         for name, unit in (("l_loop_h", "H"), ("c_diff_f", "F")):
-            add("pi:" + port.port_id, name, port, unit, port.impedance_error_bounds)
+            bounds = _pdn_parameter_bounds(port, contracts.get(port.port_id), unit, getattr(port, name))
+            add("pi:" + port.port_id, name, port, unit, bounds)
     for port in fields.rf_ports:
         for name, unit in (("f_res_ghz", "GHz"), ("s11_min_db", "dB"), ("realized_gain_dbi", "dBi")):
             add("rf:" + port.port_id, name, port, unit, port.rf_error_bounds)
