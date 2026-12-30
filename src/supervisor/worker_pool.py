@@ -14,6 +14,7 @@ from pathlib import Path
 import selectors
 import platform
 import posixpath
+import re
 import signal
 import stat
 import subprocess
@@ -312,7 +313,10 @@ class WarmWorkerPool:
         self.mode = mode
         self.image = docker_image
         self._mount = self._catalog_stage = None
-        self._memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "6g"
+        default_memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "8g"
+        self._memory = os.environ.get("PCB_SIM_DOCKER_MEMORY", default_memory)
+        if not re.fullmatch(r"[1-9][0-9]*[mg]", self._memory):
+            raise ValueError("PCB_SIM_DOCKER_MEMORY must be a positive integer followed by m or g")
         parents = Path(__file__).resolve().parents
         paths = [str(parents[2]), str(parents[1]), os.environ.get("PYTHONPATH", "")]
         self.env = dict(
@@ -497,7 +501,7 @@ class WarmWorkerPool:
             return self._stop()
 
     def _docker_solve(self, request):
-        # Recreate a ping-only M1 slot or one holding a different immutable mount.
+        # Recreate the slot if its immutable mount changes.
         config = dict(request["config"])
         catalog = config.get("parts_catalog_dir")
         mount = None
@@ -524,10 +528,10 @@ class WarmWorkerPool:
                 if "," in mount.path:
                     raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
                 config["parts_catalog_dir"] = "/parts_catalog"
-        if self._proc and (self._memory != "6g" or self._mount != mount):
+        if self._proc and self._mount != mount:
             if not self._stop()[0]:
                 raise RuntimeError("Failed to retire previous Docker worker")
-        self._memory, self._mount = "6g", mount
+        self._mount = mount
         return dict(request, config=config)
 
     def request(self, request, *, timeout_s=120.0):
