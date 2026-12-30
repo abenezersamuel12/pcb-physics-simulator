@@ -473,7 +473,7 @@ def test_wave2_zero_guesswork_schema_extensions() -> None:
         with pytest.raises(ValidationError):
             SpiceModelSpec(**model)
     # Declare the malformed paths so membership alone cannot satisfy the test.
-    for rel in ("", "../escape.inc", "/abs/path.inc", r"a\b.inc", "./a.inc", "a//b.inc"):
+    for rel in ("", ".", "../escape.inc", "/abs/path.inc", r"a\b.inc", "./a.inc", "a//b.inc"):
         model.update(transitive_closure_files=[rel], transitive_closure_sha256={rel: "a" * 64})
         with pytest.raises(ValidationError, match="transitive_closure_sha256"):
             SpiceModelSpec(**model)
