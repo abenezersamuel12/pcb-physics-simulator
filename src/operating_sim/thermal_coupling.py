@@ -10,7 +10,6 @@ from schemas.tokens import CoupledThermalResult
 
 from ._common import NUMERIC_ONLY, bounds, require, verified
 
-T_REF_K = 298.15
 ENERGY_LIMIT = 1e-6
 
 
@@ -31,13 +30,14 @@ def _ratings(c, part):
         return next(iter(values), None)
 
     bot = rating("r_theta_jc_bot_k_per_w", c.r_theta_jc_bot_mk_per_w)
+    top = rating("r_theta_jc_top_k_per_w", c.r_theta_jc_top_mk_per_w)
     jb = rating("r_theta_jb_k_per_w", c.r_theta_jb_mk_per_w)
     limit = rating("tj_max_k", c.tj_max_mk)
     _check(
         all(x and math.isfinite(x) and x > 0 for x in (bot, jb)),
         f"{c.refdes}: verified JC_bot and JB required",
     )
-    return bot, jb, limit
+    return bot, jb, top, limit
 
 
 def _pads(c, terminals):
@@ -69,13 +69,15 @@ def _sample(mapping, c, heat_pads):
     return None
 
 
-def board_ceiling_k(contract):
-    return min(500.0, contract.max_board_temp_mk / 1000) if contract else 500.0
+def board_ceiling_k(board):
+    contract = board.contract.thermal
+    ceiling = (board.stackup.board_tg_mk or 500_000) / 1000
+    return min(ceiling, contract.max_board_temp_mk / 1000) if contract else ceiling
 
 
-def _case_sink(component, boundary):
+def _case_sink(component, boundary, top):
     """A JC rating alone supplies no case-to-air conductance."""
-    if boundary is None or component.r_theta_jc_top_mk_per_w is None:
+    if boundary is None or top is None:
         return None
     mode = boundary.top_convection_mode if component.side == "top" else boundary.bottom_convection_mode
     if mode != "cold_plate":
@@ -84,9 +86,11 @@ def _case_sink(component, boundary):
     return boundary.cold_plate_temp_mk / 1000
 
 
-def _joule(rails):
+def _joule(field_model):
+    if field_model.multi_rail_superposed_heat_map:
+        return field_model.multi_rail_superposed_heat_map
     cells = defaultdict(list)
-    for rail in rails:
+    for rail in field_model.dc_rails:
         if rail.verdict == Verdict.SKIPPED:
             continue
         for cell in rail.spatial_joule_heat_map:
@@ -103,6 +107,7 @@ def evaluate_thermal_coupling(
     field_model,
     *,
     parts=None,
+    spice_powers_w=None,
     prior_state=None,
     max_iterations=12,
     damping_alpha=0.6,
@@ -124,7 +129,11 @@ def evaluate_thermal_coupling(
             set(contract.monitored_component_ids) <= {c.component_id for c in board.components},
             "Unknown monitored device",
         )
-    components = sorted((c for c in board.components if c.dissipation_uw > 0), key=lambda c: c.component_id)
+    spice = spice_powers_w or {}
+    components = sorted(
+        (c for c in board.components if c.dissipation_uw > 0 or c.refdes in spice),
+        key=lambda c: c.component_id,
+    )
     names = {c.refdes for c in components}
     _check(len(names) == len(components), "Duplicate thermal designator")
     if prior_state:
@@ -145,7 +154,7 @@ def evaluate_thermal_coupling(
     results, violations = [], []
     temps, powers = {}, {}
     residual = 0.0
-    ceiling = board_ceiling_k(contract)
+    ceiling = board_ceiling_k(board)
 
     def runaway(reason, **context):
         violations.append(
@@ -161,7 +170,7 @@ def evaluate_thermal_coupling(
                 runaway("Board temperature ceiling exceeded", peak_k=peak, limit_k=ceiling)
     for c in components:
         ref = c.refdes
-        bot, jb, limit = _ratings(c, (parts or {}).get(c.part_id))
+        bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id))
         heat_pads = _pads(c, terminals)
         pad = _sample(field.pad_temperatures_k, c, heat_pads)
         _check(pad is not None and 0 < pad < math.inf, f"{ref}: missing or invalid coupled pad temperature")
@@ -169,21 +178,26 @@ def evaluate_thermal_coupling(
             bool(heat_pads) and c.component_id not in detached and all(p.pad_id in copper for p in heat_pads)
         )
         gb = 1 / jb + (1 / bot if attached else 0)
-        sink = _case_sink(c, board.thermal_boundary)
-        gt = 1000 / c.r_theta_jc_top_mk_per_w if sink is not None else 0.0
-        nominal = c.dissipation_uw / 1e6
+        sink = _case_sink(c, board.thermal_boundary, top)
+        gt = 1 / top if sink is not None else 0.0
+        nominal = spice.get(ref, c.dissipation_uw / 1e6)
+        _check(0 <= nominal < math.inf, f"{ref}: invalid nominal heat input")
         prev = prior_state.device_power_map_w[ref] if prior_state else nominal
         old = prior_state.temperature_field_k[ref] if prior_state else ambient
         _check(0 <= prev < math.inf and 0 < old < math.inf, f"{ref}: invalid prior state")
         tj = pad + prev / gb if sink is None else pad + (prev + gt * (sink - pad)) / (gb + gt)
         coefficient = c.power_temp_coeff_ppm_per_k / 1e6
-        factor = 1 + coefficient * (tj - T_REF_K)
+        factor = 1 + coefficient * (tj - c.power_temp_ref_mk / 1000)
         powers[ref] = (1 - damping_alpha) * prev + damping_alpha * nominal * max(0.0, factor)
         _check(0 < tj < math.inf and math.isfinite(powers[ref]), f"{ref}: nonfinite Picard step")
         temps[ref] = tj
         residual = max(residual, abs(tj - old))
         notes = ["JC_bot || JB" if attached else "JB only (no attached bottom thermal pad)"]
-        if c.r_theta_jc_top_mk_per_w and sink is None:
+        if ref in spice:
+            notes.append(
+                f"SPICE operating-point power {nominal:.12g} W at {c.power_temp_ref_mk / 1000:g} K reference"
+            )
+        if top and sink is None:
             notes.append("Top path open. No cold plate on the component side.")
         if field.temp_error_bounds is None:
             notes.append(NUMERIC_ONLY)
@@ -239,7 +253,8 @@ def evaluate_thermal_coupling(
         energy_balance_residual=energy,
         temperature_field_k=temps,
         device_power_map_w=powers,
-        spatial_joule_heat_map=_joule(field_model.dc_rails)
+        spatial_temp_map_k=field.spatial_temp_map_k,
+        spatial_joule_heat_map=_joule(field_model)
         if contract is None or contract.couple_dc_joule_heat
         else [],
         converged=residual <= tol_k and energy <= ENERGY_LIMIT and not violations,

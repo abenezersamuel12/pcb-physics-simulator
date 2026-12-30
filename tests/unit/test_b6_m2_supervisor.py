@@ -982,3 +982,122 @@ def test_docker_atomic_catalog_replacement(tmp_path, monkeypatch, replacement):
         frame = pool._docker_solve(request)
         assert retired == [slot] and pool._proc is None
         assert frame["config"]["parts_catalog_dir"] == "/parts_catalog"
+
+
+def test_spatial_copper_feedback_tracks_moving_hotspot_and_superposition():
+    calls = []
+
+    def spatial(facts, state, modes):
+        calls.append(state)
+        # Constant mean and peak. Only the cell temperatures change.
+        temps = [305.0, 295.0] if state is None else [295.0, 305.0]
+        facts["thermal_field"]["spatial_temp_map_k"] = [
+            dict(layer_id=1, x_nm=i, y_nm=10, temp_k=t) for i, t in enumerate(temps)
+        ]
+        facts["multi_rail_superposed_heat_map"] = [
+            dict(layer_id=1, x_nm=10, y_nm=10, power_w=0.025 * len(calls))
+        ]
+
+    b = run(study(), transform=spatial)
+    assert b.overall_verdict == Verdict.VERIFIED
+    assert len(calls) == 3
+    for i, state in enumerate(calls[1:], 1):
+        assert [c.temp_k for c in state.spatial_temp_map_k] == ([305, 295] if i == 1 else [295, 305])
+        assert state.temperature_field_k["layer:1"] == 300.0
+        assert state.spatial_joule_heat_map[0].power_w == pytest.approx(0.025 * i)
+    assert (
+        b.physics_metrics.final_coupled_state.spatial_temp_map_k
+        == b.field_model.thermal_field.spatial_temp_map_k
+    )
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_stackup_ambient_fallback_and_boundary_precedence(explicit):
+    data = study()
+    data["stackup"]["ambient_temp_mk"] = 325000
+    if explicit:
+        data["thermal_boundary"] = {"ambient_temp_mk": 315000}
+    ambient = 315.0 if explicit else 325.0
+    calls = []
+
+    def steady(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"].update(
+            ambient_temp_k=ambient, mean_board_temp_k=ambient, max_board_temp_k=ambient
+        )
+
+    def observe(board, *args, **kwargs):
+        assert board.thermal_boundary.ambient_temp_mk == ambient * 1000
+        return simulator.simulate_operating_point(board, *args, **kwargs)
+
+    b = run(data, transform=steady, operate=observe)
+    assert b.overall_verdict == Verdict.VERIFIED and calls == [None]
+
+    def missing(facts, state, modes):
+        facts["thermal_field"] = None
+
+    assert run(data, transform=missing).field_model.thermal_field.ambient_temp_k == ambient
+
+
+@pytest.mark.parametrize("source_unit", ["%", "ohm"])
+def test_static_pdn_error_scales_to_parameter_units(source_unit):
+    def fields(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        # Known bare parallel peak at w^2 LC = sqrt(1+2q) - q, in band.
+        q = 0.01**2 * 1e-10 / 1e-9
+        w = (((1 + 2 * q) ** 0.5 - q) / 1e-19) ** 0.5
+        peak = abs(1 / (1 / (0.01 + 1j * w * 1e-9) + 1j * w * 1e-10))
+        ref = 100.0 if source_unit == "%" else peak
+        facts["pdn_ports"][0]["impedance_error_bounds"] = dict(
+            e_numerical=0.03 * ref,
+            e_model=0.04 * ref,
+            e_dimensional=0.0,
+            e_input=0.0,
+            e_total=0.05 * ref,
+            unit=source_unit,
+        )
+
+    b = run(study(mixed=True), transform=fields, config=ROI)
+    metrics = {m.key: m for m in b.metrics}
+    for key, unit in (("pi:p:l_loop_h", "H"), ("pi:p:c_diff_f", "F")):
+        m = metrics[key]
+        assert m.error_bounds.unit == m.unit == unit
+        assert m.error_bounds.e_total / m.value == pytest.approx(0.05)
+        assert m.error_bounds.e_model / m.value == pytest.approx(0.04)
+
+
+def test_spice_heat_reaches_b4_at_zero_initial_temperature_residual(tmp_path):
+    import shutil
+    from test_b5_operating_sim import device, spice
+
+    if not shutil.which("ngspice"):
+        pytest.skip("ngspice host binary unavailable")
+    data = study(active=True)
+    data["components"][0].update(
+        part_id="U1",
+        dissipation_uw=0,
+        power_temp_coeff_ppm_per_k=0,
+        pads=[p.model_dump() for p in device().pads],
+    )
+    path = tmp_path / "part.lib"
+    path.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
+    parts = spice(path, numbers=("2", "1"))
+    watts = 4.999**2 / 100
+    calls = []
+
+    def fields(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"].update(
+            mean_board_temp_k=298.15,
+            max_board_temp_k=298.15,
+            pad_temperatures_k={"J1": 298.15 - watts * 10},
+        )
+
+    def operate(*args, **kwargs):
+        kwargs["parts"] = parts
+        return simulator.simulate_operating_point(*args, **kwargs)
+
+    b = run(data, transform=fields, operate=operate)
+    assert b.overall_verdict == Verdict.VERIFIED
+    assert len(calls) == 2
+    assert calls[1].device_power_map_w == pytest.approx({"J1": watts})

@@ -89,6 +89,25 @@ def simulate_operating_point(
             )
         )
 
+    cases = []
+    owners = {}
+    for component in board.components:
+        part = (parts or {}).get(component.part_id)
+        if part:
+            if part.spice_models:
+                owners[circuit_case_id(component)] = component
+            for endpoint in part.ibis_endpoints:
+                owners[circuit_case_id(component, endpoint)] = component
+    if field_model.dc_rails or board.contract.dc_rails or owners:
+        cases = evaluate_operating_points(board, field_model, parts=parts)
+    # Signed rail loads and IBIS test fixtures are not package heat sources.
+    spice_powers = {
+        owner.refdes: case.device_powers_w[owner.refdes]
+        for case in cases
+        if case.verdict == Verdict.VERIFIED
+        and (owner := owners.get(case.case_id)) is not None
+        and case.case_id == circuit_case_id(owner)
+    }
     thermal = field_model.thermal_field
     devices, violations = [], []
     state = token = None
@@ -102,6 +121,7 @@ def simulate_operating_point(
                 field_model,
                 parts=parts,
                 prior_state=prior_state,
+                spice_powers_w=spice_powers,
                 max_iterations=max_iterations,
                 damping_alpha=damping_alpha,
                 tol_k=tol_k,
@@ -112,7 +132,7 @@ def simulate_operating_point(
                 verdicts.append(Verdict.INCONCLUSIVE)
             if thermal.max_board_temp_k is not None:
                 peak = thermal.max_board_temp_k
-                exceeded = peak > board_ceiling_k(board.contract.thermal)
+                exceeded = peak > board_ceiling_k(board)
                 verdict = Verdict.FAILED if exceeded else thermal.verdict
                 verdicts.append(verdict)
                 metrics.append(
@@ -168,23 +188,13 @@ def simulate_operating_point(
                 mode=e.fidelity_mode,
                 tier=provenance(*(by_id[cid] for cid in port.attached_decap_ids)),
             )
-    cases = []
-    owners = {}
-    for component in board.components:
-        part = (parts or {}).get(component.part_id)
-        if part:
-            if part.spice_models:
-                owners[circuit_case_id(component)] = component
-            for endpoint in part.ibis_endpoints:
-                owners[circuit_case_id(component, endpoint)] = component
-    if field_model.dc_rails or board.contract.dc_rails or owners:
-        cases = evaluate_operating_points(board, field_model, parts=parts)
+    if cases:
         rails = {rail.rail_id: rail for rail in field_model.dc_rails}
         for case in cases:
             owner = owners.get(case.case_id)
             ibis = owner is not None and case.case_id.startswith("ibis:")
             tier = provenance(owner) if owner else board.stackup.provenance
-            method = "IBIS 50 ohm load line" if ibis else "ngspice DC" if owner else "Signed DC rail"
+            method = "IBIS DC load line" if ibis else "ngspice DC" if owner else "Signed DC rail"
             rail = rails.get(case.case_id)
             reason = rail.skip_reason if rail else SkipReason.NONE
             if case.verdict == Verdict.SKIPPED:
