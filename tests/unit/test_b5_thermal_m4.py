@@ -31,7 +31,7 @@ def package_case(bc=None):
     return b, c
 
 
-def device(b, c, field):
+def device(b, c, field, parts=None):
     model = FieldModel(
         board_id=b.board_id,
         board_ir_sha256=c.board_ir_sha256,
@@ -48,7 +48,7 @@ def device(b, c, field):
             failed_rails=0,
         ),
     )
-    return evaluate_thermal_coupling(b, c, model)[0][0]
+    return evaluate_thermal_coupling(b, c, model, parts=parts)[0][0]
 
 
 def test_post_drill_area_beats_unrouted_signal_and_edge_touch():
@@ -105,3 +105,34 @@ def test_missing_package_receipt_cannot_reapply_all_power():
     f.notes[:] = [s for s in f.notes if not s.startswith("package.v1 ")]
     with pytest.raises(AssumptionViolation, match="missing or unexpected package"):
         device(b, c, f)
+
+
+@pytest.mark.parametrize("backend", ["thermal_2d_territories", "elmer_3d_conformal"])
+def test_datasheet_only_plate_requires_partition(backend):
+    from test_b5_operating_sim import bundle, sheet
+
+    bc = ir.ThermalBoundarySpec(top_convection_mode="cold_plate", cold_plate_temp_mk=298150)
+    b, c = package_case(bc)
+    b.components[0] = b.components[0].model_copy(update={"r_theta_jc_top_mk_per_w": None})
+    parts = bundle("heater", datasheets=[sheet(r_theta_jc_top_k_per_w=18)])
+    field = extract_thermal_2d(b, c).model_copy(update={"solver_backend": backend})
+    assert not any(note.startswith("package.v1 ") for note in field.notes)
+    with pytest.raises(AssumptionViolation, match="partition"):
+        device(b, c, field, parts)
+
+
+@pytest.mark.parametrize("area, resistance", [(0, 20), (MM**2, 4)])
+def test_legacy_sheet_contact_requires_positive_island_for_each_pad(area, resistance):
+    b, c = package_case()
+    c.exact_fab_view.post_drill_copper.clear()
+    c.topology.components.extend(
+        [
+            cb.ConductorComponent(topology_component_id=1, pad_ids=[1], total_area_nm2=MM**2),
+            cb.ConductorComponent(topology_component_id=2, pad_ids=[2], total_area_nm2=area),
+        ]
+    )
+    field = extract_thermal_2d(b, c)
+    dev = device(b, c, field)
+    board_w = (dev.t_junction_k - dev.t_board_pad_k) / resistance
+    case_w = (dev.t_junction_k - dev.t_case_top_k) / 18
+    assert board_w + case_w == pytest.approx(0.1, abs=1e-10)

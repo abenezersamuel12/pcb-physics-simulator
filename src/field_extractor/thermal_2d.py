@@ -277,6 +277,14 @@ def _domain(
     resolved = {(p.component_id, p.pad_id): _poly(p.polygon) for p in canonical.topology.resolved_terminals}
     overrides = dict(device_power_map_w or {})
     packages = []
+    legacy_contacts = None
+    if not exact.post_drill_copper and not exact.pre_drill_copper:
+        legacy_contacts = {
+            pid
+            for island in canonical.topology.components
+            if island.total_area_nm2 > 0
+            for pid in island.pad_ids
+        }
     courtyard = {
         i for row in board.preflight_audit if row.code == "COURTYARD_FALLBACK" for i in row.affected_ids
     }
@@ -339,7 +347,9 @@ def _domain(
                 # Same positive post-drill contact condition as B5. B4
                 # cannot infer JC_bot from pre-drill sheets or a via wall.
                 if resolve_thermal_pads(board, c) and all(
-                    any(
+                    p.pad_id in legacy_contacts
+                    if legacy_contacts is not None
+                    else any(
                         _pad(p).intersection(_poly(poly)).area > 0
                         for sheet in exact.post_drill_copper
                         if sheet.net_id == p.net_id and sheet.layer_id == face.lid
@@ -1229,7 +1239,7 @@ def _coupled(d, m):
         keep = area > 0
         add(ids[~keep], ids[~keep], 1.0)
         link(ids[keep], np.flatnonzero(keep) + s * (bulk - n), area[keep] / m.resistance[s, keep])
-        surfaces.append((ids, s, area * m.exposed[s], m.eps[s], 0.0))
+        surfaces.append((ids[keep], s, area[keep] * m.exposed[s, keep], m.eps[s, keep], 0.0))
     edge = np.flatnonzero(m.edge_area)
     surfaces.append((edge, 2, m.edge_area[edge], d.fab.fr4_emissivity_ppm * 1e-6, 0.0))
     for j, p in enumerate(d.packages):
@@ -1278,13 +1288,15 @@ def _coupled(d, m):
                 link(ids, wall, hr * area)
                 g = (h + hr) * area
             else:
-                sink, h, rad = _edge_law(d) if s == 2 else _law(d, s)
+                law = _edge_law(d) if s == 2 else _law(d, s)
+                sink, h, rad = law
                 if h is None:
                     for i in np.atleast_1d(ids):
                         fixed[i] = sink - d.ambient
                     continue
                 if isinstance(h, str):
-                    h = _film_h(d, min(s, 1), u[ids])
+                    side = (1 if _law(d, 1) == law else 0) if s == 2 else s
+                    h = _film_h(d, side, u[ids])
                 hr = eps * SIGMA * (t + d.ambient) * (t * t + d.ambient**2) if rad else 0.0
                 g = (h + hr) * area
                 reject(ids, g, sink - d.ambient)

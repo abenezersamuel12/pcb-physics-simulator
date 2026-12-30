@@ -799,6 +799,7 @@ Solver 1
 End
 Solver 2
   Equation = "Heat Equation"
+  Stabilize = Logical True
   Procedure = "HeatSolve" "HeatSolver"
   Variable = Temperature
   Variable DOFs = 1
@@ -1069,7 +1070,12 @@ def _conjugate_run(d, cm, binary, view, deadline):
     _balance(d.power, board[2])
     air = _air_balance(d, cm, temp, velocity, loads)
     _regime(d, max(temp) - min(d.ambient, min(temp)))
-    return board, air
+    undershoot = max(0.0, d.ambient - float(temp.min()))
+    _require(
+        undershoot <= 0.1 * max(1.0, board[0] - d.ambient),
+        f"Conjugate temperature undershoot {undershoot:.8g} K exceeds limit",
+    )
+    return board, air, undershoot
 
 
 def _conjugate(d, mode, crop, elmer_bin):
@@ -1090,8 +1096,8 @@ def _conjugate(d, mode, crop, elmer_bin):
     # Bound the final mesh before spending time on the convergence check.
     fine = _cavity_mesh(d, 2.8)
     coarse = _cavity_mesh(d, 4.0)
-    old, old_air = _conjugate_run(d, coarse, binary, view, deadline)
-    board, fluid = _conjugate_run(d, fine, binary, view, deadline)
+    old, old_air, _ = _conjugate_run(d, coarse, binary, view, deadline)
+    board, fluid, undershoot = _conjugate_run(d, fine, binary, view, deadline)
     peak, mean, out, pads, spatial = board
     air, mass, drift, adv, exhaust, external, inlet, flow, heat_in = fluid
     _require(mass <= 1e-3, f"Cavity mass residual {mass:.8g}")
@@ -1101,10 +1107,10 @@ def _conjugate(d, mode, crop, elmer_bin):
         [abs(peak - old[0]), abs(mean - old[1]), abs(air - old_air[0])]
         + [abs(x - y) for x, y in zip(pads, old[3], strict=True)]
     )
-    numerical = math.hypot(refinement, drift * abs(peak - d.ambient))
+    numerical = math.hypot(refinement, drift * abs(peak - d.ambient), undershoot)
     return _result(
         d,
-        mode,
+        mode if crop is not None else FidelityMode.FULL_3D,
         crop,
         ELMER_BACKEND,
         peak,
@@ -1119,6 +1125,7 @@ def _conjugate(d, mode, crop, elmer_bin):
             f"Solid FE reaction. Air drift is |bulk advection - port enthalpy| / {heat_in:.12g} W entering air.",
             f"Wall {external:.12g} W, inlet reaction {inlet:.12g} W, bulk {adv:.12g} W, exhaust {exhaust:.12g} W.",
             f"Port flows {flow[0]:.12g}, {flow[1]:.12g} m³/s. Numerical RSS includes drift times peak rise.",
+            f"min_temp_undershoot_k={undershoot:.4f}",
         ],
         spatial_temp_map_k=spatial,
         enclosure_internal_air_temp_k=air,

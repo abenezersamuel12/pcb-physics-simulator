@@ -244,18 +244,22 @@ def evaluate_thermal_coupling(
         _check(0 <= prev < math.inf and 0 < old < math.inf, f"{ref}: invalid prior state")
         tj = pad + prev / gb if sink is None else pad + (prev + gt * (sink - pad)) / (gb + gt)
         split = partitions.pop(c.component_id, None)
-        if (
-            field.solver_backend == "thermal_2d_territories"
-            and prev
-            and c.r_theta_jc_top_mk_per_w
-            and c.r_theta_jb_mk_per_w
-        ):
+        if field.solver_backend == "thermal_2d_territories" and prev:
             fallback = board.source_format == "easyeda" or any(
                 n.code == "COURTYARD_FALLBACK" and c.component_id in n.affected_ids
                 for n in board.preflight_audit
             )
-            expected = sink is not None or (not fallback and c.height_nm and len(c.body_outline) >= 3)
+            b4_body = (
+                c.r_theta_jc_top_mk_per_w
+                and c.r_theta_jb_mk_per_w
+                and not fallback
+                and c.height_nm
+                and len(c.body_outline) >= 3
+            )
+            expected = sink is not None or b4_body
             _check(bool(expected) == (split is not None), f"{ref}: missing or unexpected package partition")
+        elif field.solver_backend == "elmer_3d_conformal" and prev and sink is not None:
+            _check(split is not None, f"{ref}: missing package partition")
         if split is not None:
             qb, qt, sink, gt = split
             tj = pad + qb / gb
