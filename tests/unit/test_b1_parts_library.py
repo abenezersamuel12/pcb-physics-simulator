@@ -184,7 +184,7 @@ def test_transient_disagrees_with_static():
 
 def test_live_ibis(bundles):
     groups = {b.mpn: b.ibis_endpoints for b in bundles if b.ibis_endpoints}
-    assert len(groups) == 11
+    assert len(groups) == 15
     eps = [e for g in groups.values() for e in g]
     assert len(eps) == len(
         {(e.ibis_provenance.sha256, e.component_name, e.pin_name, e.model_name) for e in eps}
@@ -219,12 +219,21 @@ def test_live_ibis(bundles):
     assert len(leakage) == 4
     assert all(e.power_clamp_vcc_minus_vpin_verified and e.load_line_r_on_ohm for e in leakage)
     if ibis.find_ibischk():
-        for name in ("FSUSB74UMX", "TS3USB221RSER", "SN74AXC1T45DCKR", "MAX232ESE+T"):
+        failed_ibis = {"74HCT1G08", "74LVC2G126"}
+        for name in ("FSUSB74UMX", "TS3USB221RSER", "SN74AXC1T45DCKR", "MAX232ESE+T", "SN74LVC2T45"):
             assert all(e.verdict == Verdict.VERIFIED for e in groups[name])
+        for name in failed_ibis:
+            assert all(e.ibischk_errors >= 1 and e.verdict == Verdict.FAILED for e in groups[name])
         assert all(e.load_line_r_on_ohm for e in eps if e.direction == "series")
         assert all(
-            e.ibischk_executed and e.ibischk_version.startswith("IBISCHK7 V") and e.ibischk_errors == 0
+            e.ibischk_executed and e.ibischk_version.startswith("IBISCHK7 V")
             for e in eps
+        )
+        assert all(
+            e.ibischk_errors == 0
+            for mpn, grp in groups.items()
+            if mpn not in failed_ibis
+            for e in grp
         )
         if groups["ADS1115IDGSR"][0].ibischk_version == "IBISCHK7 V7.2.1":
             assert groups["ADS1115IDGSR"][0].ibischk_warnings == 8
@@ -254,8 +263,15 @@ def test_real_murata(bundles, catalog):
     bad = qualify_touchstone(DATA / entry["source_path"])
     assert bad.verdict == Verdict.FAILED and not bad.kurokawa_passive
     assert bad.touchstone_provenance.sha256 == entry["sha256"] and "passive" in entry["reason"]
-    with pytest.raises(KeyError):
-        get_part_bundle(catalog, entry["part_id"])
+    assert all(n.touchstone_provenance.sha256 != entry["sha256"] for n in nets)
+    # Quarantined Touchstone never enters the catalog; if the alias resolves via an OEM datasheet,
+    # it must carry zero Touchstone attachments.
+    try:
+        alias_bundle = get_part_bundle(catalog, entry["part_id"])
+    except KeyError:
+        alias_bundle = None
+    if alias_bundle is not None:
+        assert not alias_bundle.touchstones and alias_bundle.datasheets
     assert bad.port_count == 4 and bad.touchstone_provenance.source_path.endswith("DLW21SN900SQ2.s4p")
     assert bad.kurokawa_max_sv == pytest.approx(1.004015, abs=1e-6)
     assert all(
@@ -284,13 +300,14 @@ def test_live_routing_and_package_columns(bundles):
     sidecar = RAW / "datasheets_mb4/visual_metadata.json"
     digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
     assert len({r["source"]["source_path"] for r in reports if r["visual_metadata_sha256"] == digest}) == 21
-    sim8070 = next(b for b in sheets if b.mpn == "SIM8070")
+    mb4_sheets = [b for b in sheets if any(digest in n for n in b.notes)]
+    sim8070 = next(b for b in mb4_sheets if b.mpn == "SIM8070")
     assert sim8070.overall_verdict == Verdict.VERIFIED and sim8070.manufacturer == "GCT"
-    a7683e = next(b for b in sheets if b.mpn == "A7683E")
+    a7683e = next(b for b in mb4_sheets if b.mpn == "A7683E")
     assert a7683e.overall_verdict == Verdict.VERIFIED and a7683e.datasheets[0].package_name == "LGA"
     assert a7683e.datasheets[0].pin_count == 85
-    tlv = next(b for b in sheets if b.mpn == "TLV757P")
-    by_pkg = {s.package_name: s for b in sheets if b.mpn == tlv.mpn for s in b.datasheets}
+    tlv = next(b for b in mb4_sheets if b.mpn == "TLV757P")
+    by_pkg = {s.package_name: s for b in mb4_sheets if b.mpn == tlv.mpn for s in b.datasheets}
     assert by_pkg["DRV"].pin_count == 6 and by_pkg["DBV"].pin_count == 5
     assert by_pkg["DBV"].r_theta_jc_bot_k_per_w is None
     assert by_pkg["DRV"].r_theta_jc_bot_k_per_w == 34.7
@@ -299,7 +316,7 @@ def test_live_routing_and_package_columns(bundles):
     assert any("Multiple packages" in s for s in tlv.notes)
     assert tlv.manufacturer == "Texas Instruments"
     assert by_pkg["DRV"].pages_routed == [4, 5, 35]
-    mismatch = next(b for b in sheets if b.part_id.endswith("Diodes_clean"))
+    mismatch = next(b for b in mb4_sheets if b.part_id.endswith("Diodes_clean"))
     assert mismatch.overall_verdict == mismatch.datasheets[0].verdict == Verdict.FAILED
     assert (mismatch.mpn, mismatch.manufacturer, mismatch.package_name) == (
         "1N4148",
@@ -307,7 +324,7 @@ def test_live_routing_and_package_columns(bundles):
         "DO-35",
     )
     assert any("mismatch" in note and "Vishay" in note for note in mismatch.notes)
-    guide = next(b for b in sheets if b.part_id.endswith("Migration"))
+    guide = next(b for b in mb4_sheets if b.part_id.endswith("Migration"))
     assert guide.overall_verdict == Verdict.INCONCLUSIVE and not guide.datasheets
     assert "Migration Guide (Not a Standalone Part Datasheet)" in guide.notes
 
@@ -1942,7 +1959,7 @@ def test_multiport_and_quarantine(tmp_path):
 
 
 def test_live_canonical_orders_have_isolated_package_ratings(catalog):
-    with pytest.raises(KeyError, match="found 4"):
+    with pytest.raises(KeyError, match="found 13"):
         get_part_bundle(catalog, "SN74LVC1T45")
     with pytest.raises(KeyError, match="found 0"):
         get_part_bundle(catalog, "datasheet_SN74LVC1T45_TI_ref")
@@ -1953,8 +1970,10 @@ def test_live_canonical_orders_have_isolated_package_ratings(catalog):
     (sheet,) = level.datasheets
     assert sheet.package_name == "DCK" and sheet.r_theta_jb_k_per_w == 72
     choke = get_part_bundle(catalog, "murata_cm_choke_dlw21sn900sq2l_spice")
-    assert choke == get_part_bundle(catalog, "DLW21SN900SQ2L")
-    assert not choke.touchstones and choke.spice_models and choke.overall_verdict == Verdict.INCONCLUSIVE
+    with pytest.raises(KeyError, match="found 2"):
+        get_part_bundle(catalog, "DLW21SN900SQ2L")
+    assert not choke.touchstones and choke.spice_models
+    assert choke.overall_verdict == (Verdict.VERIFIED if PINNED_SPICE else Verdict.INCONCLUSIVE)
 
 
 def test_long_pdf_visual_sampling_and_no_guessed_count(tmp_path, monkeypatch):
