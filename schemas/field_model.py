@@ -104,6 +104,7 @@ class DcRailExtraction(StrictSchemaModel):
     verdict: StrictVerdict
     skip_reason: StrictSkipReason = SkipReason.NONE
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    executed_fidelity_mode: StrictFidelityMode | None = None
     load_current_a: float = Field(gt=0.0)
     supply_resistance_ohm: float | None = Field(default=None, ge=0.0)
     return_resistance_ohm: float | None = Field(default=None, ge=0.0)
@@ -122,6 +123,8 @@ class DcRailExtraction(StrictSchemaModel):
     spatial_joule_heat_map: list[SpatialHeatCell] = Field(default_factory=list)
     resistance_error_bounds: ErrorDecomposition | None = None
     voltage_drop_error_bounds: ErrorDecomposition | None = None
+    copper_loss_error_bounds: ErrorDecomposition | None = None
+    max_via_current_density_error_bounds: ErrorDecomposition | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -130,8 +133,8 @@ class ExtractionDiagnostics(StrictSchemaModel):
 
     schema_version: Literal["extraction_diagnostics.v1"] = "extraction_diagnostics.v1"
     mesher_backend: str = Field(min_length=1)
-    gmsh_random_seed: int = 1
-    gmsh_num_threads: int = 1
+    gmsh_random_seed: int | None = None
+    gmsh_num_threads: int | None = None
     total_mesh_elements: int = Field(ge=0)
     max_kcl_residual: float = Field(ge=0.0)
     max_joule_residual: float = Field(ge=0.0)
@@ -162,6 +165,7 @@ class ThermalFieldExtraction(StrictSchemaModel):
     verdict: StrictVerdict
     skip_reason: StrictSkipReason = SkipReason.NONE
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    executed_fidelity_mode: StrictFidelityMode | None = None
     solver_backend: str = Field(min_length=1)
     ambient_temp_k: float = Field(gt=0.0)
     max_board_temp_k: float | None = Field(default=None, gt=0.0)
@@ -190,6 +194,7 @@ class SiLineExtraction(StrictSchemaModel):
     verdict: StrictVerdict
     skip_reason: StrictSkipReason = SkipReason.NONE
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    executed_fidelity_mode: StrictFidelityMode | None = None
     solver_backend: str = Field(min_length=1)
     z0_ohm: float | None = Field(default=None, gt=0.0)
     z_diff_ohm: float | None = Field(default=None, gt=0.0)
@@ -220,6 +225,7 @@ class PdnExtraction(StrictSchemaModel):
     verdict: StrictVerdict
     skip_reason: StrictSkipReason = SkipReason.NONE
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    executed_fidelity_mode: StrictFidelityMode | None = None
     solver_backend: str = Field(min_length=1)
     l_loop_h: float | None = Field(default=None, gt=0.0)
     c_diff_f: float | None = Field(default=None, gt=0.0)
@@ -246,6 +252,7 @@ class RfExtraction(StrictSchemaModel):
     verdict: StrictVerdict
     skip_reason: StrictSkipReason = SkipReason.NONE
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_PLUS_3D_ROI
+    executed_fidelity_mode: StrictFidelityMode | None = None
     solver_backend: str = Field(min_length=1)
     shunt_dc_short_allowed: bool = False
     freqs_hz: list[float] = Field(default_factory=list)
@@ -272,7 +279,8 @@ class FieldModel(StrictSchemaModel):
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
     fidelity_mode: StrictFidelityMode
-    field_token: QualifiedFieldModel
+    requested_fidelity_mode: StrictFidelityMode | None = None
+    field_token: QualifiedFieldModel | None = None
     dc_token: DcConductanceModel | None = None
     field_3d_token: Deterministic3DFieldModel | None = None
     dc_rails: list[DcRailExtraction] = Field(default_factory=list)

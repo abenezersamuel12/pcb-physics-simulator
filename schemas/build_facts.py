@@ -123,7 +123,7 @@ class BuildFacts(StrictSchemaModel):
     schema_version: Literal["build_facts.v1"] = "build_facts.v1"
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
-    build_token: VerifiedBuildFacts
+    build_token: VerifiedBuildFacts | None = None
     connectivity: ConnectivityFact
     insulation: InsulationFact
     dfm: DfmFact

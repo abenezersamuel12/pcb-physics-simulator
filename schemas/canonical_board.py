@@ -167,8 +167,8 @@ class CanonicalBoard(StrictSchemaModel):
     schema_version: Literal["canonical_board.v1"] = "canonical_board.v1"
     board_id: str = Field(min_length=1)
     board_ir_sha256: str = Field(min_length=64, max_length=64)
-    input_token: StrictBoardIRToken
-    metal_token: CanonicalMetalBoard
+    input_token: StrictBoardIRToken | None = None
+    metal_token: CanonicalMetalBoard | None = None
     stackup: StackupSpec
     exact_fab_view: ExactFabView
     topology: PhysicalTopologyGraph

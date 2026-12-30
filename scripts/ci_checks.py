@@ -36,19 +36,23 @@ SUBSYSTEM_PACKAGES = {
 
 ALLOWED_PACKAGE_DEPS: dict[str, set[str]] = {
     "schemas": set(),
-    "preflight_library": {"schemas"},
-    "geometry_compiler": {"schemas"},
-    "buildability": {"schemas"},
-    "field_extractor": {"schemas"},
-    "operating_sim": {"schemas"},
+    "common_primitives": {"schemas"},
+    "preflight_library": {"schemas", "common_primitives"},
+    "geometry_compiler": {"schemas", "common_primitives"},
+    "buildability": {"schemas", "common_primitives"},
+    "field_extractor": {"schemas", "common_primitives"},
+    "operating_sim": {"schemas", "common_primitives"},
     "supervisor": {
         "schemas",
+        "common_primitives",
         "geometry_compiler",
         "buildability",
         "field_extractor",
         "operating_sim",
     },
 }
+
+PRIMITIVE_IMPORTS = sys.stdlib_module_names | {"numpy", "shapely", "schemas", "common_primitives"}
 
 DOC_CAPS: list[tuple[str, int, int]] = [
     ("PRODUCT.md", 4096, 60),
@@ -71,18 +75,18 @@ def _module_name_for_path(py_file: Path) -> str:
 
 
 def _extract_all_imports(py_file: Path, current_module: str) -> tuple[list[str], list[str]]:
-    """Return (imported_modules, init_violations) scanning EVERY AST node including functions."""
+    """Return imported modules and violations, including function-local imports."""
     source = py_file.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(py_file))
     imports: list[str] = []
-    init_violations: list[str] = []
+    violations: list[str] = []
 
     is_init = py_file.name == "__init__.py"
     if is_init:
         for node in tree.body:
             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 continue
-            init_violations.append(
+            violations.append(
                 f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}: __init__.py must be passive/empty (found {type(node).__name__})"
             )
 
@@ -95,18 +99,20 @@ def _extract_all_imports(py_file: Path, current_module: str) -> tuple[list[str],
             for alias in node.names:
                 imports.append(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            if node.level > 0:
-                up = node.level - 1
-                prefix = base_pkg[: len(base_pkg) - up] if up <= len(base_pkg) else []
+            mod = node.module or ""
+            if node.level > len(base_pkg):
+                violations.append(
+                    f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}: relative import escapes top-level package"
+                )
+            elif node.level > 0:
+                prefix = base_pkg[: len(base_pkg) - node.level + 1]
                 mod = ".".join(prefix + ([node.module] if node.module else []))
-            else:
-                mod = node.module or ""
             if mod:
                 imports.append(mod)
             for alias in node.names:
-                if alias.name != "*" and mod:
-                    imports.append(f"{mod}.{alias.name}")
-    return imports, init_violations
+                if alias.name != "*":
+                    imports.append(f"{mod}.{alias.name}" if mod else alias.name)
+    return imports, violations
 
 
 def _tarjan_sccs(graph: dict[str, set[str]]) -> list[list[str]]:
@@ -156,8 +162,8 @@ def check_acyclic_imports() -> list[str]:
     graph: dict[str, set[str]] = {m: set() for m in known_modules}
 
     for mod, f in sorted(known_modules.items()):
-        imported, init_errs = _extract_all_imports(f, mod)
-        errors.extend(init_errs)
+        imported, violations = _extract_all_imports(f, mod)
+        errors.extend(violations)
         src_pkg = mod.split(".")[0]
         allowed_deps = ALLOWED_PACKAGE_DEPS.get(src_pkg, set())
 
@@ -179,6 +185,11 @@ def check_acyclic_imports() -> list[str]:
                     break
 
             dst_pkg = parts[0]
+            if src_pkg == "common_primitives" and dst_pkg not in PRIMITIVE_IMPORTS:
+                errors.append(
+                    f"{f.relative_to(REPO_ROOT)}: forbidden common_primitives leaf import `{imp}`"
+                )
+                continue
             if dst_pkg in ALLOWED_PACKAGE_DEPS and dst_pkg != src_pkg:
                 if dst_pkg not in allowed_deps:
                     errors.append(

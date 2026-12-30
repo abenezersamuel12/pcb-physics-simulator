@@ -98,6 +98,7 @@ class PhysicsMetric(StrictSchemaModel):
     error_bounds: ErrorDecomposition | None = None
     provenance_tier: StrictProvenanceTier = ProvenanceTier.VENDOR_VERIFIED
     fidelity_mode: StrictFidelityMode = FidelityMode.TWO_D_ONLY
+    executed_fidelity_mode: StrictFidelityMode | None = None
     method: str = Field(min_length=1)
     notes: list[str] = Field(default_factory=list)
 
