@@ -1,10 +1,10 @@
 """Exact fabrication geometry and spatially indexed DFM checks."""
 
 from collections import defaultdict
-from math import cos, hypot, inf, pi, radians, sin
+from math import cos, hypot, inf, ldexp, pi, radians, sin
 
 from shapely import GeometryCollection, LineString, Point, Polygon, STRtree
-from shapely import box, get_parts, prepare, union_all
+from shapely import box, get_parts, get_rings, polygons, prepare, union_all
 from shapely.affinity import rotate, translate
 
 from schemas.board_ir import BoardIR
@@ -165,56 +165,115 @@ def _mask_dams(board, outer, report):
                     )
 
 
+def _ring_piece(polygon):
+    boundary = polygon.exterior
+    holes = STRtree(polygons(get_rings(polygon)[1:])) if polygon.interiors else None
+    return boundary, Polygon(boundary), holes
+
+
+class _RingGroup:
+    """Cache indexed pieces by their source positions in one layer/net tree."""
+
+    def __init__(self, shapes):
+        self.tree = STRtree(shapes)
+        self.singles = {}
+        self.union_key = None
+        self.union_pieces = ()
+
+    def pieces(self, bounds):
+        ids = self.tree.query(bounds)
+        if not len(ids):
+            return ()
+        if len(ids) == 1:
+            i = ids[0]
+            if i not in self.singles:
+                self.singles[i] = _ring_piece(self.tree.geometries[i])
+            return (self.singles[i],)
+        # Preserve GEOS input order. Retain just the last union: distinct pads
+        # inside one large pour could otherwise cache many copies of the pour.
+        key = tuple(ids)
+        if key != self.union_key:
+            merged = union_all(self.tree.geometries.take(ids))
+            self.union_pieces = tuple(_ring_piece(p) for p in get_parts(merged))
+            self.union_key = key
+        return self.union_pieces
+
+
 def _ring_index(polygons):
     groups = defaultdict(list)
     for lid, net, g in polygons:
         groups[lid, net].append(g)
-    return {key: STRtree(shapes) for key, shapes in groups.items()}
+    return {key: _RingGroup(shapes) for key, shapes in groups.items()}
+
+
+def _own_openings(holes, d, shape, radius, boundary, distance):
+    margin = d.plating_thickness_nm + 100
+    point = shape.representative_point()
+    if not radius:
+        slot = shape.buffer(margin, join_style="mitre")
+        ids = holes.query(slot, predicate="intersects")
+        # A nearby void can fit in the plating margin without being the bore.
+        skipped = {i for i in ids if holes.geometries[i].covers(point) and slot.covers(holes.geometries[i])}
+        return skipped, None, distance
+
+    skipped = set()
+    offset = None
+    # Even offset bores must cover the drill point. Point intersection
+    # includes boundary ties, and sorting preserves the last offset on ties.
+    ids = holes.query(point, predicate="intersects")
+    for i in sorted(ids):
+        opening = holes.geometries[i]
+        center = opening.centroid
+        concentric = center.distance(shape) <= 100
+        x, y = (d.center.x_nm, d.center.y_nm) if concentric else (center.x, center.y)
+        radii = [hypot(u - x, v - y) for u, v in opening.exterior.coords]
+        if max(radii) > radius + margin or max(radii) - min(radii) > 200:
+            continue
+        if not concentric:
+            # Inside this hole the nearest copper is its rim. Measuring that
+            # rim avoids walking every other ring in polygon.distance(shape).
+            if opening.exterior.distance(shape) > radius + margin:
+                continue
+            offset = opening
+            distance = min(distance, boundary.distance(opening) + radius)
+        skipped.add(i)
+    return skipped, offset, distance
+
+
+def _nearest_other(holes, shape, skipped, limit):
+    """Find the nearest non-bore opening that could improve the current bound."""
+    if len(skipped) == len(holes):
+        return inf
+    reach = min(1000, limit)
+    while True:
+        # Pad only the spatial filter. Measure with the original operand order
+        # and never terminate early on a hit in the guard band alone.
+        ids = holes.query(shape, predicate="dwithin", distance=reach + 1.0 + ldexp(reach, -48))
+        best = min((shape.distance(holes.geometries[i]) for i in ids if i not in skipped), default=inf)
+        if best <= reach or reach == limit:
+            return best
+        reach = min(2 * reach, limit)
 
 
 def _ring_width(index, lid, d, shape, radius, post):
-    tree = index.get((lid, d.net_id))
-    if tree is None:
+    group = index.get((lid, d.net_id))
+    if group is None:
         return 0
-    # Keep the original annulus boundary, excluding only its own drilled hole.
     bounds = box(*shape.bounds) if not radius else _bounds(shape, radius)
-    candidates = tree.geometries.take(tree.query(bounds))
-    if not len(candidates):
-        return 0
-    pieces = candidates if len(candidates) == 1 else get_parts(union_all(candidates))
     # A pad can sit inside an opening in another same-net region. A
     # containing shell alone does not establish which annulus owns the bore.
     best = 0
-    bore_margin = d.plating_thickness_nm + 100
-    for polygon in pieces:
-        boundary = polygon.exterior
-        if not Polygon(boundary).covers(shape):
+    for boundary, shell, holes in group.pieces(bounds):
+        if not shell.covers(shape):
             continue
         distance = shape.distance(boundary)
-        offset_opening = None
-        other_openings = []
-        for hole in polygon.interiors:
-            opening = Polygon(hole)
-            if post and opening.covers(shape.representative_point()):
-                if radius and opening.centroid.distance(shape) <= 100:
-                    radii = [hypot(x - d.center.x_nm, y - d.center.y_nm) for x, y in hole.coords]
-                    if max(radii) <= radius + bore_margin and max(radii) - min(radii) <= 200:
-                        continue
-                elif radius and polygon.distance(shape) <= radius + bore_margin:
-                    c = opening.centroid
-                    radii = [hypot(x - c.x, y - c.y) for x, y in hole.coords]
-                    if max(radii) <= radius + bore_margin and max(radii) - min(radii) <= 200:
-                        # An offset circular bore opening removes copper beyond the nominal bore.
-                        offset_opening = opening
-                        distance = min(distance, boundary.distance(opening) + radius)
-                        continue
-                if not radius and shape.buffer(bore_margin, join_style="mitre").covers(opening):
-                    continue
-            other_openings.append(opening)
-            distance = min(distance, shape.distance(opening))
-        if offset_opening is not None:
-            for other in other_openings:
-                distance = min(distance, offset_opening.distance(other) + radius)
+        if holes is not None:
+            skipped, offset = set(), None
+            if post:
+                skipped, offset, distance = _own_openings(holes, d, shape, radius, boundary, distance)
+            distance = min(distance, _nearest_other(holes, shape, skipped, distance))
+            if offset is not None:
+                distance = min(distance, _nearest_other(holes, offset, skipped, distance) + radius)
         best = max(best, distance - radius)
     return best
 
