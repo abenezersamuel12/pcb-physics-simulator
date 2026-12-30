@@ -1,7 +1,6 @@
 """One externally driven, energy-gated Picard step. State keys are reference designators."""
 
 import math
-import sys
 from collections import defaultdict
 
 from schemas.coupled_state import CoupledIterationState, DeviceThermalResult
@@ -206,8 +205,7 @@ def evaluate_thermal_coupling(
         residual = max(residual, abs(tj - old))
         notes = ["JC_bot || JB" if attached else "JB only (no attached bottom thermal pad)"]
         if bot is None:
-            # The v1 result requires a finite positive float even for an absent path.
-            notes.append("JC_bot unavailable. Maximum finite float marks the open path.")
+            notes.append("JC_bot unavailable (open path).")
         if ref in spice:
             notes.append(
                 f"SPICE operating-point power {nominal:.12g} W at {c.power_temp_ref_mk / 1000:g} K reference"
@@ -249,7 +247,7 @@ def evaluate_thermal_coupling(
                 t_case_top_k=sink,
                 tj_max_k=limit,
                 margin_k=margin,
-                r_theta_jc_bot_k_per_w=bot if bot is not None else sys.float_info.max,
+                r_theta_jc_bot_k_per_w=bot,
                 r_theta_jb_k_per_w=jb,
                 verdict=verdict,
                 error_bounds=bounds("K", tj, field.temp_error_bounds, hypothesis=HypothesisId.H11),
