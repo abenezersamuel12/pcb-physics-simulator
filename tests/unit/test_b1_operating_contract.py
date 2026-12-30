@@ -182,6 +182,70 @@ def violations(board, case, **kwargs):
     return [e for e in validate_operating_contract(board, case, **kwargs) if e.status == "VIOLATED"]
 
 
+@pytest.mark.parametrize(
+    "name", ["/Schematic_A.png", "project/../Schematic_A.png", r"project\Schematic_A.png"]
+)
+def test_packet_rejects_unsafe_members_before_import(tmp_path, name):
+    path = tmp_path / "unsafe.zip"
+    with ZipFile(path, "w") as z:
+        z.writestr(name, b"spoof")
+    with pytest.raises(ValueError, match="Unsafe ZIP member path"):
+        prepare_preflight_packet(path)
+
+
+@pytest.mark.parametrize(
+    "key,expected",
+    [
+        ("L3-51", {"J1"}),
+        ("L3-81", {"EC1", "F1", "C3", "AC-DC电源20.V-AD原理图"}),
+        ("L3-88", {"FU1", "EC1"}),
+        ("L2-21", {"U1", "U13"}),
+        ("L2-50", set()),
+        ("L4-110", set()),
+        ("L4-120", set()),
+        ("L6-150", set()),
+    ],
+)
+def test_selv_without_bom(key, expected):
+    path = archive(key)
+    board = import_easyeda_to_board_ir(path)
+    mapping = ir.VoltageDomainMap(
+        voltage_regime="SELV_NO_BARRIER",
+        domains=[domain(1, "SELV_12V", [n.net_id for n in board.nets], 12000)],
+    )
+    case = contract(board, source=path, ref=board.components[0].refdes, mapping=mapping)
+    errors = violations(board, case, bom_rows=None)
+    if expected:
+        assert expected <= {e.target for e in errors if e.study == "safety"}
+        with pytest.raises(ValueError, match="safety .*imported part"):
+            compile_operating_contract(board, case, bom_rows=None)
+    else:
+        assert not errors
+
+
+@pytest.mark.parametrize("mpn", ["LKMD0901V181MF", "C0603V102KDRAC7867", "0603V"])
+def test_leading_zero_codes_are_not_voltages(mpn):
+    board = synthetic(part=mpn)
+    row = {"Designator": "C24", "Name": "180uF", "Manufacturer Part": mpn}
+    assert not violations(board, contract(board), bom_rows=[row])
+
+
+@pytest.mark.parametrize("label", ["0.5KV", "250V", "400V", "450V", "1KV"])
+def test_imported_voltage_labels_contradict_selv(label):
+    board = synthetic(part=label)
+    with pytest.raises(ValueError, match="safety U1: .*imported part"):
+        compile_operating_contract(board, contract(board))
+
+
+def test_duplicate_component_dispositions_are_structural_errors():
+    board = synthetic()
+    case = contract(board)
+    role = oc.IsolationComponentDisposition(refdes="U1", role="non_isolating", rationale="Fixture")
+    review = case.isolation_boundary_review.model_copy(update=dict(component_dispositions=[role, role]))
+    with pytest.raises(ValueError, match="structural U1: Repeated component disposition"):
+        compile_operating_contract(board, case.model_copy(update=dict(isolation_boundary_review=review)))
+
+
 def test_l2_21_both_safety_layers_and_barrier_control(tmp_path):
     path = archive("L2-21")
     packet = prepare_preflight_packet(path, catalog_dir=CATALOG, extract_previews_dir=tmp_path)
@@ -453,6 +517,28 @@ def catalog(tmp_path):
                 variant_ratings={"DLW21SN900SQ2L": {"max_voltage_v": 50.0, "max_current_a": 0.33}},
             ),
         ),
+        (
+            "opto",
+            "TestOpto",
+            "optocoupler",
+            dict(rating_scope="variant_exact", max_voltage_v=80.0, withstand_voltage_v=5000.0),
+        ),
+        (
+            "family",
+            "TestBridge",
+            "bridge_rectifier",
+            dict(
+                rating_scope="family_envelope",
+                max_voltage_v=None,
+                variant_ratings={"GBJ2506": {"max_voltage_v": 600.0}},
+            ),
+        ),
+        (
+            "variant",
+            "TestVariant",
+            "isolator",
+            dict(rating_scope="family_envelope", variant_ratings={"A": {"withstand_voltage_v": 200.0}}),
+        ),
         ("bulk", "TestCap", "bulk_cap", dict(rating_scope="variant_exact", max_voltage_v=200.0)),
         ("withstand", "TestIso", "test", dict(rating_scope="variant_exact", withstand_voltage_v=125.0)),
     ):
@@ -589,6 +675,21 @@ def test_murata_current_boundary_and_catalog_thermal_units(catalog):
         compile_operating_contract(
             board, case.model_copy(update=dict(component_bindings=[tighter])), catalog_dir=catalog
         )
+
+
+@pytest.mark.parametrize("key", ["opto", "family", "variant"])
+def test_verified_hv_ratings_contradict_selv(catalog, key):
+    board = synthetic(part=key)
+    case = contract(board, catalog=catalog)
+    with pytest.raises(ValueError, match=f"safety U1: .*verified HV part {key}"):
+        compile_operating_contract(board, case, catalog_dir=catalog)
+
+
+def test_binding_cannot_mask_imported_voltage(catalog):
+    board = synthetic(part="220V")
+    case = contract(board, catalog=catalog, component_bindings=[binding(part_id="murata")])
+    with pytest.raises(ValueError, match="imported part 220V"):
+        compile_operating_contract(board, case, catalog_dir=catalog)
 
 
 def test_catalog_hv_control_and_hash_mismatch(catalog):

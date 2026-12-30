@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from decimal import Decimal
 from hashlib import sha256
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import gerbonara as gn
@@ -95,10 +95,11 @@ def _sheets(part: PartBundle | None) -> list[DatasheetSpec]:
 
 
 # These are contradiction signals only. Never infer a voltage domain from a label.
-_VOLTS = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(K?)V", re.I)
-_EXPLICIT_VOLTS = re.compile(r"(?<![A-Z\d.])(\d+(?:\.\d+)?)\s*(K?)V(?:AC|DC)?(?![A-Z\d])", re.I)
+_VOLTAGE_NUMBER = r"(?:[1-9]\d*(?:\.\d+)?|0\.\d+)"
+_VOLTS = re.compile(rf"(?<![\d.])({_VOLTAGE_NUMBER})\s*(K?)V", re.I)
+_EXPLICIT_VOLTS = re.compile(rf"(?<![A-Z\d.])({_VOLTAGE_NUMBER})\s*(K?)V(?:AC|DC)?(?![A-Z\d])", re.I)
 _CAPACITOR = re.compile(r"capacitor|\bCAP[-_ ]|\d\s*[µuμmn]F\b", re.I)
-_MAINS = re.compile(r"(?<![A-Z0-9])(?:AC[_ -]?[LN]|MAINS|HV)(?![A-Z])", re.I)
+_MAINS = re.compile(r"(?<![A-Z0-9])(?:AC[_ -]?(?:[LN]|DC)|MAINS|HV)(?![A-Z])", re.I)
 _ISOLATION = re.compile(
     r"GBJ\d|FKSI12V2A|AC[\s/_-]*DC|opto[ _-]?(?:coupler|isolator)|line[ _-]?choke|"
     r"mains|bridge[ _-]?rectifier|isolated[ _-]?converter|transformer",
@@ -118,6 +119,14 @@ def _mains_bom_row(row: dict[str, str]) -> bool:
     capacitor = any(_CAPACITOR.search(v) for v in fields)
     pattern = _VOLTS if capacitor else _EXPLICIT_VOLTS
     return any(_ISOLATION.search(v) or _volts(v, pattern) >= 200 for v in fields)
+
+
+def _has_hv_rating(sheet: DatasheetSpec) -> bool:
+    # Isolation withstand is a contradiction signal, never a continuous operating limit.
+    highest = max(sheet.max_voltage_v or 0, sheet.withstand_voltage_v or 0)
+    for rating in sheet.variant_ratings.values():
+        highest = max(highest, rating.get("max_voltage_v", 0), rating.get("withstand_voltage_v", 0))
+    return highest >= 200
 
 
 def _safety(
@@ -146,6 +155,9 @@ def _safety(
     for ref in [*(evidence.input_refdes if evidence else []), *(d.refdes for d in roles)]:
         if refs[ref] != 1:
             entries.append(_error(ref, "Unknown or ambiguous evidence refdes"))
+    for ref, count in Counter(d.refdes for d in roles).items():
+        if count > 1:
+            entries.append(_error(ref, "Repeated component disposition refdes"))
     for sid, count in Counter(d.slot_id for d in dispositions).items():
         if sid not in slots or count != 1:
             entries.append(_error(str(sid), "Unknown or repeated slot_id"))
@@ -170,12 +182,14 @@ def _safety(
             if _MAINS.search(name) or _volts(name) > 60:
                 reject(name, f"SELV contradicted by mains/HV net {name}")
         for comp in board.components:
+            if _mains_bom_row({"Designator": comp.refdes, "Name": comp.part_id}):
+                reject(comp.refdes, f"SELV contradicted by imported part {comp.part_id}")
             if {"L", "N"} <= {names.get(p.net_id, "").upper() for p in comp.pads}:
                 reject(comp.refdes, "SELV contradicted by paired L and N nets")
             for part in matches.get(comp.refdes, []):
                 label = f"{part.category} {part.mpn} {part.part_id}"
                 if (_ISOLATION.search(label) or _HV_ROLE.search(label)) and any(
-                    (d.max_voltage_v or 0) >= 200 for d in _sheets(part)
+                    _has_hv_rating(d) for d in _sheets(part)
                 ):
                     reject(comp.refdes, f"SELV contradicted by verified HV part {part.part_id}")
         for i, row in enumerate(bom, 1):
@@ -590,18 +604,19 @@ def _evaluate(
     if catalog.digest is not None and catalog.digest != contract.catalog_manifest_sha256:
         entries.append(_error("catalog_manifest_sha256", "Catalog manifest SHA-256 mismatch"))
     matches = {ref: catalog.matches(keys) for ref, keys in _identifiers(board, bom).items()}
-    candidate = _project(board, contract, entries)
+    projected = _project(board, contract, entries)
     candidate = _components(
-        candidate,
+        projected,
         contract,
         catalog,
         catalog_dir,
         matches,
         entries,
-        new_thermal_study=candidate.contract.thermal != board.contract.thermal,
+        new_thermal_study=projected.contract.thermal != board.contract.thermal,
     )
     entries.extend(_references(candidate))
-    entries.extend(_safety(candidate, contract, bom, matches))
+    # Keep imported labels alongside catalog matches added by explicit bindings.
+    entries.extend(_safety(projected, contract, bom, matches))
     missing = [
         layer.layer_id
         for layer in candidate.stackup.layers
@@ -710,10 +725,17 @@ def prepare_preflight_packet(
     """Select a one-based PCB within a single .epro2 member. Schematics are project-wide."""
     path = Path(archive_path)
     digest = sha256(path.read_bytes()).hexdigest()
-    boards = easyeda_importer.import_easyeda_project_to_board_irs(path)
     pcb = f"PCB_{pcb_ordinal:02d}"
     with ZipFile(path) as z:
-        files = sorted(n for n in z.namelist() if not n.startswith("__MACOSX/"))
+        files = []
+        for name in z.namelist():
+            member_path = PurePosixPath(name)
+            if member_path.is_absolute() or ".." in member_path.parts or "\\" in name:
+                raise ValueError(f"Unsafe ZIP member path: {name!r}")
+            if not name.startswith("__MACOSX/"):
+                files.append(name)
+        files.sort()
+        boards = easyeda_importer.import_easyeda_project_to_board_irs(path)
         members = [n for n in files if n.lower().endswith(".epro2")]
         if project_member is None and len(members) == 1:
             project_member = members[0]
