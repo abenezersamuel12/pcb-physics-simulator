@@ -515,7 +515,10 @@ def heater():
     data.update(
         board_id="cold-replay",
         components=[device],
-        contract=dict(thermal={}),
+        contract=dict(
+            expected_net_pins=[dict(net_id=1, component_id=1, logical_pin_group_id=1)],
+            thermal={},
+        ),
         stackup=dict(
             layers=[
                 dict(layer_id=i, name=str(i), kind=k, thickness_nm=t, z_bottom_nm=z)
