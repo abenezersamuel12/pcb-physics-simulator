@@ -489,15 +489,39 @@ def _package_entries(raw, rendered_pages):
         yield entry
 
 
-def _merge_packages(packages, entries):
-    """Match by package designation only. Conflicting evidence requires review."""
+_PASS_AUTHORITY = {
+    "overview": {"pin_count", "pinout", "dielectric_class"},
+    "thermal": {
+        "r_theta_jc_bot_k_per_w",
+        "r_theta_jc_top_k_per_w",
+        "r_theta_jb_k_per_w",
+        "psi_jt_k_per_w",
+        "psi_jb_k_per_w",
+        "tj_max_k",
+        "operating_temp_min_k",
+        "operating_temp_max_k",
+        "max_voltage_v",
+        "max_current_a",
+        "rds_on_ohm",
+    },
+    "mechanical": {"body_length_nm", "body_width_nm", "height_nm"},
+}
+
+
+def _merge_packages(packages, entries, pass_name=None):
+    """Match by package designation; within a pass conflicts fail loud, across passes each focus owns its domain."""
+    authoritative = _PASS_AUTHORITY.get(pass_name) if pass_name else None
+    seen_in_pass: set[str] = set()
     for entry in entries:
         name = entry["package_name"]
         key = re.sub(r"[ -]", "", name.casefold())
         if key not in packages:
             packages[key] = entry
+            seen_in_pass.add(key)
             continue
         current = packages[key]
+        same_pass = pass_name is None or key in seen_in_pass
+        seen_in_pass.add(key)
         for field, value in entry.items():
             if field == "package_name" or value in (None, [], "na"):
                 continue
@@ -507,7 +531,10 @@ def _merge_packages(packages, entries):
             elif current.get(field) in (None, [], "na"):
                 current[field] = value
             elif current[field] != value:
-                raise ValueError(f"Conflicting {field} across passes for {name}")
+                if same_pass:
+                    raise ValueError(f"Conflicting {field} across passes for {name}")
+                if authoritative and field in authoritative:
+                    current[field] = value
 
 
 def extract_one_pdf(
@@ -576,7 +603,7 @@ def extract_one_pdf(
                 raw["content_matches_expected"] = False
                 raw["mismatch_reason"] = raw.get("mismatch_reason") or result.get("mismatch_reason")
             notes.extend(result.get("engineering_notes") or [])
-            _merge_packages(packages, _package_entries(result, {n for n, _ in rendered}))
+            _merge_packages(packages, _package_entries(result, {n for n, _ in rendered}), pass_name=name)
 
     return {
         "sha256": sha256,
