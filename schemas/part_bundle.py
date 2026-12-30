@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -125,6 +126,17 @@ class SpiceModelSpec(StrictSchemaModel):
     behavioral_measurements: dict[str, float] = Field(default_factory=dict)
     qualification_status: Literal["pass_behavioral", "syntax_only_held", "failed", "quarantined"]
     verdict: StrictVerdict
+
+    @model_validator(mode="after")
+    def validate_closure_keys(self) -> SpiceModelSpec:
+        declared = set(self.transitive_closure_files)
+        for rel in self.transitive_closure_sha256:
+            path = Path(rel)
+            if not rel or "\\" in rel or path.is_absolute() or ".." in path.parts or path.as_posix() != rel:
+                raise ValueError(f"Invalid relative path in transitive_closure_sha256: {rel!r}")
+            if rel not in declared:
+                raise ValueError(f"Undeclared file in transitive_closure_sha256: {rel!r}")
+        return self
 
 
 class IbisEndpointSpec(StrictSchemaModel):

@@ -472,6 +472,14 @@ def test_wave2_zero_guesswork_schema_extensions() -> None:
         model["transitive_closure_sha256"]["child.inc"] = bad
         with pytest.raises(ValidationError):
             SpiceModelSpec(**model)
+    # Declare the malformed paths so membership alone cannot satisfy the test.
+    for rel in ("", "../escape.inc", "/abs/path.inc", r"a\b.inc", "./a.inc", "a//b.inc"):
+        model.update(transitive_closure_files=[rel], transitive_closure_sha256={rel: "a" * 64})
+        with pytest.raises(ValidationError, match="transitive_closure_sha256"):
+            SpiceModelSpec(**model)
+    model.update(transitive_closure_files=["child.inc"], transitive_closure_sha256={"other.inc": "a" * 64})
+    with pytest.raises(ValidationError, match="transitive_closure_sha256"):
+        SpiceModelSpec(**model)
     assert bundle.spice_models[0].pin_binding_verified is True
     assert bundle.ibis_endpoints[0].pullup_r_on_ohm == pytest.approx(688.83)
     assert bundle.touchstones[0].measurement_topology == "two_port_series_thru"
@@ -508,6 +516,15 @@ CAVITY = dict(
 def test_enclosure_constraints(edit):
     with pytest.raises(ValidationError):
         EnclosureSpec(**(CAVITY | edit))
+
+
+@pytest.mark.parametrize("edit", [{"fan_velocity_mm_per_s": 100}, {"wall_emissivity_ppm": 1_000_001}])
+def test_board_ir_rejects_invalid_copied_enclosure(edit):
+    enclosure = EnclosureSpec(**CAVITY).model_copy(update=edit)
+    boundary = ThermalBoundarySpec().model_copy(update={"enclosure": enclosure})
+    board = _minimal_board().model_copy(update={"thermal_boundary": boundary})
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA.*enclosure"):
+        dumps_canonical_board_ir(board)
 
 
 def test_m3_canonical_bytes_and_m4_roundtrip():
@@ -556,10 +573,11 @@ def test_spice_reference_has_no_package_pin():
         SubcktPinBinding(**ref, package_pin_numbers=["5"])
 
 
-def test_operating_contract_integer_units_and_receipt():
+@pytest.fixture
+def operating_contract() -> OperatingContract:
     digest = "a" * 64
     citation = dict(source_kind="datasheet_pdf", reference="p1", rationale="3.3 V input")
-    contract = OperatingContract(
+    return OperatingContract(
         source_ref=dict(
             archive_relpath="demo.zip",
             archive_sha256=digest,
@@ -571,6 +589,14 @@ def test_operating_contract_integer_units_and_receipt():
         catalog_manifest_sha256=digest,
         voltage_regime="SELV_NO_BARRIER",
         voltage_domains=dict(voltage_regime="SELV_NO_BARRIER"),
+        supply_entry_evidence=dict(
+            input_refdes=["J1"], input_nets=["VCC"], max_source_voltage_mv=3300, evidence=citation
+        ),
+        isolation_boundary_review=dict(
+            slot_dispositions=[dict(slot_id=1, kind="mechanical_mounting", rationale="Mounting tab")],
+            component_dispositions=[dict(refdes="U1", role="non_isolating", rationale="Linear regulator")],
+            summary_rationale="Single 3.3 V domain",
+        ),
         component_bindings=[dict(refdes="U1", dissipation_uw=10, evidence=citation)],
         dielectric_overrides=[
             dict(layer_id=2, material="FR4", er_ppm=4_200_000, tan_delta_ppm=20_000, evidence=citation)
@@ -579,6 +605,121 @@ def test_operating_contract_integer_units_and_receipt():
         study_validations=[dict(study="thermal", target="U1", status="MISSING_EVIDENCE_HELD", detail="Tj")],
         notes=["0.5 W limit"],
     )
+
+
+def test_operating_contract_terminal_roundtrip(operating_contract):
+    data = operating_contract.model_dump()
+    data["terminals"] = [
+        dict(
+            terminal_group_id=i,
+            name=name,
+            component_id=component,
+            logical_pin_group_id=i,
+            net_id=net,
+            role=role,
+        )
+        for i, name, component, net, role in (
+            (1, "VIN", 1, 2, "source"),
+            (2, "VCC", 2, 2, "load"),
+            (3, "GND", 2, 1, "return"),
+            (4, "ANT", 2, 3, "rf_port"),
+        )
+    ]
+    data["dc_rails"] = [
+        dict(
+            rail_id="3v3",
+            supply_net_id=2,
+            return_net_id=1,
+            source_terminals=[1],
+            load_terminals=[2],
+            return_terminals=[3],
+            load_current_ua=100_000,
+            source_voltage_mv=3300,
+        )
+    ]
+    data["pdn_ports"] = [
+        dict(port_id="pdn", supply_net_id=2, return_net_id=1, pos_terminal=2, neg_terminal=3)
+    ]
+    data["rf_ports"] = [
+        dict(port_id="rf", feed_net_id=3, return_net_id=1, feed_terminal=4, return_terminal=3)
+    ]
+    contract = OperatingContract.model_validate(data)
+    assert OperatingContract.model_validate_json(contract.model_dump_json()) == contract
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("source_ref", "archive_relpath"), ""),
+        (("source_ref", "project_member"), ""),
+        (("source_ref", "scenario_id"), ""),
+        (("supply_entry_evidence", "evidence", "reference"), ""),
+        (("supply_entry_evidence", "evidence", "rationale"), ""),
+        (("supply_entry_evidence", "input_refdes"), []),
+        (("supply_entry_evidence", "input_nets"), []),
+        (("supply_entry_evidence", "input_refdes", 0), ""),
+        (("supply_entry_evidence", "input_nets", 0), ""),
+        (("isolation_boundary_review", "slot_dispositions", 0, "slot_id"), "1"),
+        (("isolation_boundary_review", "slot_dispositions", 0, "slot_id"), 0),
+        (("isolation_boundary_review", "slot_dispositions", 0, "rationale"), ""),
+        (("isolation_boundary_review", "component_dispositions", 0, "refdes"), ""),
+        (("isolation_boundary_review", "component_dispositions", 0, "rationale"), ""),
+        (("isolation_boundary_review", "summary_rationale"), ""),
+        (("dielectric_overrides", 0, "material"), ""),
+        (("component_bindings", 0, "refdes"), ""),
+        (("component_bindings", 0, "part_id"), ""),
+        (("study_validations", 0, "target"), ""),
+        (("study_validations", 0, "detail"), ""),
+    ],
+)
+def test_operating_contract_rejects_invalid_evidence(operating_contract, path, value):
+    data = operating_contract.model_dump()
+    parent = data
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    with pytest.raises(ValidationError) as exc:
+        OperatingContract.model_validate(data)
+    assert exc.value.errors()[0]["loc"] == path
+
+
+def test_operating_contract_voltage_consistency(operating_contract):
+    data = operating_contract.model_dump()
+    barrier = dict(
+        barrier_id=1,
+        domain_a_id=1,
+        domain_b_id=2,
+        min_clearance_nm=1_000_000,
+        min_creepage_nm=2_000_000,
+        min_dti_nm=500_000,
+        working_voltage_peak_mv=325_000,
+    )
+    domains = data["voltage_domains"]
+    populated = (([barrier], []), ([], [barrier]), ([barrier], [barrier]))
+    for outer, inner in populated:
+        data["galvanic_barriers"] = outer
+        domains["galvanic_barriers"] = inner
+        with pytest.raises(ValidationError, match="SELV_NO_BARRIER"):
+            OperatingContract.model_validate(data)
+    data["galvanic_barriers"] = []
+    domains["galvanic_barriers"] = []
+    data["voltage_regime"] = "BARRIER_RATED"
+    with pytest.raises(ValidationError, match="voltage_regime"):
+        OperatingContract.model_validate(data)
+    domains["voltage_regime"] = "BARRIER_RATED"
+    for outer, inner in populated:
+        data["galvanic_barriers"] = outer
+        domains["galvanic_barriers"] = inner
+        OperatingContract.model_validate(data)
+    data["galvanic_barriers"] = [barrier]
+    domains["galvanic_barriers"] = [barrier | {"min_clearance_nm": 2_000_000}]
+    with pytest.raises(ValidationError, match="galvanic_barriers"):
+        OperatingContract.model_validate(data)
+
+
+def test_operating_contract_integer_units_and_receipt(operating_contract):
+    contract = operating_contract
+    digest = "a" * 64
     assert OperatingContract.model_validate_json(contract.model_dump_json()) == contract
     assert contract.status == "draft"
     for key, value in (

@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from schemas.errors import (
     AssumptionViolation,
@@ -808,6 +808,17 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                     f"PDN port {pdn.port_id} references unknown decap component_id {cid}",
                     context={"port_id": pdn.port_id, "component_id": cid},
                 )
+
+    if board.thermal_boundary is not None and board.thermal_boundary.enclosure is not None:
+        # Validate raw fields because model_copy(update=...) bypasses field and cavity checks.
+        try:
+            EnclosureSpec.model_validate(dict(board.thermal_boundary.enclosure))
+        except ValidationError as exc:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Invalid thermal enclosure: {exc}",
+                context={"hypothesis": HypothesisId.H04.value},
+            ) from exc
 
     for rf in board.contract.rf_ports:
         if rf.feed_net_id not in net_ids or rf.return_net_id not in net_ids:
