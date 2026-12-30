@@ -30,7 +30,7 @@ from schemas.field_model import (
 )
 from schemas.tokens import DcConductanceModel, Deterministic3DFieldModel, QualifiedFieldModel
 from . import pdn_palace_3d, roi_crop, thermal_2d
-from .dc_2d import solve_rail
+from .dc_2d import heat_cells, solve_rail, solve_rail_group
 from .gmsh_mesher import backend
 from .pdn_palace_3d import extract_pdn_ports
 from .rf_openems_3d import extract_rf_ports
@@ -263,15 +263,45 @@ def _thermal_crop(board, canonical, power) -> CropBoxNm | None:
     return crop
 
 
-def _thermal(board, canonical, mode, state, rails):
+def _rail_groups(pending, passes):
+    """Keep disjoint solves independent. One-pass results cannot be VERIFIED."""
+    by_net = defaultdict(list)
+    if passes > 1:
+        for rid, (rail, _) in pending.items():
+            for n in {rail.supply_net_id, rail.return_net_id}:
+                by_net[n].append(rid)
+    seen = set()
+    for rid in sorted(pending):
+        if rid in seen:
+            continue
+        stack = [rid]
+        group = []
+        while stack:
+            key = stack.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            group.append(key)
+            rail, _ = pending[key]
+            for n in (rail.supply_net_id, rail.return_net_id):
+                stack.extend(by_net.pop(n, ()))
+        yield [pending[key] for key in sorted(group)]
+
+
+def _thermal(board, canonical, mode, state, rails, superposed):
     if board.contract.thermal is None:
         return None
     power = state.device_power_map_w if state and state.device_power_map_w else None
     heat = None
     if board.contract.thermal.couple_dc_joule_heat:
-        heat = [
-            cell for row in rails if row.verdict != Verdict.SKIPPED for cell in row.spatial_joule_heat_map
-        ]
+        # An empty simultaneous map can mean exact cancellation.
+        heat = (
+            superposed
+            if superposed is not None
+            else [
+                cell for row in rails if row.verdict != Verdict.SKIPPED for cell in row.spatial_joule_heat_map
+            ]
+        )
         if not heat and not any(row.adaptive_passes for row in rails):
             heat = state.spatial_joule_heat_map if state else None
     kwargs = dict(fidelity_mode=mode, device_power_map_w=power, spatial_joule_heat_map=heat)
@@ -343,7 +373,8 @@ def extract_fields(
     contracts = board.contract.dc_rails
     if len(lookup) != len(statuses) or len({r.rail_id for r in contracts}) != len(contracts):
         raise AssumptionViolation(HypothesisId.H09, "Duplicate rail ID")
-    rows = []
+    results = {}
+    pending = {}
     for rail in contracts:
         status = lookup.get(rail.rail_id)
         if status is None or (status.supply_net_id, status.return_net_id) != (
@@ -376,19 +407,39 @@ def extract_fields(
         elif status.verdict != Verdict.VERIFIED:
             row = DcRailExtraction(**base, verdict=Verdict.INCONCLUSIVE, notes=["Connectivity unverified"])
         else:
-            row = solve_rail(
-                board,
-                canonical,
-                rail,
-                passes=adaptive_max_passes,
-                tol=convergence_tol,
-                base=base,
-                coupled_state=coupled_state,
+            pending[rail.rail_id] = rail, base
+            continue
+        results[rail.rail_id] = row
+
+    options = dict(passes=adaptive_max_passes, tol=convergence_tol, coupled_state=coupled_state)
+    combined = defaultdict(float)
+    cross_terms = []
+    singles = []
+    total_elements = 0
+    for group in _rail_groups(pending, adaptive_max_passes):
+        if len(group) == 1:
+            rail, base = group[0]
+            row = solve_rail(board, canonical, rail, base=base, **options)
+            results[rail.rail_id] = row
+            singles.append(row)
+            total_elements += row.mesh_element_count
+        else:
+            solved_group, cross, elements = solve_rail_group(
+                board, canonical, group, combined=combined, **options
             )
-        rows.append(row)
+            results.update((row.rail_id, row) for row in solved_group)
+            cross_terms.append(cross)
+            total_elements += elements
+    superposed = None
+    if cross_terms:
+        for row in singles:
+            for cell in row.spatial_joule_heat_map:
+                combined[cell.layer_id, cell.x_nm, cell.y_nm] += cell.power_w
+        superposed = heat_cells(combined)
+    rows = [results[rail.rail_id] for rail in contracts]
     verified = sum(r.verdict == Verdict.VERIFIED for r in rows)
     skipped = sum(r.verdict == Verdict.SKIPPED for r in rows)
-    thermal = _thermal(board, canonical, _mode("thermal"), coupled_state, rows)
+    thermal = _thermal(board, canonical, _mode("thermal"), coupled_state, rows, superposed)
     connectivity = _Connectivity(board, canonical, build_facts.connectivity)
     si = _dispatch(board, canonical, "si_routes", _mode("si"), extract_si_lines, connectivity)
     pdn = _dispatch(board, canonical, "pdn_ports", _mode("pi"), extract_pdn_ports, connectivity)
@@ -411,7 +462,7 @@ def extract_fields(
     solved = any(r.adaptive_passes for r in rows)
     diagnostics = ExtractionDiagnostics(
         mesher_backend=backend() if solved else "unused",
-        total_mesh_elements=sum(r.mesh_element_count for r in rows),
+        total_mesh_elements=total_elements,
         max_kcl_residual=kcl,
         max_joule_residual=max((r.joule_residual or 0.0 for r in rows), default=0.0),
         converged_rails=verified,
@@ -434,6 +485,8 @@ def extract_fields(
         if solved
         else None,
         dc_rails=rows,
+        multi_rail_superposed_heat_map=superposed or [],
+        multi_rail_cross_term_power_w=math.fsum(cross_terms),
         diagnostics=diagnostics,
         overall_verdict=verdict,
     )
