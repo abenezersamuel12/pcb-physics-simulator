@@ -1,5 +1,6 @@
 """Differential plane estimates and single-loop Palace static extraction."""
 
+from itertools import combinations
 import json
 import math
 import os
@@ -582,64 +583,114 @@ def _port(pads, z, metal, *, exact=None, vias=()):
     return closure, drive, direction
 
 
-def _contact_lines(contacts):
-    """Group contacts by supporting line, including disjoint collinear spans."""
-    groups = []
-    for contact in contacts:
-        _check(contact.length > 0, "Underflow in Palace foil contact length")
-        ends = set(contact.coords)
-        for points in groups:
-            if sh.MultiPoint(sorted(points | ends)).convex_hull.geom_type == "LineString":
-                points.update(ends)
+def _contact_lines(contacts, tol=1e-6):
+    """Group straight spans, using the longest baseline to test all endpoints."""
+
+    def baseline(points):
+        return max(combinations(points, 2), key=lambda pair: math.dist(*pair))
+
+    groups = sorted(sorted(c.coords) for c in contacts)
+    # Restart after a merge: a longer baseline can make another group fit.
+    while True:
+        for i, j in combinations(range(len(groups)), 2):
+            points = sorted(set(groups[i]) | set(groups[j]))
+            a, b = baseline(points)
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            limit = tol * math.hypot(dx, dy)
+            if all(abs(dx * (y - a[1]) - dy * (x - a[0])) <= limit for x, y in points):
+                groups[i] = points
+                del groups[j]
                 break
         else:
-            groups.append(ends)
-    # Lexicographic order runs along each straight line, including verticals.
-    return sorted(sorted(points) for points in groups)
+            return sorted(baseline(points) for points in groups)
 
 
-def _foil_cut(part, points, tol):
+def _foil_cut(part, points):
     xmin, ymin, xmax, ymax = part.bounds
-    (x0, y0), (x1, y1) = points[0], points[-1]
+    (x0, y0), (x1, y1) = points
     margin = max(1.0, 0.01 * max(xmax - xmin, ymax - ymin))
     if x0 == x1:
         return sh.LineString([(x0, ymin - margin), (x0, ymax + margin)])
     if y0 == y1:
         return sh.LineString([(xmin - margin, y0), (xmax + margin, y0)])
 
-    scale = 2.0 * (math.hypot(xmax - xmin, ymax - ymin) + 1.0) / math.dist(points[0], points[-1])
-    _check(math.isfinite(scale), "Non-finite Palace foil cut scale")
+    dist = math.dist(*points)
+    ux, uy = (x1 - x0) / dist, (y1 - y0) / dist
     mx, my = (x0 + x1) / 2, (y0 + y1) / 2
-    dx, dy = (x1 - x0) * scale, (y1 - y0) * scale
-    # Preserve non-dyadic contacts exactly without adding sub-nm edges at a rim.
-    rim = part.boundary
-    interior = [p for p in points if rim.distance(sh.Point(p)) >= 1.0]
-    cut = sh.LineString([(mx - dx, my - dy), *interior, (mx + dx, my + dy)])
-    # An extension through a corner can miss it by a few ULPs.
-    return sh.snap(cut, rim, tol)
+    half = 2.0 * (math.hypot(xmax - xmin, ymax - ymin) + 1.0)
+    return sh.LineString([(mx - half * ux, my - half * uy), (mx + half * ux, my + half * uy)])
 
 
-def _split_foil(part, contacts):
-    tol = 32 * math.ulp(max(map(abs, part.bounds)))
-    cuts = [_foil_cut(part, points, tol) for points in _contact_lines(contacts)]
-    # Node both cuts and the foil boundary together, even in hole-free regions.
-    faces = list(split(part, sh.MultiLineString(cuts)).geoms)
+def _trim_corner_roundoff(cut, bounds, roundoff):
+    # Extending a diagonal can move its intersection a few ULPs off a box
+    # corner. End the cut there to avoid a microscopic exterior edge. Never
+    # insert intermediate vertices or move a cut towards a hole.
+    a, b = cut.coords
+    if a[0] == b[0] or a[1] == b[1]:
+        return cut
+    xmin, ymin, xmax, ymax = bounds
+    if a[1] > b[1]:
+        ymin, ymax = ymax, ymin
+    left, right = (xmin, ymin), (xmax, ymax)
+    return sh.LineString(
+        [
+            left if cut.distance(sh.Point(left)) <= roundoff else a,
+            right if cut.distance(sh.Point(right)) <= roundoff else b,
+        ]
+    )
+
+
+def _check_foil_coverage(part, faces, tol):
+    """Require a conformal partition with no missing copper."""
     _check(
         all(p.geom_type == "Polygon" and p.is_valid and p.area > 0 for p in faces),
         "Invalid Palace foil face",
     )
+    _check(sh.coverage_is_valid(faces), "Missing or nonconformal Palace foil split")
+    # A valid coverage can still omit a polygon discarded by the splitter.
+    try:
+        merged = sh.coverage_union_all(faces)
+    except sh.errors.GEOSException:
+        merged = sh.unary_union(faces)
+    if not merged.equals(part):
+        # A new intersection on an oblique rim may round off the edge.
+        # It must not erase an existing corner, disconnect copper or open a hole.
+        _check(
+            isinstance(merged, sh.Polygon)
+            and len(merged.interiors) == len(part.interiors)
+            and set(map(tuple, sh.get_coordinates(part))) <= set(map(tuple, sh.get_coordinates(merged)))
+            and part.symmetric_difference(merged).area <= max(1e-12, 1e-4 * tol * part.length),
+            "Palace foil split changed copper area",
+        )
+    _check(len(faces) > 1, "Missing Palace foil split")
     _check(
-        math.isclose(math.fsum(p.area for p in faces), part.area, rel_tol=1e-9, abs_tol=1e-6),
-        "Palace foil split changed copper area",
+        all(2.0 * p.area / p.length > max(1e-6, 4.0 * tol) for p in faces),
+        "Palace foil split created a sliver",
     )
-    _check(all(p.area > 1e-9 * part.area for p in faces), "Palace foil split created a sliver")
-    _check(len(faces) > 1 and sh.coverage_is_valid(faces), "Missing or nonconformal Palace foil split")
+
+
+def _split_foil(part, contacts):
+    scale = max(1.0, max(map(abs, part.bounds)))
+    tol = max(1e-6, 64.0 * math.ulp(scale))
+    _check(all(c.length > 0 for c in contacts), "Underflow in Palace foil contact length")
+    rim = part.boundary.buffer(tol)
+    active = [c for c in contacts if not rim.covers(c)]
+    if not active:
+        return [part.normalize()]
+    cuts = [
+        _trim_corner_roundoff(_foil_cut(part, points), part.bounds, 4.0 * math.ulp(scale))
+        for points in _contact_lines(active, tol)
+    ]
+    # Node both cuts and the foil boundary together, even in hole-free regions.
+    faces = list(split(part, sh.MultiLineString(cuts)).geoms)
+    _check_foil_coverage(part, faces, tol)
+
+    # GEOS can return an empty buffer for the noded network at nm scale.
+    # Subtract each boundary buffer to check the union for every contact.
+    uncovered = active
     for face in faces:
-        for contact in contacts:
-            # An angled intersection rounded to a double may lie just off the
-            # mathematical line. Only allow that roundoff at the face boundary.
-            if face.relate_pattern(contact, "T********"):
-                _check(face.buffer(-tol).disjoint(contact), "Embedded Palace foil contact")
+        uncovered = sh.difference(uncovered, face.boundary.buffer(tol))
+    _check(sh.is_empty(uncovered).all(), "Embedded or uncovered Palace foil contact")
     return sh.normalize(sh.GeometryCollection(faces)).geoms
 
 

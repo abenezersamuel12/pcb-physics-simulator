@@ -1,6 +1,6 @@
 """Port contacts on perforated Palace conductor sheets."""
 
-from itertools import combinations, pairwise
+from itertools import combinations, pairwise, permutations
 import math
 import random
 
@@ -23,11 +23,14 @@ def bridge(contact):
 
 
 def assert_partition(foil, faces, contacts=()):
-    assert all(isinstance(f, sh.Polygon) and f.is_valid and f.area > 1e-9 * foil.area for f in faces)
+    tol = max(1e-6, 64 * math.ulp(max(1.0, *map(abs, foil.bounds))))
+    assert all(isinstance(f, sh.Polygon) and f.is_valid and f.area > 0 for f in faces)
+    assert all(2 * f.area / f.length > 4 * tol for f in faces)
     assert math.fsum(f.area for f in faces) == pytest.approx(foil.area, rel=0, abs=2 * math.ulp(foil.area))
     assert sh.union_all(faces).equals(foil)
     assert all(a.intersection(b).area == 0 for a, b in combinations(faces, 2))
     assert sh.coverage_is_valid(faces)  # Shared edges must have matching vertices.
+    assert sh.coverage_union_all(faces).equals(foil)
     for contact in contacts:
         assert sum(face.boundary.covers(contact) for face in faces) == 2
         assert all(face.relate_pattern(contact, "F********") for face in faces)
@@ -37,6 +40,20 @@ def split_both_orders(foil, contacts):
     bridges = [bridge(c) for c in contacts]
     faces = list(_foil_faces(foil, 0, bridges))
     assert [f.wkb for f in faces] == [f.wkb for f in _foil_faces(foil, 0, bridges[::-1])]
+    return faces
+
+
+def assert_single_seam(foil, contacts):
+    groups = pdn._contact_lines(contacts)
+    assert len(groups) == 1
+    assert len(groups[0]) == 2
+    faces = split_both_orders(foil, contacts)
+    assert len(faces) == 2
+    assert_partition(foil, faces)
+    # A straight cut need not contain the rounded contact coordinates exactly.
+    seam = faces[0].boundary.intersection(faces[1].boundary)
+    assert isinstance(seam, sh.LineString) and len(seam.coords) == 2
+    assert all(seam.buffer(1e-6).covers(c) for c in contacts)
     return faces
 
 
@@ -124,6 +141,7 @@ def test_asymmetric_crossing_nodes_all_four_faces():
 @pytest.mark.parametrize(
     "size, first, second",
     [
+        (12, [(1, 1 / 3), (4, 4 / 3)], [(7, 7 / 3), (10, 10 / 3)]),
         (12, [(1, 1), (4, 2)], [(7, 3), (10, 4)]),
         (12, [(1, 1), (4, 3)], [(7, 5), (10, 7)]),
         (12, [(1, 1), (7, 3)], [(10, 4), (4, 2)]),
@@ -133,12 +151,143 @@ def test_asymmetric_crossing_nodes_all_four_faces():
 def test_collinear_contacts_share_one_continuous_cut(size, first, second):
     foil = sh.box(0, 0, size, size) - sh.box(1, size - 3, 2, size - 2)
     contacts = [sh.LineString(first), sh.LineString(second)]
-    faces = split_both_orders(foil, contacts)
-    assert len(faces) == 2
-    span = sh.LineString([min(first + second), max(first + second)])
-    assert_partition(foil, faces, [*contacts, span])
+    faces = assert_single_seam(foil, contacts)
     if size == 1e8:
         assert_no_short_edges(faces)
+
+
+def test_rotated_collinear_contacts():
+    foil = sh.box(0, 0, 1e8, 1e8) - sh.box(1e7, 8e7, 2e7, 9e7)
+
+    def point(t):
+        return 2e7 + t * math.cos(0.7), 2e7 + t * math.sin(0.7)
+
+    contacts = [sh.LineString([point(a), point(b)]) for a, b in [(0, 5e6), (3e7, 3.5e7)]]
+    assert_single_seam(foil, contacts)
+
+
+def test_collinear_groups_reconsidered_after_merge():
+    # The first two spans disagree by more than tol on their own baseline.
+    # Adding the long third span puts all endpoints within tol of y = 5.
+    contacts = [
+        sh.LineString([(1, 5), (2, 5 + 0.9e-6)]),
+        sh.LineString([(3, 5 - 0.9e-6), (4, 5 + 0.9e-6)]),
+        sh.LineString([(8, 5), (11, 5)]),
+    ]
+    for order in permutations(contacts):
+        assert pdn._contact_lines(order) == [((1, 5), (11, 5))]
+    assert_single_seam(sh.box(0, 0, 12, 12) - sh.box(1, 8, 3, 10), contacts)
+
+
+def interpolated_contacts(section):
+    return [
+        sh.LineString([section.interpolate(t, normalized=True) for t in interval])
+        for interval in [(0.1, 0.25), (0.65, 0.85)]
+    ]
+
+
+def test_random_interpolated_collinear_pairs():
+    rng = random.Random(42)
+    foil = sh.box(0, 0, 1e8, 1e8) - sh.box(1e7, 8e7, 2e7, 9e7)
+    for _ in range(100):
+        section = sh.LineString(
+            [(rng.uniform(1e6, 3e7), rng.uniform(1e6, 3e7)), (rng.uniform(7e7, 9e7), rng.uniform(3e7, 9e7))]
+        )
+        assert_single_seam(foil, interpolated_contacts(section))
+
+
+def test_dropped_interpolated_slivers_fail_h10(monkeypatch):
+    foil = (sh.box(0, 0, 1e8, 1e8) - sh.box(1e7, 8e7, 2e7, 9e7)).normalize()
+    contacts = interpolated_contacts(sh.LineString([(1e6, 1e6), (9e7, 3e7)]))
+    assert_single_seam(foil, contacts)
+
+    # Replay the two separate extensions from 5ad5951. GEOS drops two thin
+    # polygons because their representative points round onto the outer rim.
+    cuts = sh.MultiLineString(
+        [
+            [
+                (-252351363.21822548, -81552691.38571392),
+                *contacts[0].coords,
+                (285501363.2182255, 93702691.38571392),
+            ],
+            [
+                (-201176363.21822554, -64877691.38571392),
+                *contacts[1].coords,
+                (336676363.21822554, 110377691.38571392),
+            ],
+        ]
+    )
+    damaged = pdn.split(foil, cuts)
+    assert sh.coverage_is_valid(damaged.geoms)
+    assert foil.symmetric_difference(sh.coverage_union_all(damaged.geoms)).area == 0.234375
+    monkeypatch.setattr(pdn, "split", lambda part, cuts: damaged)
+    with pytest.raises(AssumptionViolation, match="area") as exc:
+        list(_foil_faces(foil, 0, [bridge(c) for c in contacts]))
+    assert exc.value.hypothesis_id == HypothesisId.H10
+
+
+@pytest.mark.parametrize("width", [2e7, 0.05 / math.ulp(5e7)])
+def test_dropped_cap_on_short_arm_of_u_fails_h10(width):
+    foil = (
+        sh.box(0, 0, 1e8, 1e8)
+        - sh.box(width, 2e7, 8e7, 1e8)
+        - sh.box(0, 5e7, width, 1e8)
+        - sh.box(1e7, 1e7, 1.5e7, 1.5e7)
+    ).normalize()
+    y = math.nextafter(5e7, 0)
+    contact = sh.LineString([(8.5e7, y), (9.5e7, y)])
+    faces = list(pdn.split(foil, sh.LineString([(-1e6, y), (1.01e8, y)])).geoms)
+    assert len(faces) == 2 and sh.coverage_is_valid(faces)
+    assert all(p.boundary.covers(contact) for p in faces)
+    assert foil.symmetric_difference(sh.coverage_union_all(faces)).area == width * math.ulp(5e7)
+    with pytest.raises(AssumptionViolation, match="area") as exc:
+        list(_foil_faces(foil, 0, [bridge(contact)]))
+    assert exc.value.hypothesis_id == HypothesisId.H10
+
+
+def test_intersection_roundoff_on_oblique_rim():
+    foil = sh.Polygon([(0, 0), (12, 0), (0, 10)]) - sh.box(1, 6, 2, 7)
+    contact = sh.LineString([(1, 4.01), (4, 4.01)])
+    faces = list(_foil_faces(foil, 0, [bridge(contact)]))
+    assert len(faces) == 2 and sh.coverage_is_valid(faces)
+    assert all(p.boundary.covers(contact) for p in faces)
+    assert foil.symmetric_difference(sh.coverage_union_all(faces)).area <= math.ulp(foil.area)
+
+
+def test_contact_endpoints_alone_do_not_prove_seam_coverage(foil, monkeypatch):
+    contact = sh.LineString([(1, 6), (11, 6)])
+    bent = sh.LineString([(0, 6), (4, 6), (6, 7), (8, 6), (12, 6)])
+    result = pdn.split(foil, bent)
+    assert_partition(foil, list(result.geoms))
+    assert all(face.boundary.covers(contact.boundary) for face in result.geoms)
+    monkeypatch.setattr(pdn, "split", lambda part, cuts: result)
+    with pytest.raises(AssumptionViolation, match="uncovered") as exc:
+        list(_foil_faces(foil, 0, [bridge(contact)]))
+    assert exc.value.hypothesis_id == HypothesisId.H10
+
+
+@pytest.mark.parametrize(
+    "spans, expected",
+    [
+        ([[(5e7, 2000), (8e7, 2000)], [(2000, 5e7), (2000, 5.1e7)]], sh.box(0, 0, 2000, 2000)),
+        ([[(500, 2500), (2500, 500)]], sh.Polygon([(0, 0), (0, 3000), (3000, 0)])),
+    ],
+)
+def test_small_corner_faces_survive(spans, expected):
+    foil = sh.box(0, 0, 1e8, 1e8) - sh.box(1e6, 8e6, 2e6, 9e6)
+    contacts = [sh.LineString(span) for span in spans]
+    faces = split_both_orders(foil, contacts)
+    assert_partition(foil, faces, contacts)
+    assert min(faces, key=lambda p: p.area).equals(expected)
+
+
+def test_500_nm_tab_cap_survives():
+    tab = sh.box(1e7, 2e7 - 1000, 1e7 + 500, 2e7)
+    foil = (sh.box(0, 0, 2e7, 2e7 - 1000) | tab) - sh.box(1e6, 8e6, 2e6, 9e6)
+    contact = sh.LineString([(1e7 + 100, 2e7 - 500), (1e7 + 400, 2e7 - 500)])
+    faces = list(_foil_faces(foil, 0, [bridge(contact)]))
+    assert_partition(foil, faces, [contact])
+    assert min(faces, key=lambda p: p.area).equals(sh.box(1e7, 2e7 - 500, 1e7 + 500, 2e7))
 
 
 def test_random_crossing_contacts_nm():
@@ -172,7 +321,10 @@ def test_underflowing_contact_fails_loudly(foil):
 
 def test_tiny_diagonal_reaches_both_corners():
     foil = sh.box(0, 0, 1e8, 2e8) - sh.box(1e7, 15e7, 2e7, 16e7)
-    contact = sh.LineString([(0, 0), (1e-10, 2e-10)])
+    corner = sh.LineString([(0, 0), (1e-10, 2e-10)])
+    assert list(_foil_faces(foil, 0, [bridge(corner)])) == [foil.normalize()]
+    # Keep the tiny span in the interior, outside the corner's tolerance band.
+    contact = sh.LineString([(1e-4, 2e-4), (1e-4 + 1e-10, 2e-4 + 2e-10)])
     faces = list(_foil_faces(foil, 0, [bridge(contact)]))
     assert len(faces) == 2
     assert_partition(foil, faces, [contact, sh.LineString([(0, 0), (1e8, 2e8)])])
@@ -188,6 +340,23 @@ def test_endpoint_one_ulp_inside_diagonal_rim(start):
     assert_partition(foil, faces)
     assert_no_short_edges(faces)
     assert all(face.boundary.buffer(1e-7).covers(contact) for face in faces)
+
+
+def test_whole_contact_one_ulp_inside_diagonal_rim_is_already_a_seam():
+    foil = sh.Polygon([(0, 0), (8e6, 0), (0, 8e6)]) - sh.box(1e6, 4e6, 2e6, 5e6)
+    contact = sh.LineString([(2e6, math.nextafter(6e6, 0)), (6e6, math.nextafter(2e6, 0))])
+    assert foil.contains(contact)
+    assert list(_foil_faces(foil, 0, [bridge(contact)])) == [foil.normalize()]
+
+
+def test_cut_stays_straight_past_nearby_hole_vertex():
+    foil = sh.box(0, 0, 1e8, 1e8) - sh.box(5e7, 5e7, 6e7, 6e7)
+    offset = 0.4 * 1e-6
+    contact = sh.LineString([(4e7, 6e7 - offset), (6e7, 4e7 - offset)])
+    faces = assert_single_seam(foil, [contact])
+    seam = faces[0].boundary.intersection(faces[1].boundary)
+    assert seam.distance(sh.Point(5e7, 5e7)) == pytest.approx(offset / math.sqrt(2), abs=3e-8)
+    assert sum(len(p.interiors) for p in faces) == 1
 
 
 @pytest.mark.parametrize("ends", [[(1, 11), (3, 9)], [(1, 7), (3, 7)], [(1, 1), (3, 3)]])
