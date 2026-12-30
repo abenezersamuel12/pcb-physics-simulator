@@ -25,15 +25,55 @@ class SourceProvenance(StrictSchemaModel):
     license_notes: str = ""
 
 
+class PackagePinSpec(StrictSchemaModel):
+    """Explicit physical package pinout entry extracted visually from OEM PDF."""
+
+    pin_number: str = Field(min_length=1)
+    pin_name: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    unit_index: int = Field(default=1, ge=1)
+
+
+class SubcktPinBinding(StrictSchemaModel):
+    """Verified binding between one SPICE subcircuit/model terminal and physical package pins."""
+
+    subckt_terminal: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    package_pin_numbers: list[str] = Field(default_factory=list)
+    unit_index: int = Field(default=1, ge=1)
+
+
 class DatasheetSpec(StrictSchemaModel):
     """Method B2 extracted datasheet specs (NO board-coupled R_theta_JA allowed)."""
 
     pdf_provenance: SourceProvenance
     package_name: str = Field(min_length=1)
     extraction_method: Literal["method_b2_hybrid_vision", "manual_verified", "structured_text_routed"]
+    document_kind: Literal[
+        "datasheet",
+        "hardware_design_guide",
+        "migration_guide",
+        "mechanical_drawing",
+        "application_note",
+        "other",
+    ] = "datasheet"
     pages_routed: list[int] = Field(default_factory=list)
     total_pages: int = Field(ge=1)
-    pin_count: int = Field(ge=1)
+    pin_count: int | None = Field(default=None, ge=1)
+    pinout: list[PackagePinSpec] = Field(default_factory=list)
+    engineering_notes: list[str] = Field(default_factory=list)
+    dielectric_class: Literal[
+        "C0G_NP0",
+        "X5R",
+        "X7R",
+        "X7S",
+        "Y5V",
+        "polymer",
+        "tantalum",
+        "electrolytic",
+        "film",
+        "na",
+    ] = "na"
     height_nm: int | None = Field(default=None, ge=0)
     body_length_nm: int | None = Field(default=None, gt=0)
     body_width_nm: int | None = Field(default=None, gt=0)
@@ -61,6 +101,9 @@ class SpiceModelSpec(StrictSchemaModel):
 
     model_provenance: SourceProvenance
     subckt_name: str = Field(min_length=1)
+    subckt_terminals: list[str] = Field(default_factory=list)
+    pin_bindings: list[SubcktPinBinding] = Field(default_factory=list)
+    pin_binding_verified: bool = False
     transitive_closure_files: list[str] = Field(default_factory=list)
     security_scan_passed: bool
     security_flags: list[str] = Field(default_factory=list)
@@ -88,6 +131,13 @@ class IbisEndpointSpec(StrictSchemaModel):
     ibischk_warnings: int = Field(ge=0)
     power_clamp_vcc_minus_vpin_verified: bool
     load_line_r_on_ohm: float | None = Field(default=None, gt=0.0)
+    pullup_r_on_ohm: float | None = Field(default=None, gt=0.0)
+    pulldown_r_on_ohm: float | None = Field(default=None, gt=0.0)
+    r_pkg_ohm: float | None = Field(default=None, ge=0.0)
+    l_pkg_h: float | None = Field(default=None, ge=0.0)
+    c_pkg_f: float | None = Field(default=None, ge=0.0)
+    t_rise_s: float | None = Field(default=None, gt=0.0)
+    t_fall_s: float | None = Field(default=None, gt=0.0)
     c_comp_f: float | None = Field(default=None, gt=0.0)
     vi_vt_consistency_passed: bool
     verdict: StrictVerdict
@@ -102,6 +152,27 @@ class TouchstoneSpec(StrictSchemaModel):
     freq_count: int = Field(ge=1)
     freq_min_hz: float = Field(ge=0.0)
     freq_max_hz: float = Field(gt=0.0)
+    measurement_topology: Literal[
+        "one_port",
+        "two_port_series_thru",
+        "two_port_shunt_thru",
+        "multi_port_coupled",
+        "unspecified",
+    ] = "unspecified"
+    dc_bias_v: float | None = None
+    temp_c: float | None = None
+    dielectric_class: Literal[
+        "C0G_NP0",
+        "X5R",
+        "X7R",
+        "X7S",
+        "Y5V",
+        "polymer",
+        "tantalum",
+        "electrolytic",
+        "film",
+        "na",
+    ] = "na"
     utf8_comment_hygiene_ok: bool
     kurokawa_max_sv: float = Field(ge=0.0)
     kurokawa_passive: bool
@@ -124,7 +195,10 @@ class PartBundle(StrictSchemaModel):
     spice_models: list[SpiceModelSpec] = Field(default_factory=list)
     ibis_endpoints: list[IbisEndpointSpec] = Field(default_factory=list)
     touchstones: list[TouchstoneSpec] = Field(default_factory=list)
+    package_pin_map: list[PackagePinSpec] = Field(default_factory=list)
     logical_pin_groups: dict[str, list[str]] = Field(default_factory=dict)
+    engineering_notes: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
     overall_verdict: StrictVerdict
     notes: list[str] = Field(default_factory=list)
 

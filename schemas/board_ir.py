@@ -55,6 +55,10 @@ class LayerSpec(StrictSchemaModel):
     er_ppm: int | None = Field(default=None, gt=0)
     tan_delta_ppm: int | None = Field(default=None, ge=0)
     copper_rho_pohm_m: int | None = Field(default=None, gt=0)
+    k_xy_mw_per_mk: int | None = Field(default=None, gt=0)
+    k_z_mw_per_mk: int | None = Field(default=None, gt=0)
+    volumetric_heat_capacity_j_per_m3k: int | None = Field(default=None, gt=0)
+    copper_roughness_rms_nm: int | None = Field(default=None, ge=0)
 
 
 class StackupSpec(StrictSchemaModel):
@@ -63,6 +67,10 @@ class StackupSpec(StrictSchemaModel):
     layers: list[LayerSpec] = Field(min_length=1)
     plating_thickness_nm: int = Field(default=25_000, gt=0)
     default_copper_rho_pohm_m: int = Field(default=17_240, gt=0)
+    copper_rho_ref_temp_mk: int = Field(default=293_150, gt=100_000, lt=500_000)
+    copper_tcr_ppm_per_k: int = Field(default=3_930, ge=0)
+    via_plating_rho_pohm_m: int | None = Field(default=None, gt=0)
+    board_tg_mk: int | None = Field(default=None, gt=273_150, lt=600_000)
     ambient_temp_mk: int = Field(default=298_150, gt=0)
     provenance: StrictProvenanceTier = ProvenanceTier.VENDOR_VERIFIED
 
@@ -200,6 +208,8 @@ class PadSpec(StrictSchemaModel):
     width_nm: int = Field(gt=0)
     height_nm: int = Field(gt=0)
     rotation_mdeg: int = 0
+    corner_radius_nm: int | None = Field(default=None, ge=0)
+    die_length_nm: int | None = Field(default=None, ge=0)
     polygon: list[PointNm] = Field(default_factory=list)
     drill_id: int | None = Field(default=None, ge=1)
     is_thermal_pad: bool = False
@@ -220,6 +230,7 @@ class ComponentInstance(StrictSchemaModel):
     height_nm: int = Field(default=0, ge=0)
     is_tht: bool = False
     is_shield: bool = False
+    is_conductive_floating_body: bool = False
     is_ceramic_patch_antenna: bool = False
     pads: list[PadSpec] = Field(default_factory=list)
     dissipation_uw: int = Field(default=0, ge=0)
@@ -228,6 +239,7 @@ class ComponentInstance(StrictSchemaModel):
     r_theta_jc_top_mk_per_w: int | None = Field(default=None, gt=0)
     tj_max_mk: int | None = Field(default=None, gt=273_150, lt=600_000)
     power_temp_coeff_ppm_per_k: int = 0
+    power_temp_ref_mk: int = Field(default=298_150, gt=100_000, lt=500_000)
     thermal_capacitance_uj_per_k: int | None = Field(default=None, gt=0)
     thermal_pad_group_id: int | None = Field(default=None, ge=1)
     has_soldermask_opening: bool = False
@@ -267,6 +279,7 @@ class TerminalGroupSpec(StrictSchemaModel):
         "si_driver",
         "si_receiver",
     ]
+    launch_layer_id: int | None = Field(default=None, ge=1)
 
 
 class SensePairSpec(StrictSchemaModel):
@@ -286,6 +299,8 @@ class DcRailContract(StrictSchemaModel):
     source_terminals: list[int] = Field(min_length=1)
     load_terminals: list[int] = Field(min_length=1)
     return_terminals: list[int] = Field(min_length=1)
+    return_source_terminals: list[int] = Field(default_factory=list)
+    return_load_terminals: list[int] = Field(default_factory=list)
     sense_pairs: list[SensePairSpec] = Field(default_factory=list)
     load_current_ua: int = Field(gt=0)
     source_voltage_mv: int
@@ -431,6 +446,10 @@ class KeepoutRegion(StrictSchemaModel):
     layer_ids: list[int] = Field(min_length=1)
     polygon: list[PointNm] = Field(min_length=3)
     kind: Literal["rf_keepout", "mechanical_keepout", "crystal_keepout", "copper_keepout"]
+    prohibited_primitives: list[Literal["tracks", "vias", "pads", "copperpour", "footprints"]] = Field(
+        default_factory=list
+    )
+    reference_net_ids: list[int] = Field(default_factory=list)
     requires_ground_plane: bool = False
     exempt_owner_launch_pads: bool = True
 
@@ -445,6 +464,7 @@ class FabRuleDeck(StrictSchemaModel):
     min_drill_spacing_nm: int = Field(default=250_000, gt=0)
     min_annular_ring_nm: int = Field(default=75_000, gt=0)
     min_mask_dam_nm: int = Field(default=75_000, gt=0)
+    soldermask_expansion_per_side_nm: int = Field(default=0, ge=0)
     min_slot_groove_width_nm: int = Field(default=1_000_000, gt=0)
     allow_floating_copper_stubs: bool = False
 
@@ -653,9 +673,30 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                 f"Terminal {term.terminal_group_id} references unknown net_id {term.net_id}",
                 context={"terminal_group_id": term.terminal_group_id},
             )
+        if term.launch_layer_id is not None and term.launch_layer_id not in copper_layer_ids:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Terminal {term.terminal_group_id} references non-copper launch_layer_id {term.launch_layer_id}",
+                context={"terminal_group_id": term.terminal_group_id},
+            )
+
+    for ko in board.keepouts:
+        for ref_nid in ko.reference_net_ids:
+            if ref_nid not in net_ids:
+                raise CandidateViolation(
+                    CandidateViolationCode.CV_SCHEMA,
+                    f"Keepout {ko.keepout_id} references unknown reference_net_id {ref_nid}",
+                    context={"keepout_id": ko.keepout_id, "net_id": ref_nid},
+                )
 
     for rail in board.contract.dc_rails:
-        for tg_id in rail.source_terminals + rail.load_terminals + rail.return_terminals:
+        for tg_id in (
+            rail.source_terminals
+            + rail.load_terminals
+            + rail.return_terminals
+            + rail.return_source_terminals
+            + rail.return_load_terminals
+        ):
             if tg_id not in terminal_ids:
                 raise CandidateViolation(
                     CandidateViolationCode.CV_SCHEMA,

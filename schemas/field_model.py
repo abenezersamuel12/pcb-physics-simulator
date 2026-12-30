@@ -75,6 +75,15 @@ class SpatialHeatCell(StrictSchemaModel):
     power_w: float = Field(ge=0.0)
 
 
+class SpatialTempCell(StrictSchemaModel):
+    """Spatial copper temperature export cell for electrothermal feedback (B4 thermal -> B4 DC)."""
+
+    layer_id: int = Field(ge=1)
+    x_nm: int
+    y_nm: int
+    temp_k: float = Field(gt=0.0)
+
+
 class SenseVoltageResult(StrictSchemaModel):
     """4-wire Kelvin differential sense voltage measurement (e.g. atx/padne)."""
 
@@ -162,6 +171,7 @@ class ThermalFieldExtraction(StrictSchemaModel):
     energy_balance_residual: float = Field(default=0.0, ge=0.0)
     pad_temperatures_k: dict[str, float] = Field(default_factory=dict)
     r_theta_board_k_per_w: dict[str, float] = Field(default_factory=dict)
+    spatial_temp_map_k: list[SpatialTempCell] = Field(default_factory=list)
     transient_peak_temp_k: float | None = Field(default=None, gt=0.0)
     territory_fine_cells: int = Field(default=0, ge=0)
     coarse_cells: int = Field(default=0, ge=0)
@@ -214,6 +224,9 @@ class PdnExtraction(StrictSchemaModel):
     l_loop_h: float | None = Field(default=None, gt=0.0)
     c_diff_f: float | None = Field(default=None, gt=0.0)
     r_dc_ohm: float | None = Field(default=None, ge=0.0)
+    decap_mounting_inductance_h: dict[int, float] = Field(default_factory=dict)
+    decap_spreading_resistance_ohm: dict[int, float] = Field(default_factory=dict)
+    decap_spreading_inductance_h: dict[int, float] = Field(default_factory=dict)
     ports_clipped_div_js_zero: bool = True
     mpi_threads_per_rank: int = Field(default=1, ge=1)
     convergence_delta_pct: float = Field(default=0.0, ge=0.0)
@@ -262,6 +275,8 @@ class FieldModel(StrictSchemaModel):
     dc_rails: list[DcRailExtraction] = Field(default_factory=list)
     multi_rail_superposed_heat_map: list[SpatialHeatCell] = Field(default_factory=list)
     multi_rail_cross_term_power_w: float = 0.0
+    superposed_via_currents: list[ViaCurrentEntry] = Field(default_factory=list)
+    superposed_rail_voltage_drops_v: dict[str, float] = Field(default_factory=dict)
     thermal_field: ThermalFieldExtraction | None = None
     si_lines: list[SiLineExtraction] = Field(default_factory=list)
     pdn_ports: list[PdnExtraction] = Field(default_factory=list)

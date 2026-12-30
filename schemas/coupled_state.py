@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field
 
 from schemas.errors import FidelityMode, ProvenanceTier, SkipReason
-from schemas.field_model import ErrorDecomposition, SpatialHeatCell
+from schemas.field_model import ErrorDecomposition, SpatialHeatCell, SpatialTempCell
 from schemas.tokens import (
     CoupledThermalResult,
     StrictFidelityMode,
@@ -79,6 +79,7 @@ class CoupledIterationState(StrictSchemaModel):
     residual_k: float = Field(ge=0.0)
     energy_balance_residual: float = Field(ge=0.0)
     temperature_field_k: dict[str, float] = Field(default_factory=dict)
+    spatial_temp_map_k: list[SpatialTempCell] = Field(default_factory=list)
     device_power_map_w: dict[str, float] = Field(default_factory=dict)
     spatial_joule_heat_map: list[SpatialHeatCell] = Field(default_factory=list)
     converged: bool = False

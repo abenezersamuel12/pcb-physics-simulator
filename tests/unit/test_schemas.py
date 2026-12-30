@@ -53,7 +53,18 @@ from schemas.field_model import (
     PdnExtraction,
     RfExtraction,
     SiLineExtraction,
+    SpatialTempCell,
     ThermalFieldExtraction,
+)
+from schemas.part_bundle import (
+    DatasheetSpec,
+    IbisEndpointSpec,
+    PackagePinSpec,
+    PartBundle,
+    SourceProvenance,
+    SpiceModelSpec,
+    SubcktPinBinding,
+    TouchstoneSpec,
 )
 from schemas.interfaces import SimulationRequestConfig
 from schemas.tokens import CoupledThermalResult, SupervisedExecutionReceipt, ThinWaistEnvelope
@@ -328,3 +339,106 @@ def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
     )
     assert th.verdict == si.verdict == pdn.verdict == rf.verdict == pm.overall_verdict == Verdict.VERIFIED
     assert cfg.timeout_s == 1200.0
+
+
+def test_wave2_zero_guesswork_schema_extensions() -> None:
+    prov = SourceProvenance(
+        source_kind="official_oem",
+        source_name="TI",
+        source_path="raw_models/demo.pdf",
+        sha256="b" * 64,
+        rights_tag="oem_public_unspecified",
+    )
+    pin = PackagePinSpec(pin_number="1", pin_name="G", role="gate", unit_index=1)
+    ds = DatasheetSpec(
+        pdf_provenance=prov,
+        package_name="SOT-23",
+        extraction_method="method_b2_hybrid_vision",
+        document_kind="datasheet",
+        total_pages=5,
+        pin_count=None,
+        pinout=[pin],
+        engineering_notes=["Place 100 nF bypass cap within 2 mm of VIN pin."],
+        dielectric_class="X7R",
+        verdict=Verdict.VERIFIED,
+    )
+    sp = SpiceModelSpec(
+        model_provenance=prov,
+        subckt_name="AO3400",
+        subckt_terminals=["D", "G", "S"],
+        pin_bindings=[
+            SubcktPinBinding(subckt_terminal="G", role="gate", package_pin_numbers=["1"]),
+            SubcktPinBinding(subckt_terminal="S", role="source", package_pin_numbers=["2"]),
+            SubcktPinBinding(subckt_terminal="D", role="drain", package_pin_numbers=["3"]),
+        ],
+        pin_binding_verified=True,
+        security_scan_passed=True,
+        ngspice_version="44.2",
+        behavioral_fixture="mosfet",
+        qualification_status="pass_behavioral",
+        verdict=Verdict.VERIFIED,
+    )
+    ibis = IbisEndpointSpec(
+        ibis_provenance=prov,
+        ibis_version="5.0",
+        component_name="MAX232",
+        model_name="ROUT",
+        pin_name="12",
+        direction="output",
+        vcc_v=5.0,
+        ibischk_executed=True,
+        ibischk_errors=0,
+        ibischk_warnings=0,
+        power_clamp_vcc_minus_vpin_verified=True,
+        load_line_r_on_ohm=86.99,
+        pullup_r_on_ohm=688.83,
+        pulldown_r_on_ohm=86.99,
+        r_pkg_ohm=0.12,
+        l_pkg_h=1.5e-9,
+        c_pkg_f=0.4e-12,
+        t_rise_s=2.1e-9,
+        t_fall_s=1.9e-9,
+        vi_vt_consistency_passed=True,
+        verdict=Verdict.VERIFIED,
+    )
+    ts = TouchstoneSpec(
+        touchstone_provenance=prov,
+        port_count=2,
+        port_z0_ohm=[50.0, 50.0],
+        freq_count=10,
+        freq_min_hz=1e6,
+        freq_max_hz=1e9,
+        measurement_topology="two_port_series_thru",
+        dc_bias_v=0.0,
+        temp_c=25.0,
+        dielectric_class="X5R",
+        utf8_comment_hygiene_ok=True,
+        kurokawa_max_sv=0.99,
+        kurokawa_passive=True,
+        reciprocity_max_err=1e-6,
+        verdict=Verdict.VERIFIED,
+    )
+    bundle = PartBundle(
+        part_id="ao3400_sot23",
+        mpn="AO3400A",
+        manufacturer="Alpha & Omega",
+        category="mosfet",
+        package_name="SOT-23",
+        provenance_tier="vendor_verified",
+        datasheets=[ds],
+        spice_models=[sp],
+        ibis_endpoints=[ibis],
+        touchstones=[ts],
+        package_pin_map=[pin],
+        engineering_notes=ds.engineering_notes,
+        aliases=["libv2_mosfet_ao3400a_sot_23"],
+        overall_verdict=Verdict.VERIFIED,
+    )
+    assert bundle.spice_models[0].pin_binding_verified is True
+    assert bundle.ibis_endpoints[0].pullup_r_on_ohm == pytest.approx(688.83)
+    assert bundle.touchstones[0].measurement_topology == "two_port_series_thru"
+
+    board = _minimal_board()
+    assert board.stackup.copper_rho_ref_temp_mk == 293_150
+    cell = SpatialTempCell(layer_id=1, x_nm=0, y_nm=0, temp_k=330.5)
+    assert cell.temp_k == pytest.approx(330.5)
