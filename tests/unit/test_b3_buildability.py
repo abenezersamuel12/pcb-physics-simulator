@@ -817,6 +817,7 @@ def test_w18_only_owner_footprint_exempt_even_after_same_net_union():
     pad = box(-0.5, -0.5, 0.5, 0.5)
     launch = box(0.4, -0.1, 1, 0.1)
     b = zone_board(
+        contract=dict(expected_net_pins=[link(1, 1, 1)]),
         copper=[
             dict(
                 primitive_id=1,
@@ -830,7 +831,7 @@ def test_w18_only_owner_footprint_exempt_even_after_same_net_union():
         ]
     )
     owned = pad.union(launch)
-    good = canonical(b, [(1, 1, owned), (3, 2, pad)])
+    good = canonical(b, [(1, 1, owned), (3, 2, pad)], islands=[island(1, [1], [101])])
     assert check_buildability(b, good).overall_verdict == Verdict.VERIFIED
     for fixture, metal in [
         (b, [(1, 1, owned.union(box(0.9, -0.1, 1.1, 0.1)))]),
@@ -1394,8 +1395,10 @@ def test_isolated_nc_is_anchored_but_still_needs_clearance():
     anchored = island(7, [0], [101])
     for extra, expected in [([], Verdict.VERIFIED), ([(1, 2, box(0.55, 0, 0.8, 0.3))], Verdict.FAILED)]:
         facts = check_buildability(b, canonical(b, [pad, *extra], islands=[anchored]))
-        assert facts.connectivity.verdict == Verdict.VERIFIED
-        assert facts.dfm.verdict == facts.overall_verdict == expected
+        assert not facts.connectivity.wired_nc_pins
+        assert facts.connectivity.verdict == Verdict.INCONCLUSIVE
+        assert facts.dfm.verdict == expected
+        assert facts.overall_verdict == (Verdict.FAILED if extra else Verdict.INCONCLUSIVE)
         assert facts.dfm.floating_copper_island_count == 0
         if extra:
             assert [(v.rule_id, v.measured_nm) for v in facts.dfm.violations] == [("min_clearance", 50000)]
@@ -1865,15 +1868,15 @@ def test_mixed_inner_outer_shortcut():
 
 
 @pytest.mark.parametrize("clearance", [1.2, 3])
-def test_wide_slot_credit_depends_on_clearance(clearance):
+def test_wide_slot_credit_independent_of_clearance(clearance):
     m = safety(
         [(4, 1, box(-2, -1, -0.65, 1)), (4, 2, box(0.65, -1, 2, 1))],
         [box(-0.6, -4, 0.6, 4)],
         stackup=FOUR,
         air=clearance,
     )
-    assert m.measured_dti_nm == (100000 if clearance > 1.2 else round(MM * (1.2 + 2 * hypot(3, 0.05))))
-    assert m.passed == (clearance <= 1.2)
+    assert m.measured_dti_nm == round(MM * (1.2 + 2 * hypot(3, 0.05)))
+    assert m.passed
 
 
 def test_tht_nc_only_owns_group_drills():
@@ -1969,10 +1972,10 @@ def test_plated_slot_shorts_z_in_dti():
     assert m.measured_dti_nm == 100000 and not m.passed
 
 
-def test_groove_width_respects_fab_rules():
+def test_groove_credit_uses_pollution_degree_even_with_stricter_fab_rules():
     m = safety(GAP, [box(-0.6, -4, 0.6, 4)], fab_rules=dict(min_slot_groove_width_nm=1_500_000))
-    assert m.slot_grooves_effective == [] and m.slot_grooves_rejected_narrow == [1]
-    assert m.measured_creepage_25d_nm == 3200000
+    assert m.slot_grooves_effective == [1] and m.slot_grooves_rejected_narrow == []
+    assert m.measured_creepage_25d_nm == round((1.2 + 2 * hypot(1, 2.5)) * MM)
 
 
 def test_offset_opening_checks_adjacent_interior_antipad():
@@ -2029,7 +2032,7 @@ def test_tht_nc_forward_drill_pad_id_not_flagged_wired():
         drills=[drill(1, kind="pth_pad", net_id=0, pad_id=101)],
     )
     f = check_connectivity(b, canonical(b, islands=[island(1, [0], [101], [1])]))
-    assert f.wired_nc_pins == [] and f.verdict == Verdict.VERIFIED
+    assert f.wired_nc_pins == [] and f.verdict == Verdict.INCONCLUSIVE
 
 
 def test_single_ring_rounded_notch_does_not_starve_long_edge():
@@ -2211,4 +2214,411 @@ def test_single_net_kelvin_rail_connectivity(mode):
             assert any(v.code == CV.CV_SHORT for v in fact.violations)
 
 
+@pytest.mark.parametrize("radius", [None, 0, 1, 91_357, 500_000])
+@pytest.mark.parametrize("width,angle", [(MM, 0), (1_600_001, 35123)])
+def test_roundrect_b2_b3_parity(radius, width, angle):
+    from buildability.dfm_checker import pad_geometry
+    from geometry_compiler.lowerer import geometry, pad_polygon
 
+    p = (
+        component(1, [1])
+        .pads[0]
+        .model_copy(
+            update=dict(
+                shape="roundrect",
+                corner_radius_nm=radius,
+                width_nm=width,
+                rotation_mdeg=angle,
+                center=ir.PointNm(x_nm=123, y_nm=-987),
+            )
+        )
+    )
+    fab = geometry(pad_polygon(p))
+    assert pad_geometry(p).equals(fab)
+    assert pad_geometry(p, launch=True).covers(fab)
+
+
+def test_roundrect_b3_rejects_oversize_radius():
+    c = component(1, [1])
+    c.pads[0] = c.pads[0].model_copy(update=dict(shape="roundrect", corner_radius_nm=500_001))
+    b = board(components=[c])
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA.*corner_radius_nm"):
+        check_dfm(b, canonical(b))
+
+
+@pytest.mark.parametrize("connected", [True, False], ids=["intact", "deleted_trace"])
+def test_empty_contract_physical_continuity(connected):
+    from geometry_compiler.compiler import compile_board_bytes
+
+    parts = [component(i, [1]) for i in (1, 2)]
+    trace = ir.CopperPrimitive(
+        primitive_id=1,
+        layer_id=1,
+        kind="track",
+        net_id=1,
+        width_nm=200_000,
+        start=parts[0].pads[0].center,
+        end=parts[1].pads[0].center,
+    )
+    b = board(components=parts, copper=[trace] if connected else [])
+    result = check_buildability(*compile_board_bytes(ir.dumps_canonical_board_ir(b)))
+    fact = result.connectivity
+    assert fact.total_expected_links == 2 and fact.connected_links == (2 if connected else 0)
+    assert fact.verdict == result.overall_verdict == (Verdict.INCONCLUSIVE if connected else Verdict.FAILED)
+    assert fact.open_nets == ([] if connected else [1])
+    fatal = [(v.code, v.net_ids) for v in fact.violations if v.severity == "fatal"]
+    assert fatal == ([] if connected else [(CV.CV_OPEN, [1])])
+    assert [v.rule_id for v in fact.violations if v.severity == "advisory"] == [
+        "pad_net_audit_without_expected_net_pins"
+    ]
+
+
+def test_empty_contract_audits_all_pad_nets_and_missing_membership():
+    b = board(components=[component(1, [1, 2]), component(2, [1, 2])])
+    c = canonical(b, islands=[island(1, [1], [101, 201]), island(2, [2], [102])])
+    fact = check_connectivity(b, c)
+    assert (fact.connected_links, fact.total_expected_links) == (2, 4)
+    assert fact.open_nets == [2] and fact.verdict == Verdict.FAILED
+
+
+@pytest.mark.parametrize("nets", [[], [0, 0]])
+def test_empty_contract_no_pad_nets(nets):
+    b = board(components=[component(1, nets)])
+    fact = check_buildability(b, canonical(b))
+    assert fact.overall_verdict == fact.connectivity.verdict == Verdict.INCONCLUSIVE
+
+
+@pytest.mark.parametrize("expansion,dam", [(0, None), (37_500, None), (50_000, 50_000), (90_000, 0)])
+def test_mask_expansion_on_both_sides(expansion, dam):
+    c = component(1, [1, 2])
+    c.pads[1] = c.pads[1].model_copy(update={"center": ir.PointNm(x_nm=1_150_000, y_nm=0)})
+    b = board(components=[c], fab_rules=dict(soldermask_expansion_per_side_nm=expansion))
+    fact = check_dfm(b, canonical(b))
+    assert fact.verdict == (Verdict.VERIFIED if dam is None else Verdict.FAILED)
+    if dam is not None:
+        (v,) = fact.violations
+        assert (v.rule_id, v.measured_nm, v.required_nm) == ("min_mask_dam", dam, 75_000)
+
+
+@pytest.mark.parametrize(
+    "side,shield,height,offset,collision",
+    [
+        ("top", False, 2 * MM, 0, True),
+        ("top", False, 2 * MM, 3, False),  # Touching only.
+        ("bottom", False, MM, 0, False),
+        ("top", True, MM - 1, 0, True),
+        ("top", True, MM, 0, True),
+        ("top", True, MM + 1, 0, False),
+        ("top", True, 2 * MM, 2, True),  # Crosses the side wall.
+    ],
+)
+def test_same_side_body_and_shield_height(side, shield, height, offset, collision):
+    outer = component(1, body_outline=points(box(-2, -2, 2, 2)), height_nm=height, is_shield=shield)
+    inner = component(2, body_outline=points(box(offset - 1, -1, offset + 1, 1)), height_nm=MM, side=side)
+    for parts in ([outer, inner], [inner, outer]):
+        b = board(components=parts)
+        fact = check_dfm(b, canonical(b))
+        assert fact.verdict == (Verdict.FAILED if collision else Verdict.VERIFIED)
+        if collision:
+            (v,) = fact.violations
+            assert v.code == CV.CV_DFM and v.rule_id == "body_collision" and v.severity == "fatal"
+            assert sorted(v.component_ids) == [1, 2]
+            if shield and not offset:
+                assert (v.measured_nm, v.required_nm) == (height, MM + 1)
+
+
+@pytest.mark.parametrize("shield_h,part_h", [(0, 0), (0, MM), (2 * MM, 0)])
+def test_shield_requires_both_heights(shield_h, part_h):
+    shield = component(1, is_shield=True, height_nm=shield_h, body_outline=points(box(-2, -2, 2, 2)))
+    part = component(2, height_nm=part_h, body_outline=points(box(-1, -1, 1, 1)))
+    for parts in ([shield, part], [part, shield]):
+        b = board(components=parts)
+        fact = check_dfm(b, canonical(b))
+        assert fact.verdict == Verdict.FAILED
+        (v,) = fact.violations
+        assert (v.code, v.rule_id, v.severity) == (CV.CV_DFM, "body_collision", "fatal")
+        assert v.component_ids == [1, 2]
+
+
+def test_same_side_pad_hulls_collide_between_disjoint_pads():
+    horizontal = component(1, [1, 2])
+    vertical = component(2, [1, 2])
+    for i, y in enumerate((-2, 2)):
+        vertical.pads[i] = vertical.pads[i].model_copy(update={"center": ir.PointNm(x_nm=MM, y_nm=y * MM)})
+    b = board(components=[horizontal, vertical])
+    fact = check_dfm(b, canonical(b))
+    assert fact.verdict == Verdict.FAILED
+    (v,) = fact.violations
+    assert (v.rule_id, v.component_ids) == ("body_collision", [1, 2])
+
+
+@pytest.mark.parametrize("nets", [[], [1]])
+def test_zero_or_one_pad_does_not_imply_a_body(nets):
+    b = board(components=[component(1, nets), component(2, body_outline=points(box(-1, -1, 1, 1)))])
+    assert check_dfm(b, canonical(b)).verdict == Verdict.VERIFIED
+
+
+def test_tht_cross_side_hits_pad_hull_away_from_pad_centers():
+    b = board(
+        components=[component(1, [1, 2]), component(2, side="bottom", is_tht=True)],
+        drills=[drill(1, x=1, y=0.4, kind="npth", component_id=2, net_id=0, plating_thickness_nm=0)],
+    )
+    fact = check_dfm(b, canonical(b))
+    assert fact.tht_cross_side_collisions == 1
+    (v,) = fact.violations
+    assert (v.rule_id, v.component_ids) == ("tht_cross_side_collision", [2, 1])
+
+
+def test_pd2_slot_credited_with_four_mm_clearance():
+    metal = [(1, 1, box(-4, -1, -2, 1)), (1, 2, box(2, -1, 4, 1))]
+    m = safety(metal, [box(-0.75, -4, 0.75, 4)], air=4)
+    assert m.slot_grooves_effective == [1] and not m.slot_grooves_rejected_narrow
+    assert m.measured_air_clearance_nm == 4 * MM
+    assert m.measured_creepage_25d_nm == 8 * MM and m.passed
+
+
+@pytest.mark.parametrize("pd,width", [(1, 250_000), (2, MM), (3, 1_500_000), (4, 2_500_000)])
+def test_pd_groove_threshold_per_barrier(pd, width):
+    domains = board().voltage_domains.domains
+    domains[0] = domains[0].model_copy(update={"pollution_degree": 1})
+    domains[1] = domains[1].model_copy(update={"pollution_degree": pd})
+    for w in (width - 1, width):
+        slot = box(-w / (2 * MM), -4, w / (2 * MM), 4)
+        # Keep the one-nm boundary case on the integer lattice.
+        slot = translate(slot, xoff=(w % 2) / (2 * MM))
+        b = board(
+            outline=dict(
+                outer_ring=points(box(-10, -10, 10, 10)),
+                milled_slots=[dict(slot_id=1, polygon=points(slot), width_nm=w)],
+            ),
+            voltage_domains=dict(domains=domains, galvanic_barriers=[barrier()]),
+        )
+        (m,) = check_insulation(b, canonical(b, GAP)).measurements
+        assert m.slot_grooves_effective == ([1] if w == width else [])
+        assert m.slot_grooves_rejected_narrow == ([] if w == width else [1])
+        assert (m.measured_creepage_25d_nm > 3_200_000) == (w == width)
+
+
+def test_unplated_drill_slot_and_duplicate_milling():
+    slot = box(-0.75, -4, 0.75, 4)
+    d = drill(
+        9,
+        kind="slot_npth",
+        slot_outline=points(slot)[::-1],
+        drill_diameter_nm=1_500_000,
+        net_id=0,
+        plating_thickness_nm=0,
+        pad_diameter_nm=0,
+    )
+    reference = safety(GAP, [slot])
+    drilled = safety(GAP, drills=[d])
+    assert drilled.slot_grooves_effective == [9]
+    assert drilled.measured_creepage_25d_nm == reference.measured_creepage_25d_nm > 3_200_000
+    assert safety(GAP, [slot], drills=[d]) == reference
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_direct_b3_short_slot_outline(count):
+    path = points(box(-0.5, -4, 0.5, 4))[:count]
+    d = drill(9, kind="slot_npth", slot_outline=path, net_id=0, plating_thickness_nm=0)
+    b = board(
+        drills=[d],
+        voltage_domains=dict(domains=board().voltage_domains.domains, galvanic_barriers=[barrier()]),
+    )
+    with pytest.raises(AssumptionViolation, match="slot 9") as error:
+        check_insulation(b, canonical(b, GAP))
+    assert error.value.hypothesis_id == HypothesisId.H08
+
+
+def test_shared_slot_id_does_not_discard_larger_drill_outline():
+    short = box(-0.5, -1, 0.5, 1)
+    long = box(-0.5, -4, 0.5, 4)
+    d = drill(1, kind="slot_npth", slot_outline=points(long), net_id=0, plating_thickness_nm=0)
+    m = safety(GAP, [short], drills=[d])
+    assert m.slot_grooves_effective == [1]
+    assert m.measured_creepage_25d_nm == safety(GAP, [long]).measured_creepage_25d_nm
+
+
+def test_conductive_body_bridges_air_and_creepage_like_a_shield():
+    shape = points(box(-1, -1, 1, 1))
+    control = safety(GAP, components=[component(3, body_outline=shape)], creep=3)
+    assert control.passed and not control.floating_metal_bridged
+    body = component(3, is_conductive_floating_body=True, body_outline=shape)
+    m = safety(GAP, components=[body], creep=3)
+    assert m == safety(GAP, components=[component(3, is_shield=True, body_outline=shape)], creep=3)
+    assert m.floating_metal_bridged and not m.passed
+    assert m.measured_air_clearance_nm == m.measured_creepage_25d_nm == 1_200_000
+
+
+def exclusion(flags, layer=1, **changes):
+    return ir.KeepoutRegion(
+        keepout_id=1,
+        name="test",
+        kind="copper_keepout",
+        layer_ids=[layer],
+        polygon=points(box(-2, -2, 2, 2)),
+        prohibited_primitives=flags,
+        **changes,
+    )
+
+
+@pytest.mark.parametrize("kind", [None, "pour", "fill", "region"])
+def test_pour_only_exclusion_on_same_net_merged_metal(kind):
+    from geometry_compiler.compiler import compile_board_bytes
+
+    copper = [
+        dict(
+            primitive_id=1,
+            layer_id=1,
+            net_id=1,
+            kind="track",
+            start=ORIGIN,
+            end=ir.PointNm(x_nm=MM, y_nm=0),
+            width_nm=200_000,
+        )
+    ]
+    if kind:
+        # The pour lies entirely inside a permitted pad and track.
+        copper.append(
+            dict(primitive_id=2, layer_id=1, net_id=1, kind=kind, polygon=points(box(0, 0, 0.2, 0.1)))
+        )
+    b = board(
+        keepouts=[exclusion(["copperpour"])],
+        components=[component(1, [1])],
+        copper=copper,
+        drills=[drill(1, x=1)],
+    )
+    fact = check_rf_keepouts(*compile_board_bytes(ir.dumps_canonical_board_ir(b)))
+    assert fact.verdict == (Verdict.FAILED if kind else Verdict.VERIFIED)
+    if kind:
+        (v,) = fact.violations
+        assert v.code == CV.CV_KEEPOUT and v.net_ids == [1] and v.rule_id == "keepout_intrusion"
+
+
+def test_direct_b3_arc_without_midpoint():
+    arc = ir.CopperPrimitive(
+        primitive_id=1,
+        layer_id=1,
+        net_id=1,
+        kind="arc",
+        width_nm=200_000,
+        start=ORIGIN,
+        end=ir.PointNm(x_nm=MM, y_nm=0),
+    )
+    b = board(copper=[arc], keepouts=[exclusion(["tracks"])])
+    with pytest.raises(CandidateViolation, match="midpoint") as error:
+        check_rf_keepouts(b, canonical(b))
+    assert error.value.violation_code == CV.CV_SCHEMA
+
+
+@pytest.mark.parametrize("kind", ["track", "arc", "pad", "component_pad", "via", "footprint"])
+def test_only_selected_kicad_flag_blocks_source(kind):
+    b = board()
+    if kind in ("track", "arc"):
+        expected = "tracks"
+        b.copper.append(
+            ir.CopperPrimitive(
+                primitive_id=1,
+                layer_id=1,
+                net_id=1,
+                kind=kind,
+                width_nm=200_000,
+                start=ir.PointNm(x_nm=-3 * MM, y_nm=0),
+                end=ir.PointNm(x_nm=3 * MM, y_nm=0),
+                mid=ir.PointNm(x_nm=0, y_nm=MM) if kind == "arc" else None,
+            )
+        )
+    elif kind == "pad":
+        expected = "pads"
+        b.copper.append(
+            ir.CopperPrimitive(
+                primitive_id=1,
+                layer_id=1,
+                net_id=1,
+                kind="pad",
+                polygon=points(box(-1, -1, 1, 1)),
+            )
+        )
+    elif kind == "component_pad":
+        expected = "pads"
+        b.components.append(component(1, [1]))
+    elif kind == "via":
+        expected = "vias"
+        b.drills.append(drill(7))
+    else:
+        expected = "footprints"
+        b.components.append(component(1, body_outline=points(box(-1, -1, 1, 1))))
+    for flag in ("tracks", "pads", "vias", "footprints", "copperpour"):
+        b.keepouts[:] = [exclusion([flag])]
+        result = check_rf_keepouts(b, canonical(b, [(1, 1, box(-1, -1, 1, 1))]))
+        assert result.verdict == (Verdict.FAILED if flag == expected else Verdict.VERIFIED)
+        if flag == expected:
+            (v,) = result.violations
+            assert v.drill_ids == ([7] if kind == "via" else [])
+            if kind == "footprint":
+                assert v.component_ids == [1]
+
+
+@pytest.mark.parametrize("layer,blocked", [(1, False), (5, True), (4, True), (3, True)])
+def test_keepout_via_span_and_bottom_body_use_physical_stack(layer, blocked):
+    b = board(
+        keepouts=[exclusion(["vias", "footprints"], layer)],
+        stackup=FOUR,
+        drills=[drill(1, start_layer_id=5, end_layer_id=3)],
+        components=[component(1, side="bottom", body_outline=points(box(-1, -1, 1, 1)))],
+    )
+    result = check_rf_keepouts(b, canonical(b))
+    assert result.verdict == (Verdict.FAILED if blocked else Verdict.VERIFIED)
+    assert len(result.violations) == int(blocked) + int(layer == 3)
+
+
+@pytest.mark.parametrize("net,ok", [(1, True), (2, False)])
+def test_sourced_reference_overrides_ground_flag_for_patch(net, ok):
+    zone = exclusion([], owner_component_id=1, requires_ground_plane=True, reference_net_ids=[1])
+    b = board(keepouts=[zone], components=[component(1, is_ceramic_patch_antenna=True)])
+    fact = check_rf_keepouts(b, canonical(b, [(1, net, box(-2, -2, 2, 2))]))
+    assert fact.checked_keepouts == 1
+    assert fact.verdict == (Verdict.VERIFIED if ok else Verdict.FAILED)
+    assert any(v.rule_id == "missing_ground_plane" for v in fact.violations) == (not ok)
+
+
+@pytest.mark.parametrize("side,under", [("top", 3), ("bottom", 1)])
+def test_ceramic_patch_without_zone_requires_underlying_plane(side, under):
+    area = box(-1, -1, 1, 1)
+    patch = component(1, side=side, is_ceramic_patch_antenna=True, body_outline=points(area))
+    b = board(components=[patch])
+    for metal, ok in [
+        ([], False),
+        ([(4 - under, 2, area)], False),
+        ([(under, 1, area)], False),
+        ([(under, 2, box(-1, -1, 0, 1))], False),
+        ([(under, 2, area)], True),
+    ]:
+        fact = check_rf_keepouts(b, canonical(b, metal))
+        assert fact.checked_keepouts == 1
+        assert fact.verdict == (Verdict.VERIFIED if ok else Verdict.FAILED)
+        if not ok:
+            (v,) = fact.violations
+            assert (v.code, v.rule_id, v.component_ids) == (CV.CV_KEEPOUT, "missing_ground_plane", [1])
+
+
+def test_two_barriers_use_independent_degrees_in_either_order():
+    b = board(
+        outline=dict(
+            outer_ring=points(box(-10, -10, 10, 10)),
+            milled_slots=[dict(slot_id=1, polygon=points(box(-0.75, -4, 0.75, 4)), width_nm=1_500_000)],
+        )
+    )
+    b.nets.append(ir.NetSpec(net_id=3, name="N3"))
+    mapping = b.voltage_domains
+    mapping.domains.append(
+        mapping.domains[0].model_copy(update=dict(domain_id=3, name="D3", net_ids=[3], pollution_degree=4))
+    )
+    high = barrier(2).model_copy(update={"domain_a_id": 3})
+    metal = [*GAP, (1, 3, box(-4, 2, -1.6, 2.5))]
+    for order in ([barrier(), high], [high, barrier()]):
+        mapping.galvanic_barriers[:] = order
+        measurements = check_insulation(b, canonical(b, metal)).measurements
+        by_id = {m.barrier_id: m for m in measurements}
+        assert by_id[1].slot_grooves_effective == [1]
+        assert by_id[2].slot_grooves_rejected_narrow == [1]

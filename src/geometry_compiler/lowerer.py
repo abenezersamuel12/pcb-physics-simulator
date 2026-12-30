@@ -232,6 +232,9 @@ def pad_polygon(pad: PadSpec) -> IntPolygonNm:
     def rotate(dx, dy):
         return point(x + round(dx * c - dy * s), y + round(dx * s + dy * c))
 
+    if pad.shape == "roundrect" and pad.corner_radius_nm is not None:
+        if not 0 <= 2 * pad.corner_radius_nm <= min(w, h):
+            invalid(f"Invalid corner_radius_nm for pad {pad.pad_id}")
     if pad.polygon:
         return checked(pad.polygon)
     if pad.shape == "polygon":
@@ -240,8 +243,10 @@ def pad_polygon(pad: PadSpec) -> IntPolygonNm:
         if w != h:
             invalid("Circle pad has unequal diameters")
         return disc(pad.center, w / 2)
-    # BoardIR v1 has no separate corner radius.
-    r = min(w, h) * {"rect": 0, "oval": 0.5, "roundrect": 0.25}[pad.shape]
+    if pad.shape == "roundrect":
+        r = min(w, h) / 4 if pad.corner_radius_nm is None else pad.corner_radius_nm
+    else:
+        r = min(w, h) / 2 if pad.shape == "oval" else 0
     n = 10 if r else 0
     vertices = []
     for k, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):

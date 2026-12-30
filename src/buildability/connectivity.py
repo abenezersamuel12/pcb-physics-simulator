@@ -197,6 +197,46 @@ class _Island:
         self.drills = set(component.drill_ids)
 
 
+def _audit_pad_nets(board, islands, opens, violations):
+    """Without schematic links, count physical pads, with no pin permutations."""
+    groups = defaultdict(list)
+    for component in board.components:
+        for pad in component.pads:
+            if pad.net_id:
+                groups[pad.net_id].append(pad)
+    total = connected = 0
+    for net, group in sorted(groups.items()):
+        total += len(group)
+        roots = {islands.get(p.pad_id) for p in group}
+        if len(roots) == 1 and None not in roots and net in next(iter(roots)).nets:
+            connected += len(group)
+            continue
+        opens.add(net)
+        violations.append(
+            ViolationRecord(
+                code=CV.CV_OPEN,
+                severity="fatal",
+                rule_id="pad_net_open",
+                message=f"Missing or split physical pads on net {net}",
+                component_ids=sorted({p.component_id for p in group}),
+                net_ids=[net],
+            )
+        )
+    violations.append(
+        ViolationRecord(
+            code=CV.CV_SCHEMA,
+            severity="advisory",
+            rule_id="pad_net_audit_without_expected_net_pins" if groups else "pad_net_audit",
+            message=(
+                f"No schematic expected_net_pins or DC rails. Audited {total} pads on {len(groups)} nets."
+                if groups
+                else "No schematic expected_net_pins, DC rails or nonzero pad nets to audit."
+            ),
+        )
+    )
+    return total, connected
+
+
 def check_connectivity(board: BoardIR, canonical: CanonicalBoard) -> ConnectivityFact:
     contract = board.contract
     topology = canonical.topology
@@ -326,8 +366,16 @@ def check_connectivity(board: BoardIR, canonical: CanonicalBoard) -> Connectivit
                     message=f"{rail.rail_id} disconnected groups {status.disconnected_terminal_group_ids}",
                 )
             )
+    total = len(links)
+    verdict = Verdict.VERIFIED
+    if not links and not contract.dc_rails and (board.components or board.copper or board.drills):
+        total, connected = _audit_pad_nets(board, islands, opens, violations)
+        # Physical continuity alone cannot establish schematic intent.
+        verdict = Verdict.INCONCLUSIVE
+    if any(v.severity == "fatal" for v in violations):
+        verdict = Verdict.FAILED
     return ConnectivityFact(
-        total_expected_links=len(links),
+        total_expected_links=total,
         connected_links=connected,
         symmetry_matches_applied=moved,
         open_nets=sorted(opens),
@@ -335,5 +383,5 @@ def check_connectivity(board: BoardIR, canonical: CanonicalBoard) -> Connectivit
         wired_nc_pins=wired,
         rail_statuses=statuses,
         violations=violations,
-        verdict=Verdict.FAILED if violations else Verdict.VERIFIED,
+        verdict=verdict,
     )
