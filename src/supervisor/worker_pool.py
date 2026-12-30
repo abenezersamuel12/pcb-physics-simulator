@@ -60,6 +60,22 @@ def _image_catalog(catalog):
     return None
 
 
+def _data_manifest(root: Path) -> Path:
+    # The worker sees two distinct bind mounts instead of the host's sibling layout.
+    parent = Path("/parts_data") if root == Path("/parts_catalog") else root.parent
+    return parent / "manifest.json"
+
+
+def _manifest_bytes(path: Path) -> bytes | None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise AssumptionViolation("H-02", "Data manifest must be a regular file, not a symlink")
+    return path.read_bytes()
+
+
 def config_sha256(config):
     values = execution_config(config)
     catalog = config.parts_catalog_dir
@@ -73,6 +89,9 @@ def config_sha256(config):
                 manifest = (root / "catalog_manifest.json").resolve(strict=True)
                 if manifest.is_relative_to(root) and manifest.is_file():
                     identity = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                    data = _manifest_bytes(_data_manifest(root))
+                    if data is not None:
+                        values["manifest_sha256"] = hashlib.sha256(data).hexdigest()
             values["parts_catalog_dir"] = identity or "unavailable"
         except (AssumptionViolation, OSError, ValueError, RuntimeError):
             values["parts_catalog_dir"] = "unavailable"  # Keep failures sealable.
@@ -262,11 +281,12 @@ def _publish(directory, files):
 
 class _CatalogMount(NamedTuple):
     path: str
-    manifest_sha256: str
+    catalog_manifest_sha256: str
     device: int
     inode: int
     raw_models_path: str | None = None
     raw_models_fingerprint: str | None = None
+    manifest_sha256: str | None = None
 
 
 def _scan_raw_models(raw_dir: Path, stage_to: Path | None = None) -> tuple[str, str]:
@@ -353,7 +373,7 @@ class WarmWorkerPool:
         self.mode = mode
         self.image = docker_image
         self._mount = self._catalog_stage = None
-        default_memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "8g"
+        default_memory = "3g" if docker_image == "blank-slate-pcb-sim:m1" else "16g"
         self._memory = os.environ.get("PCB_SIM_DOCKER_MEMORY", default_memory)
         if not re.fullmatch(r"[1-9][0-9]*[mg]", self._memory):
             raise ValueError("PCB_SIM_DOCKER_MEMORY must be a positive integer followed by m or g")
@@ -402,15 +422,19 @@ class WarmWorkerPool:
             raw_models = (
                 Path(self._mount.raw_models_path) if (self._mount and self._mount.raw_models_path) else None
             )
+            manifest = _data_manifest(Path(mount)) if mount and self._mount.manifest_sha256 else None
             cache_dir = Path.home() / "Library/Caches/colima"
-            if mount and "/.colima/" in self.env.get("DOCKER_HOST", "") and cache_dir.is_dir():
+            colima = "/.colima/" in self.env.get("DOCKER_HOST", "") or self.env.get(
+                "DOCKER_CONTEXT", ""
+            ).startswith("colima")
+            if mount and colima and cache_dir.is_dir():
                 # Restricted Colima profiles expose the cache but not the Mac home.
                 self._catalog_stage = tempfile.TemporaryDirectory(dir=cache_dir)
                 snapshot = Path(self._catalog_stage.name) / "catalog"
                 snapshot.mkdir()
                 snapshot.chmod(0o755)
                 _, staged_sha = read_catalog(mount, snapshot)
-                if staged_sha != self._mount.manifest_sha256:
+                if staged_sha != self._mount.catalog_manifest_sha256:
                     raise InfraViolation("IV-REPLAY-DRIFT", "Catalog changed during staging")
                 mount = snapshot
                 if raw_models is not None:
@@ -419,6 +443,15 @@ class WarmWorkerPool:
                     if staged_raw_fp != self._mount.raw_models_fingerprint:
                         raise InfraViolation("IV-REPLAY-DRIFT", "raw_models changed during staging")
                     raw_models = raw_snap
+                if manifest is not None:
+                    data = _manifest_bytes(manifest)
+                    if data is None or hashlib.sha256(data).hexdigest() != self._mount.manifest_sha256:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "Data manifest changed during staging")
+                    manifest = snapshot.parent / "manifest.json"
+                    manifest.write_bytes(data)
+                    manifest.chmod(0o644)
+                    if hashlib.sha256(manifest.read_bytes()).hexdigest() != self._mount.manifest_sha256:
+                        raise InfraViolation("IV-REPLAY-DRIFT", "Staged data manifest digest mismatch")
             if mount and "," in str(mount):
                 raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
             if raw_models and "," in str(raw_models):
@@ -450,12 +483,16 @@ class WarmWorkerPool:
                     [
                         "--mount",
                         f"type=bind,src={raw_models},dst=/parts_data/raw_models,readonly",
-                        "-e",
-                        "PCB_DATA_DIR=/parts_data",
                     ]
                     if raw_models
                     else []
                 ),
+                *(
+                    ["--mount", f"type=bind,src={manifest},dst=/parts_data/manifest.json,readonly"]
+                    if manifest
+                    else []
+                ),
+                *(["-e", "PCB_DATA_DIR=/parts_data"] if raw_models or manifest else []),
                 self.container_digest,
                 "python3",
                 *args,
@@ -569,7 +606,12 @@ class WarmWorkerPool:
                 sibling_raw = root.parent / "raw_models"
                 if sibling_raw.exists() or sibling_raw.is_symlink():
                     raw_path, raw_fp = _scan_raw_models(sibling_raw)
-                mount = _CatalogMount(str(root), manifest_sha, info.st_dev, info.st_ino, raw_path, raw_fp)
+                sibling_manifest = _data_manifest(root)
+                data = _manifest_bytes(sibling_manifest)
+                mount = _CatalogMount(
+                    str(root), manifest_sha, info.st_dev, info.st_ino, raw_path, raw_fp,
+                    manifest_sha256=hashlib.sha256(data).hexdigest() if data is not None else None,
+                )
                 if "," in mount.path:
                     raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
                 config["parts_catalog_dir"] = "/parts_catalog"

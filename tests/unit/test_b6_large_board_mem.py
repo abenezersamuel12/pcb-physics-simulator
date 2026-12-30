@@ -81,7 +81,7 @@ def test_large_board_decode_failure_is_sealed_in_child(monkeypatch):
     assert bundle["sealed_token"] and not bundle["infra_events"]
 
 
-@pytest.mark.parametrize("tag, default", [("m1", "3g"), ("m2", "8g"), ("m3", "8g")])
+@pytest.mark.parametrize("tag, default", [("m1", "3g"), ("m2", "16g"), ("m3", "16g"), ("m4", "16g")])
 @pytest.mark.parametrize("override", [None, "4096m", "12g"])
 def test_docker_memory_persists_through_solve_setup(monkeypatch, tag, default, override):
     if override is None:

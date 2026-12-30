@@ -579,7 +579,7 @@ def test_palace_adaptive_refinement(monkeypatch, tmp_path, converges_at, driftin
         sys.modules, "palace_solver", types.SimpleNamespace(binary_path=lambda: sys.executable)
     )
     monkeypatch.setitem(sys.modules, "gmsh", types.SimpleNamespace())
-    monkeypatch.setattr(pdn.tempfile, "mkdtemp", lambda **kw: str(tmp_path))
+    monkeypatch.setattr(pdn.tempfile, "tempdir", str(tmp_path))
     meshes = []
     solves = []
 
@@ -599,13 +599,17 @@ def test_palace_adaptive_refinement(monkeypatch, tmp_path, converges_at, driftin
     monkeypatch.setattr(pdn, "_mesh", mesh)
     monkeypatch.setattr(pdn, "_run", solve)
     if converges_at is None:
-        with pytest.raises(AssumptionViolation, match="refinement shift"):
+        with pytest.raises(AssumptionViolation, match="refinement shift") as error:
             pdn.extract_pdn_ports(*coupon())
+        message = str(error.value)
     else:
         (result,) = pdn.extract_pdn_ports(*coupon())
+        message = str(result.notes)
         assert result.convergence_delta_pct == 0
         assert result.fidelity_mode == result.executed_fidelity_mode == FidelityMode.TWO_D_PLUS_3D_ROI
 
+    assert not any(part in message for part in (str(tmp_path), "/tmp/", "palace-"))
+    assert not list(tmp_path.iterdir())
     count = converges_at or 5
     orders = [1, 2, 2, 2, 2][:count]
     assert solves == [(key, order) for order in orders for key in ("C", "M")]
@@ -1189,7 +1193,7 @@ def _extract_geometry(monkeypatch, tmp_path, board, canonical):
     native = importlib.util.find_spec("gmsh") is not None
     if not native:
         monkeypatch.setitem(sys.modules, "gmsh", SimpleNamespace())
-    monkeypatch.setattr(pdn.tempfile, "mkdtemp", lambda **kw: str(tmp_path))
+    monkeypatch.setattr(pdn.tempfile, "tempdir", str(tmp_path))
     captured = {}
     mesh = pdn._mesh
 
@@ -1953,3 +1957,44 @@ def test_diagonal_sma_shield_uses_connected_plane():
     assert axis == 0 and hi[0] - lo[0] == MM / 2
     assert scene.metal[1, 2].covers(sh.Point(lo[:2]))
     assert scene.metal[1, 1].covers(sh.Point(hi[:2]))
+
+
+@pytest.mark.parametrize("failure", [None, "shift", "io"])
+def test_openems_workspace_cleanup_and_replay(monkeypatch, tmp_path, failure):
+    monkeypatch.setattr(rf.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(rf.shutil, "which", lambda binary: binary)
+    roots = []
+
+    def sweep(root, binary, port, canonical, scene, axes, freqs):
+        roots.append(root.parent)
+        root.mkdir()
+        if failure == "io":
+            raise OSError(f"cannot read {root}/case.xml")
+        s = np.zeros((len(freqs), 2, 2), dtype=complex)
+        if failure == "shift" and root.name == "fine":
+            s[:, 0, 0] = 0.5
+        return s, None, (0.0, 0.0)
+
+    monkeypatch.setattr(rf, "_sweep", sweep)
+    outputs = []
+    for _ in range(2):
+        if failure:
+            with pytest.raises(InfraViolation if failure == "io" else AssumptionViolation) as error:
+                rf.extract_rf_ports(*coupon(rf=True, dual=True), fidelity_mode=FidelityMode.FULL_3D)
+            outputs.append(str(error.value))
+        else:
+            (result,) = rf.extract_rf_ports(*coupon(rf=True, dual=True), fidelity_mode=FidelityMode.FULL_3D)
+            outputs.append(result.model_dump_json())
+    assert len(set(roots)) == 2 and all(not root.exists() for root in roots)
+    assert outputs[0] == outputs[1]
+    assert not any(part in outputs[0] for part in (str(tmp_path), "/tmp/", "openems-"))
+
+
+def test_missing_solver_outputs_have_stable_names(tmp_path):
+    for fn, args, name in [
+        (pdn._matrix, (tmp_path / "palace-random", "M", 1), "terminal-M.csv"),
+        (rf._phasor, (tmp_path / "openems-random/u0", [1e9]), "u0"),
+    ]:
+        with pytest.raises(AssumptionViolation, match=name) as error:
+            fn(*args)
+        assert str(tmp_path) not in str(error.value) and "random" not in str(error.value)

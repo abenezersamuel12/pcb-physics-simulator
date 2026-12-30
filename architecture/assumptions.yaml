@@ -189,6 +189,27 @@ hypotheses:
     reality_checks:
       - independent_canary: "test_unstable_feedback_never_converges_at_zero_residual challenges apparent Picard convergence."
     what_if_false_probe: "tests/unit/test_b5_operating_sim.py"
+    status: SUPERSEDED_BY(v2)
+    superseded_by: H-11@v2
+
+  - id: H-11
+    version: v2
+    tier: subsystem:operating_sim
+    simplification: >
+      Tier 1 analytical enclosure, vents and fan with board-edge convection/radiation and
+      package escape can screen thermal loads. Tier 2 bounded laminar 3D conjugate airflow
+      couples Elmer FlowSolve and HeatSolve with diffuse-gray walls. Reconcile one junction
+      power split in B4/B5, retain residual-gated Picard coupling and ban R_theta_JA.
+      Reject out-of-regime or nonconservative results without silent 2D fallback.
+    basis: >
+      ADR-011 replaces the no-airflow premise. Convective drift can survive apparent
+      convergence, so gate solid energy, air mass and air enthalpy independently.
+    boundary_type: PhysicsMetrics
+    reality_checks:
+      - independent_canary: >
+          Compare injected power against external wall and vent heat rejection. A powered
+          adiabatic sealed cavity cannot have a finite steady state even at zero Picard residual.
+    what_if_false_probe: "tests/unit/test_b5_operating_sim.py"
     status: ACTIVE
 
   - id: H-12
@@ -260,7 +281,7 @@ decisions:
 
   - id: D-04
     summary: "B4: Passive EM & Thermal Field Extractor (SIwave DC, Icepak Thermal Territories, TEM SI, locked 3D Palace/Elmer/openEMS)"
-    requires_assumptions: [H-03@v1, H-05@v1, H-06@v1, H-09@v1, H-10@v1]
+    requires_assumptions: [H-03@v1, H-05@v1, H-06@v1, H-09@v1, H-10@v1, H-11@v2]
     contract_guarantee:
       schema: "schemas/field_model.v1"
       quality_floor: "KCL/Joule <=1e-7; thermal <=1e-6; hardware-calibrated DC/SI/3D + decomposed error bars"
@@ -272,7 +293,7 @@ decisions:
 
   - id: D-05
     summary: "B5: Coupled Operating-Point Simulator (scikit-rf freq-domain, ngspice, IBISCHK, JEDEC 2R/DELPHI, damped Picard, Schur)"
-    requires_assumptions: [H-02@v1, H-03@v1, H-06@v1, H-11@v1]
+    requires_assumptions: [H-02@v1, H-03@v1, H-06@v1, H-11@v2]
     contract_guarantee:
       schema: "schemas/coupled_state.v1"
       quality_floor: "Picard <=1e-3 K; 0 R_theta_JA/phantom-current bugs; 100% PartBundle behavioral adherence"

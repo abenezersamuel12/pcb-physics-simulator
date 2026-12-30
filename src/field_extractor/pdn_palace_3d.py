@@ -934,7 +934,10 @@ def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *
             expected = 0.5 * np.linalg.norm(np.cross(points, np.roll(points, -1, axis=0)).sum(axis=0))
             actual = sum(occ.getMass(2, tag) for _, tag in groups[role])
             _check(expected > 0 and math.isclose(actual, expected, rel_tol=1e-7), "Invalid fragmented port")
-        gmsh.write(str(folder / "case.msh"))
+        try:
+            gmsh.write(str(folder / "case.msh"))
+        except Exception as exc:  # Gmsh raises a plain Exception containing the absolute path.
+            raise InfraViolation("IV-OUTAGE", "Palace mesh export failed") from exc
         return materials, 7 in groups
     finally:
         gmsh.finalize()
@@ -943,9 +946,9 @@ def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *
 def _matrix(folder, key, n):
     file = folder / "postpro" / f"terminal-{key}.csv"
     unit = "H" if key == "M" else "F"
-    _check(file.exists(), f"Missing {file}")
+    _check(file.exists(), f"Missing {file.name}")
     lines = file.read_text().splitlines()
-    _check(len(lines) >= n + 1, f"Truncated {file}")
+    _check(len(lines) >= n + 1, f"Truncated {file.name}")
     header = lines[0].replace(" ", "")
     _check(
         header == "i," + ",".join(f"{key}[i][{i}]({unit})" for i in range(1, n + 1)), "Wrong units or indices"
@@ -953,7 +956,7 @@ def _matrix(folder, key, n):
     try:
         raw = np.loadtxt(file, delimiter=",", skiprows=1, ndmin=2)
     except ValueError as exc:
-        raise AssumptionViolation(HypothesisId.H10, f"Malformed {file}") from exc
+        raise AssumptionViolation(HypothesisId.H10, f"Malformed {file.name}") from exc
     _check(raw.shape == (n, n + 1) and np.array_equal(raw[:, 0], np.arange(1, n + 1)), "Wrong matrix rows")
     mat = raw[:, 1:]
     _check(
@@ -1011,7 +1014,7 @@ def _run(binary, folder, materials, other, direction, magnetic, order):
         proc.returncode == 0
         and proc.stdout.count("PCG solver converged in ") >= count
         and "failed to converge" not in proc.stdout.lower(),
-        f"Palace convergence failure in {folder}",
+        f"Palace convergence failure in {folder.name}",
     )
     return _matrix(folder, "M" if magnetic else "C", count)
 
@@ -1077,13 +1080,10 @@ def _extract(board, canonical, port, mode):
             if not os.access(binary, os.X_OK):
                 raise FileNotFoundError(binary)
         except (ImportError, OSError, RuntimeError) as exc:
-            raise InfraViolation("IV-OUTAGE", f"Missing Palace/Gmsh: {exc}") from exc
-        root = Path(tempfile.mkdtemp(prefix="palace-"))
-        notes.extend(
-            [
-                f"Raw Palace inputs and outputs: {root}",
-                f"Remote PEC load closure at {closure} nm. Unrelated metal has no PEC or ground constraint. PEC sheets omit DC loss.",
-            ]
+            raise InfraViolation("IV-OUTAGE", "Missing Palace/Gmsh") from exc
+        notes.append(
+            f"Remote PEC load closure at {closure} nm. "
+            "Unrelated metal has no PEC or ground constraint. PEC sheets omit DC loss."
         )
         backend = PALACE_BACKEND
         resistance = None
@@ -1104,32 +1104,37 @@ def _extract(board, canonical, port, mode):
             (2, 1.0, 0.5),
             (2, 0.65, 0.5),
         )
-        for step, (order, scale, domain_scale) in enumerate(refinements):
-            values = []
-            for magnetic in (False, True):
-                folder = root / f"{step}-{'M' if magnetic else 'C'}"
-                folder.mkdir()
-                materials, other = _mesh(
-                    gmsh,
-                    folder,
-                    board,
-                    mask,
-                    metal,
-                    z,
-                    nets,
-                    [closure, drive] if magnetic else [],
-                    size * scale,
-                    canonical,
-                    domain_scale=domain_scale,
-                )
-                values.append(_run(binary, folder, materials, other, direction, magnetic, order))
-            cap, loop = values
-            if previous:
-                delta = 100 * max(abs(a / b - 1) for a, b in zip(previous, values))
-                if delta < 1:
-                    break
-            previous = values
-        _check(delta < 1, f"Palace refinement shift {delta:.4g}% in {root}")
+        try:
+            with tempfile.TemporaryDirectory(prefix="palace-") as tmp:
+                root = Path(tmp)
+                for step, (order, scale, domain_scale) in enumerate(refinements):
+                    values = []
+                    for magnetic in (False, True):
+                        folder = root / f"{step}-{'M' if magnetic else 'C'}"
+                        folder.mkdir()
+                        materials, other = _mesh(
+                            gmsh,
+                            folder,
+                            board,
+                            mask,
+                            metal,
+                            z,
+                            nets,
+                            [closure, drive] if magnetic else [],
+                            size * scale,
+                            canonical,
+                            domain_scale=domain_scale,
+                        )
+                        values.append(_run(binary, folder, materials, other, direction, magnetic, order))
+                    cap, loop = values
+                    if previous:
+                        delta = 100 * max(abs(a / b - 1) for a, b in zip(previous, values))
+                        if delta < 1:
+                            break
+                    previous = values
+        except OSError as exc:
+            raise InfraViolation("IV-OUTAGE", "Palace workspace I/O failed") from exc
+        _check(delta < 1, f"Palace refinement shift {delta:.4g}%")
         notes.append(f"Maximum capacitance/inductance shift {delta:.6g}% across final refinements.")
     dim = 50.0 if crop is None else 5.0
     num = delta if crop else 5.0

@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import sys
+from pathlib import Path
+
+from pydantic import ValidationError
 import pytest
 
+from geometry_compiler.compiler import decode_board_ir
+from schemas.operating_contract import CompiledContractReceipt, OperatingContract
 from schemas.board_ir import (
     BoardIR,
     BoardOutline,
     ComponentInstance,
+    EnclosureSpec,
     FabProcessCalibration,
     LayerSpec,
     NetSpec,
@@ -229,7 +238,7 @@ def test_accounting_ledger_and_seal_determinism() -> None:
         )
 
 
-def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
+def _multiphysics_board() -> BoardIR:
     base = _minimal_board()
     comp = ComponentInstance(
         component_id=1,
@@ -291,6 +300,11 @@ def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
             ),
         }
     )
+    return board
+
+
+def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
+    board = _multiphysics_board()
     raw = dumps_canonical_board_ir(board)
     decoded, sha = loads_strict_board_ir(raw, require_canonical_bytes=True)
     assert len(sha) == 64
@@ -317,6 +331,14 @@ def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
     si = SiLineExtraction(route_id="line_50mm", observable_key="si:line_50mm", net_id=1, verdict=Verdict.VERIFIED, solver_backend="skfem_2d_tem", z0_ohm=50.1)
     pdn = PdnExtraction(port_id="pdn_3v3", observable_key="pi:pdn_3v3", supply_net_id=1, return_net_id=2, verdict=Verdict.VERIFIED, solver_backend="palace_3d", l_loop_h=1.2e-9, c_diff_f=3.4e-10)
     rf = RfExtraction(port_id="ant_2g4", observable_key="rf:ant_2g4", verdict=Verdict.VERIFIED, solver_backend="openems_3d", shunt_dc_short_allowed=True, f_res_ghz=2.45)
+    assert th.air_enthalpy_residual is th.air_mass_balance_residual is th.enclosure_internal_air_temp_k is None
+    for field, bad in (("air_mass_balance_residual", -1), ("air_enthalpy_residual", -1),
+                       ("enclosure_internal_air_temp_k", 0)):
+        with pytest.raises(ValidationError):
+            ThermalFieldExtraction(**(th.model_dump() | {field: bad}))
+    assert rf.s11_re == rf.s11_im == rf.s21_re == rf.s21_im == []
+    pairs = dict(s11_re=[0.1], s11_im=[-0.1], s21_re=[0.9], s21_im=[0.0])
+    assert RfExtraction(**(rf.model_dump() | pairs)).model_dump(include=set(pairs)) == pairs
     pm = PhysicsMetrics(
         board_id="minimal_board",
         board_ir_sha256="a" * 64,
@@ -432,6 +454,32 @@ def test_wave2_zero_guesswork_schema_extensions() -> None:
         aliases=["libv2_mosfet_ao3400a_sot_23"],
         overall_verdict=Verdict.VERIFIED,
     )
+    assert sp.transitive_closure_sha256 == {} and sp.pin_bindings[0].reference_kind == "package_pin"
+    assert ds.rating_scope == "unspecified" and ds.variant_ratings == {}
+    ratings = dict(
+        rating_scope="variant_exact",
+        withstand_voltage_v=600.0,
+        variant_ratings={"GBJ2506": {"max_voltage_v": 600.0}},
+    )
+    rated = DatasheetSpec(**(ds.model_dump() | ratings))
+    assert rated.variant_ratings["GBJ2506"]["max_voltage_v"] == rated.withstand_voltage_v == 600.0
+    with pytest.raises(ValidationError):
+        DatasheetSpec(**(rated.model_dump() | {"withstand_voltage_v": 0.0}))
+    model = sp.model_dump()
+    model.update(transitive_closure_files=["child.inc"], transitive_closure_sha256={"child.inc": "a" * 64})
+    assert SpiceModelSpec(**model).transitive_closure_sha256 == {"child.inc": "a" * 64}
+    for bad in ("a" * 63, "A" * 64, "g" * 64, "a" * 65):
+        model["transitive_closure_sha256"]["child.inc"] = bad
+        with pytest.raises(ValidationError):
+            SpiceModelSpec(**model)
+    # Declare the malformed paths so membership alone cannot satisfy the test.
+    for rel in ("", ".", "../escape.inc", "/abs/path.inc", r"a\b.inc", "./a.inc", "a//b.inc"):
+        model.update(transitive_closure_files=[rel], transitive_closure_sha256={rel: "a" * 64})
+        with pytest.raises(ValidationError, match="transitive_closure_sha256"):
+            SpiceModelSpec(**model)
+    model.update(transitive_closure_files=["child.inc"], transitive_closure_sha256={"other.inc": "a" * 64})
+    with pytest.raises(ValidationError, match="transitive_closure_sha256"):
+        SpiceModelSpec(**model)
     assert bundle.spice_models[0].pin_binding_verified is True
     assert bundle.ibis_endpoints[0].pullup_r_on_ohm == pytest.approx(688.83)
     assert bundle.touchstones[0].measurement_topology == "two_port_series_thru"
@@ -440,3 +488,276 @@ def test_wave2_zero_guesswork_schema_extensions() -> None:
     assert board.stackup.copper_rho_ref_temp_mk == 293_150
     cell = SpatialTempCell(layer_id=1, x_nm=0, y_nm=0, temp_k=330.5)
     assert cell.temp_k == pytest.approx(330.5)
+
+
+CAVITY = dict(
+    length_nm=40_000_000,
+    width_nm=30_000_000,
+    height_nm=10_000_000,
+    top_clearance_nm=5_000_000,
+    bottom_clearance_nm=2_000_000,
+    side_clearance_nm=1_000_000,
+)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"width_nm": 30_000_000.0},
+        {"fan_velocity_mm_per_s": 100},
+        {"bottom_clearance_nm": 5_000_000},
+        {"top_clearance_nm": 10_000_000},
+        {"side_clearance_nm": 15_000_000},
+        {"length_nm": 1_999_999},
+        {"wall_emissivity_ppm": 1_000_001},
+        {"gravity_axis": "up"},
+    ],
+)
+def test_enclosure_constraints(edit):
+    with pytest.raises(ValidationError):
+        EnclosureSpec(**(CAVITY | edit))
+
+
+@pytest.mark.parametrize("edit", [{"fan_velocity_mm_per_s": 100}, {"wall_emissivity_ppm": 1_000_001}])
+def test_board_ir_rejects_invalid_copied_enclosure(edit):
+    enclosure = EnclosureSpec(**CAVITY).model_copy(update=edit)
+    boundary = ThermalBoundarySpec().model_copy(update={"enclosure": enclosure})
+    board = _minimal_board().model_copy(update={"thermal_boundary": boundary})
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA.*enclosure"):
+        dumps_canonical_board_ir(board)
+
+
+def test_m3_canonical_bytes_and_m4_roundtrip():
+    board = _multiphysics_board()
+    raw = dumps_canonical_board_ir(board)
+    # Captured before ADR-011 on 523a567801b9b47dba08371f8294e5740199b9dc.
+    assert (
+        hashlib.sha256(raw).hexdigest() == "9c36da816577b941fb4e6c601896561c5a9f06e20a4ffa7b32f0581eb5bfad95"
+    )
+    assert all(key not in raw for key in (b'"enclosure"', b'"eval_freq_start_hz"', b'"eval_freq_stop_hz"'))
+    assert decode_board_ir(raw, require_canonical_bytes=True) == board
+    payload = board.model_dump(mode="json")
+    with pytest.raises(AssumptionViolation, match="H-04"):
+        decode_board_ir(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")), require_canonical_bytes=True
+        )
+    payload["thermal_boundary"]["enclosure"] = CAVITY | dict(vent_open_area_ppm=1, fan_velocity_mm_per_s=500)
+    payload["contract"]["rf_ports"][0].update(
+        eval_freq_start_hz=2_350_000_000, eval_freq_stop_hz=2_550_000_000
+    )
+    populated = BoardIR.model_validate(payload)
+    encoded = dumps_canonical_board_ir(populated)
+    assert json.loads(encoded)["thermal_boundary"]["enclosure"]["wall_emissivity_ppm"] == 850_000
+    assert decode_board_ir(encoded, require_canonical_bytes=True) == populated
+    assert dumps_canonical_board_ir(board) == raw
+
+
+@pytest.mark.parametrize("start,stop", [(1, None), (None, 2), (1, 5), (2, 2), (5, 4), (2, 7)])
+def test_rf_eval_window(start, stop):
+    board = _multiphysics_board()
+    port = board.contract.rf_ports[0]
+    sweep = dict(freq_start_hz=2, freq_stop_hz=6)
+    RfPortContract(**(port.model_dump() | sweep | dict(eval_freq_start_hz=2, eval_freq_stop_hz=6)))
+    edit = sweep | dict(eval_freq_start_hz=start, eval_freq_stop_hz=stop)
+    with pytest.raises(ValidationError):
+        RfPortContract(**(port.model_dump() | edit))
+    board.contract.rf_ports[0] = port.model_copy(update=edit)
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
+        dumps_canonical_board_ir(board)
+
+
+def test_spice_reference_has_no_package_pin():
+    ref = dict(subckt_terminal="5", role="ground", reference_kind="spice_ground_ref")
+    assert SubcktPinBinding(**ref).package_pin_numbers == []
+    with pytest.raises(ValidationError):
+        SubcktPinBinding(**ref, package_pin_numbers=["5"])
+
+
+@pytest.fixture
+def operating_contract() -> OperatingContract:
+    digest = "a" * 64
+    citation = dict(source_kind="datasheet_pdf", reference="p1", rationale="3.3 V input")
+    return OperatingContract(
+        source_ref=dict(
+            archive_relpath="demo.zip",
+            archive_sha256=digest,
+            project_member="demo",
+            pcb_ordinal=1,
+            scenario_id="nominal",
+        ),
+        imported_board_ir_sha256=digest,
+        catalog_manifest_sha256=digest,
+        voltage_regime="SELV_NO_BARRIER",
+        voltage_domains=dict(voltage_regime="SELV_NO_BARRIER"),
+        supply_entry_evidence=dict(
+            input_refdes=["J1"], input_nets=["VCC"], max_source_voltage_mv=3300, evidence=citation
+        ),
+        isolation_boundary_review=dict(
+            slot_dispositions=[dict(slot_id=1, kind="mechanical_mounting", rationale="Mounting tab")],
+            component_dispositions=[dict(refdes="U1", role="non_isolating", rationale="Linear regulator")],
+            summary_rationale="Single 3.3 V domain",
+        ),
+        component_bindings=[dict(refdes="U1", dissipation_uw=10, evidence=citation)],
+        dielectric_overrides=[
+            dict(layer_id=2, material="FR4", er_ppm=4_200_000, tan_delta_ppm=20_000, evidence=citation)
+        ],
+        thermal_boundary=dict(enclosure=CAVITY),
+        study_validations=[dict(study="thermal", target="U1", status="MISSING_EVIDENCE_HELD", detail="Tj")],
+        notes=["0.5 W limit"],
+    )
+
+
+def test_operating_contract_terminal_roundtrip(operating_contract):
+    data = operating_contract.model_dump()
+    data["terminals"] = [
+        dict(
+            terminal_group_id=i,
+            name=name,
+            component_id=component,
+            logical_pin_group_id=i,
+            net_id=net,
+            role=role,
+        )
+        for i, name, component, net, role in (
+            (1, "VIN", 1, 2, "source"),
+            (2, "VCC", 2, 2, "load"),
+            (3, "GND", 2, 1, "return"),
+            (4, "ANT", 2, 3, "rf_port"),
+        )
+    ]
+    data["dc_rails"] = [
+        dict(
+            rail_id="3v3",
+            supply_net_id=2,
+            return_net_id=1,
+            source_terminals=[1],
+            load_terminals=[2],
+            return_terminals=[3],
+            load_current_ua=100_000,
+            source_voltage_mv=3300,
+        )
+    ]
+    data["pdn_ports"] = [
+        dict(port_id="pdn", supply_net_id=2, return_net_id=1, pos_terminal=2, neg_terminal=3)
+    ]
+    data["rf_ports"] = [
+        dict(port_id="rf", feed_net_id=3, return_net_id=1, feed_terminal=4, return_terminal=3)
+    ]
+    contract = OperatingContract.model_validate(data)
+    assert OperatingContract.model_validate_json(contract.model_dump_json()) == contract
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("source_ref", "archive_relpath"), ""),
+        (("source_ref", "project_member"), ""),
+        (("source_ref", "scenario_id"), ""),
+        (("supply_entry_evidence", "evidence", "reference"), ""),
+        (("supply_entry_evidence", "evidence", "rationale"), ""),
+        (("supply_entry_evidence", "input_refdes"), []),
+        (("supply_entry_evidence", "input_nets"), []),
+        (("supply_entry_evidence", "input_refdes", 0), ""),
+        (("supply_entry_evidence", "input_nets", 0), ""),
+        (("isolation_boundary_review", "slot_dispositions", 0, "slot_id"), "1"),
+        (("isolation_boundary_review", "slot_dispositions", 0, "slot_id"), 0),
+        (("isolation_boundary_review", "slot_dispositions", 0, "rationale"), ""),
+        (("isolation_boundary_review", "component_dispositions", 0, "refdes"), ""),
+        (("isolation_boundary_review", "component_dispositions", 0, "rationale"), ""),
+        (("isolation_boundary_review", "summary_rationale"), ""),
+        (("dielectric_overrides", 0, "material"), ""),
+        (("component_bindings", 0, "refdes"), ""),
+        (("component_bindings", 0, "part_id"), ""),
+        (("study_validations", 0, "target"), ""),
+        (("study_validations", 0, "detail"), ""),
+    ],
+)
+def test_operating_contract_rejects_invalid_evidence(operating_contract, path, value):
+    data = operating_contract.model_dump()
+    parent = data
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    with pytest.raises(ValidationError) as exc:
+        OperatingContract.model_validate(data)
+    assert exc.value.errors()[0]["loc"] == path
+
+
+def test_operating_contract_voltage_consistency(operating_contract):
+    data = operating_contract.model_dump()
+    barrier = dict(
+        barrier_id=1,
+        domain_a_id=1,
+        domain_b_id=2,
+        min_clearance_nm=1_000_000,
+        min_creepage_nm=2_000_000,
+        min_dti_nm=500_000,
+        working_voltage_peak_mv=325_000,
+    )
+    domains = data["voltage_domains"]
+    populated = (([barrier], []), ([], [barrier]), ([barrier], [barrier]))
+    for outer, inner in populated:
+        data["galvanic_barriers"] = outer
+        domains["galvanic_barriers"] = inner
+        with pytest.raises(ValidationError, match="SELV_NO_BARRIER"):
+            OperatingContract.model_validate(data)
+    data["galvanic_barriers"] = []
+    domains["galvanic_barriers"] = []
+    data["voltage_regime"] = "BARRIER_RATED"
+    with pytest.raises(ValidationError, match="voltage_regime"):
+        OperatingContract.model_validate(data)
+    domains["voltage_regime"] = "BARRIER_RATED"
+    for outer, inner in populated:
+        data["galvanic_barriers"] = outer
+        domains["galvanic_barriers"] = inner
+        OperatingContract.model_validate(data)
+    data["galvanic_barriers"] = [barrier]
+    domains["galvanic_barriers"] = [barrier | {"min_clearance_nm": 2_000_000}]
+    with pytest.raises(ValidationError, match="galvanic_barriers"):
+        OperatingContract.model_validate(data)
+
+
+def test_operating_contract_integer_units_and_receipt(operating_contract):
+    contract = operating_contract
+    digest = "a" * 64
+    assert OperatingContract.model_validate_json(contract.model_dump_json()) == contract
+    assert contract.status == "draft"
+    for key, value in (
+        ("dissipation_uw", 10.0),
+        ("height_nm", True),
+        ("tj_max_mk", 273_150),
+        ("variant_max_voltage_mv", "3300"),
+        ("r_theta_ja_mk_per_w", 1000),
+    ):
+        data = contract.model_dump()
+        data["component_bindings"][0][key] = value
+        with pytest.raises(ValidationError):
+            OperatingContract.model_validate_json(json.dumps(data))
+    for field, value in (("pcb_ordinal", 1.0), ("archive_sha256", "z" * 64)):
+        data = contract.model_dump()
+        data["source_ref"][field] = value
+        with pytest.raises(ValidationError):
+            OperatingContract.model_validate(data)
+    receipt = CompiledContractReceipt(
+        operating_contract_sha256=digest,
+        imported_board_ir_sha256=digest,
+        compiled_board_ir_sha256=digest,
+        catalog_manifest_sha256=digest,
+        preserved_expected_links=0,
+        study_validations=contract.study_validations,
+    )
+    assert CompiledContractReceipt.model_validate_json(receipt.model_dump_json()) == receipt
+
+
+def test_sealed_m3_bundles():
+    library = Path(os.environ.get("PCB_DATA_DIR", Path(sys.prefix).parent / "pcb-data")) / "parts_library"
+    if not library.is_dir():
+        pytest.skip("Set PCB_DATA_DIR to the authoritative pcb-data for the sealed catalog")
+    catalog = json.loads((library / "catalog_manifest.json").read_bytes())
+    paths = {p.relative_to(library).as_posix() for p in (library / "bundles").rglob("*.json")}
+    assert paths == {entry["bundle_relpath"] for entry in catalog["entries"]}
+    assert len(paths) == len(catalog["entries"]) == catalog["total_parts"] == 2457
+    for entry in catalog["entries"]:
+        raw = (library / entry["bundle_relpath"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == entry["bundle_sha256"], entry["part_id"]
+        assert PartBundle.model_validate_json(raw).part_id == entry["part_id"]

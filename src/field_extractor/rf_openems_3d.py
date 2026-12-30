@@ -425,18 +425,18 @@ def _run(folder, binary, xml, *args):
         [binary, xml, *args], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     (folder / (xml + ".log")).write_text(proc.stdout)
-    _check(proc.returncode == 0, f"Failed solver in {folder}")
+    _check(proc.returncode == 0, f"Failed solver in drive {folder.name}")
     if xml == "case.xml":
         steps = ET.parse(folder / xml).find("FDTD").get("NumberOfTimesteps")
-        _check(f"Time for {steps} iterations" in proc.stdout, f"Incomplete fixed-step run in {folder}")
+        _check(f"Time for {steps} iterations" in proc.stdout, f"Incomplete fixed-step run in drive {folder.name}")
 
 
 def _probe_indices(path):
-    _check(path.exists(), f"Missing probe {path}")
+    _check(path.exists(), f"Missing probe {path.name}")
     with path.open() as stream:
         header = "".join(stream.readline() for _ in range(4))
     pairs = re.findall(r"->\s*\[(\d+),\s*(\d+),\s*(\d+)\]", header)
-    _check(len(pairs) == 2, f"Missing Yee probe coordinates {path}")
+    _check(len(pairs) == 2, f"Missing Yee probe coordinates {path.name}")
     return np.array(pairs, dtype=int)
 
 
@@ -449,7 +449,7 @@ def _verify_stagger(folder, i, d, axes=None, gap=None):
     if axes is not None:
         _, lo, hi = gap
         expected = np.array([[np.searchsorted(axis, v) for axis, v in zip(axes, pt)] for pt in (lo, hi)])
-        _check(np.array_equal(u, expected), f"Voltage probe snapped off feed in {folder}")
+        _check(np.array_equal(u, expected), f"Voltage probe snapped off feed in drive {folder.name}")
         mid = _dual_index(axes[d], lo[d], hi[d])
     _check(
         u[0, d] <= mid < u[1, d]
@@ -457,27 +457,27 @@ def _verify_stagger(folder, i, d, axes=None, gap=None):
         and np.array_equal(u[0, transverse], u[1, transverse])
         and np.array_equal(h[1, transverse], u[0, transverse])
         and np.array_equal(h[0, transverse], u[0, transverse] - 1),
-        f"Incorrect dual-Yee contour in {folder}",
+        f"Incorrect dual-Yee contour in drive {folder.name}",
     )
 
 
 def _phasor(path, f):
-    _check(path.exists(), f"Missing probe {path}")
+    _check(path.exists(), f"Missing probe {path.name}")
     try:
         data = np.loadtxt(path, comments=("#", "%"), ndmin=2)
     except ValueError as exc:
-        raise AssumptionViolation(HypothesisId.H10, f"Malformed probe {path}") from exc
-    _check(data.shape[1] == 2 and len(data) > 10 and np.isfinite(data).all(), f"Invalid samples {path}")
+        raise AssumptionViolation(HypothesisId.H10, f"Malformed probe {path.name}") from exc
+    _check(data.shape[1] == 2 and len(data) > 10 and np.isfinite(data).all(), f"Invalid samples {path.name}")
     time, signal = data.T
     peak = np.max(abs(signal))
     _check(
         peak > 0 and np.max(abs(signal[-max(4, len(signal) // 10) :])) < 0.005 * peak,
-        f"Probe has not decayed: {path}",
+        f"Probe has not decayed: {path.name}",
     )
     dt = np.diff(time)
     _check(
         dt[0] > 0 and np.allclose(dt, dt[0], atol=0, rtol=0.002) and dt[0] * max(f) < 0.5,
-        f"Invalid sampling {path}",
+        f"Invalid sampling {path.name}",
     )
     return np.array([np.sum(signal * np.exp(-2j * math.pi * freq * time)) * dt[0] for freq in f])
 
@@ -509,7 +509,7 @@ def _sweep(root, binary, p, canonical, scene, axes, f, far=None):
     _check(
         np.all(np.linalg.cond(inc) < 1e6)
         and np.min(abs(inc.diagonal(axis1=1, axis2=2))) > 1e-5 * abs(inc).max(),
-        f"Unresolved port drive in {root}",
+        f"Unresolved port drive in {root.name}",
     )
     s = ref @ np.linalg.inv(inc)
     return s, abs(inc[:, 0, 0]) ** 2 / (2 * r), _gate(s)
@@ -527,7 +527,7 @@ def _far(folder, binary, freq, incident, accepted):
         ET.SubElement(doc, "Planes", E_Field=f"E{i}.h5", H_Field=f"H{i}.h5")
     ET.ElementTree(doc).write(folder / "far.xml")
     _run(folder, binary, "far.xml")
-    _check((folder / "result.h5").is_file(), f"Missing nf2ff result in {folder}")
+    _check((folder / "result.h5").is_file(), f"Missing nf2ff result in drive {folder.name}")
     with h5py.File(folder / "result.h5") as file:
         attrs = file["nf2ff"].attrs
         power = float(attrs["Prad"][0])
@@ -567,36 +567,39 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
     def executable(binary):
         path = shutil.which(binary)
         if not path:
-            raise InfraViolation("IV-OUTAGE", f"Unavailable executable {binary}")
+            raise InfraViolation("IV-OUTAGE", "Unavailable RF solver executable")
         return str(Path(path).absolute())
 
     openems = executable(openems)
     if antenna:
         nf2ff = executable(nf2ff)
-    root = Path(tempfile.mkdtemp(prefix="openems-"))
     f = np.linspace(p.freq_start_hz, p.freq_stop_hz, p.freq_points)
     coarse_axes = _grid(scene, 0.8)
     axes = _grid(scene, 0.6)
     _check(any(not np.array_equal(a, b) for a, b in zip(coarse_axes, axes)), "No independent RF refinement")
-    coarse, _, _ = _sweep(root / "coarse", openems, p, canonical, scene, coarse_axes, f)
-    s, _, (sv, rec) = _sweep(root / "fine", openems, p, canonical, scene, axes, f)
-    shift = float(abs(s - coarse).max())
-    _check(shift < 0.01, f"S matrix refinement shift {shift} in {root}")
-    k = int(np.argmin(abs(s[:, 0, 0])))
-    direct = gain = None
-    if antenna:
-        check, power, _ = _sweep(root / "pattern", openems, p, canonical, scene, axes, f, f[k])
-        _check(abs(check - s).max() < 0.001, "Inconsistent nf2ff rerun")
-        direct, gain = _far(
-            root / "pattern" / "0", nf2ff, f[k], power[k], power[k] * (1 - abs(s[k, 0, 0]) ** 2)
-        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="openems-") as tmp:
+            root = Path(tmp)
+            coarse, _, _ = _sweep(root / "coarse", openems, p, canonical, scene, coarse_axes, f)
+            s, _, (sv, rec) = _sweep(root / "fine", openems, p, canonical, scene, axes, f)
+            shift = float(abs(s - coarse).max())
+            _check(shift < 0.01, f"S matrix refinement shift {shift}")
+            k = int(np.argmin(abs(s[:, 0, 0])))
+            direct = gain = None
+            if antenna:
+                check, power, _ = _sweep(root / "pattern", openems, p, canonical, scene, axes, f, f[k])
+                _check(abs(check - s).max() < 0.001, "Inconsistent nf2ff rerun")
+                direct, gain = _far(
+                    root / "pattern" / "0", nf2ff, f[k], power[k], power[k] * (1 - abs(s[k, 0, 0]) ** 2)
+                )
+    except OSError as exc:
+        raise InfraViolation("IV-OUTAGE", "openEMS workspace I/O failed") from exc
 
     def db(a):
         return (20 * np.log10(np.maximum(abs(a), 1e-15))).tolist()
 
     reflection = db(s[:, 0, 0])
     notes = [
-        f"Raw openEMS artifacts: {root}",
         "PEC sheets, band-center dielectric conductivity. Error terms estimated.",
     ]
     uncertainty = 0.02

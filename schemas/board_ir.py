@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from schemas.errors import (
     AssumptionViolation,
@@ -338,6 +338,33 @@ class FabProcessCalibration(StrictSchemaModel):
     fr4_emissivity_ppm: int = Field(default=900_000, ge=0, le=1_000_000)
 
 
+class EnclosureSpec(StrictSchemaModel):
+    """Internal cavity dimensions, board clearances and airflow in integer units."""
+
+    length_nm: int = Field(gt=0)
+    width_nm: int = Field(gt=0)
+    height_nm: int = Field(gt=0)
+    top_clearance_nm: int = Field(ge=0)
+    bottom_clearance_nm: int = Field(ge=0)
+    side_clearance_nm: int = Field(ge=0)
+    wall_emissivity_ppm: int = Field(default=850_000, ge=0, le=1_000_000)
+    wall_h_ext_mw_per_m2k: int = Field(default=10_000, ge=0)
+    vent_open_area_ppm: int = Field(default=0, ge=0, le=1_000_000)
+    fan_velocity_mm_per_s: int = Field(default=0, ge=0)
+    fan_axis: Literal["+x", "-x", "+y", "-y", "+z", "-z"] = "+x"
+    gravity_axis: Literal["-z", "+z", "-y", "+y", "-x", "+x"] = "-z"
+
+    @model_validator(mode="after")
+    def validate_cavity(self) -> EnclosureSpec:
+        if self.top_clearance_nm + self.bottom_clearance_nm >= self.height_nm:
+            raise ValueError("top and bottom clearances must leave positive board height")
+        if 2 * self.side_clearance_nm >= min(self.length_nm, self.width_nm):
+            raise ValueError("side clearance must leave positive board area")
+        if self.fan_velocity_mm_per_s > 0 and self.vent_open_area_ppm == 0:
+            raise ValueError("fan_velocity_mm_per_s > 0 requires vent_open_area_ppm > 0")
+        return self
+
+
 class ThermalBoundarySpec(StrictSchemaModel):
     """Optional explicit thermal environment & convective boundary conditions (ADR-009, H-11)."""
 
@@ -358,6 +385,7 @@ class ThermalBoundarySpec(StrictSchemaModel):
     bare_copper_bottom: bool = False
     transient_duration_ms: int | None = Field(default=None, gt=0)
     ambient_max_temp_mk: int | None = Field(default=None, gt=100_000, lt=500_000)
+    enclosure: EnclosureSpec | None = None
 
 
 class ThermalContract(StrictSchemaModel):
@@ -420,6 +448,20 @@ class RfPortContract(StrictSchemaModel):
     freq_stop_hz: int = Field(default=6_000_000_000, gt=0)
     freq_points: int = Field(default=101, ge=5, le=1001)
     max_timesteps: int = Field(default=120_000, ge=1000, le=2_000_000)
+    eval_freq_start_hz: int | None = Field(default=None, gt=0)
+    eval_freq_stop_hz: int | None = Field(default=None, gt=0)
+
+    def valid_eval_window(self) -> bool:
+        start, stop = self.eval_freq_start_hz, self.eval_freq_stop_hz
+        return (start is None and stop is None) or (
+            start is not None and stop is not None and self.freq_start_hz <= start < stop <= self.freq_stop_hz
+        )
+
+    @model_validator(mode="after")
+    def validate_eval_window(self) -> RfPortContract:
+        if not self.valid_eval_window():
+            raise ValueError("RF evaluation band requires both endpoints in ascending order within the sweep")
+        return self
 
 
 class SchematicAndTerminalContract(StrictSchemaModel):
@@ -767,6 +809,17 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                     context={"port_id": pdn.port_id, "component_id": cid},
                 )
 
+    if board.thermal_boundary is not None and board.thermal_boundary.enclosure is not None:
+        # Validate raw fields because model_copy(update=...) bypasses field and cavity checks.
+        try:
+            EnclosureSpec.model_validate(dict(board.thermal_boundary.enclosure))
+        except ValidationError as exc:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Invalid thermal enclosure: {exc}",
+                context={"hypothesis": HypothesisId.H04.value},
+            ) from exc
+
     for rf in board.contract.rf_ports:
         if rf.feed_net_id not in net_ids or rf.return_net_id not in net_ids:
             raise CandidateViolation(
@@ -781,6 +834,12 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
                     f"RF port {rf.port_id} references unknown terminal_group_id {tg_id}",
                     context={"port_id": rf.port_id},
                 )
+        if not rf.valid_eval_window():  # model_copy(update=...) can bypass Pydantic validation.
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"RF port {rf.port_id} has an invalid evaluation band",
+                context={"port_id": rf.port_id},
+            )
         if rf.freq_start_hz >= rf.freq_stop_hz:
             raise CandidateViolation(
                 CandidateViolationCode.CV_SCHEMA,
@@ -793,6 +852,14 @@ def dumps_canonical_board_ir(board: BoardIR) -> bytes:
     """Serialize a validated BoardIR into deterministic sorted-key canonical JSON bytes."""
     validate_board_ir_integrity(board)
     payload = board.model_dump(mode="json")
+    # Keep M3 bytes, including every pre-existing explicit null.
+    boundary = payload.get("thermal_boundary")
+    if boundary is not None and boundary.get("enclosure") is None:
+        boundary.pop("enclosure", None)
+    for rf in (payload.get("contract") or {}).get("rf_ports", []):
+        for key in ("eval_freq_start_hz", "eval_freq_stop_hz"):
+            if rf.get(key) is None:
+                rf.pop(key, None)
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     return text.encode("utf-8")
 

@@ -620,7 +620,7 @@ def test_docker_mount_and_deadline(monkeypatch, tmp_path):
         with pytest.raises(worker_pool.WorkerFailure):
             pool.solve(board_input(), config, "fixture")
         (cmd,) = calls
-        assert cmd[cmd.index("--memory") + 1] == cmd[cmd.index("--memory-swap") + 1] == "8g"
+        assert cmd[cmd.index("--memory") + 1] == cmd[cmd.index("--memory-swap") + 1] == "16g"
         assert f"type=bind,src={tmp_path.resolve()},dst=/parts_catalog,readonly" in cmd
         internal = "/work/pcb-data/parts_library"
         frame = pool._docker_solve(dict(config=dict(parts_catalog_dir=internal)))
@@ -700,6 +700,23 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
     host = tmp_path / "catalog"
     write_catalog(host)
     (host / "ignored.json").write_text("unrelated")
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / "main.mod").write_text(".include child.inc")
+    (raw / "child.inc").write_text("R1 1 0 1000")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "entries": [
+                    {
+                        "relpath": "raw_models/child.inc",
+                        "sha256": hashlib.sha256((raw / "child.inc").read_bytes()).hexdigest(),
+                    }
+                ]
+            }
+        )
+    )
     cache = tmp_path / "Library/Caches/colima"
     cache.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -711,6 +728,13 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
         snapshots.append(snapshot)
         assert load_parts_catalog(snapshot) == load_parts_catalog(host)
         assert not (snapshot / "ignored.json").exists()
+        staged = snapshot.parent / "manifest.json"
+        assert staged.read_bytes() == manifest.read_bytes()
+        assert staged.stat().st_mode & 0o777 == 0o644
+        assert f"type=bind,src={staged},dst=/parts_data/manifest.json,readonly" in cmd
+        assert f"type=bind,src={snapshot.parent / 'raw_models'},dst=/parts_data/raw_models,readonly" in cmd
+        assert "PCB_DATA_DIR=/parts_data" in cmd
+        assert (snapshot.parent / "raw_models/child.inc").read_bytes() == (raw / "child.inc").read_bytes()
         assert mount.endswith(",readonly")
         raise OSError("intercepted")
 
@@ -1061,10 +1085,14 @@ def test_docker_internal_path_normalization_and_escape(monkeypatch):
         assert b.assumption_violations[0]["code"] == "H-02" and not b.infra_events
 
 
-@pytest.mark.parametrize("replacement", ["new_manifest", "new_inode", "in_place"])
+@pytest.mark.parametrize("replacement", ["new_manifest", "new_inode", "in_place", "data_manifest"])
 def test_docker_atomic_catalog_replacement(tmp_path, monkeypatch, replacement):
     root = tmp_path / "current"
     write_catalog(root)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(b"{}")
+    cfg = SimulationRequestConfig(parts_catalog_dir=str(root))
+    previous = config_sha256(cfg)
     if replacement == "new_inode":
         write_catalog(tmp_path / "next")
     else:
@@ -1083,7 +1111,11 @@ def test_docker_atomic_catalog_replacement(tmp_path, monkeypatch, replacement):
         slot = pool._proc = object()
         pool._docker_solve(request)
         assert not retired
-        if replacement == "in_place":
+        if replacement == "data_manifest":
+            assert pool._mount.manifest_sha256 == hashlib.sha256(b"{}").hexdigest()
+            manifest.write_bytes(b'{"entries":[]}')
+            assert config_sha256(cfg) != previous
+        elif replacement == "in_place":
             write_catalog(root, [("new", "MPN")])
         else:
             root.rename(tmp_path / "previous")
@@ -1342,3 +1374,36 @@ def test_isolated_diagnostic_success_on_heater(command, tmp_path, capsys):
         assert output and all((tmp_path / name).is_file() for name in output)
     else:
         assert output["board_id"] == "cold-replay" and output["overall_verdict"] == "VERIFIED"
+
+
+def test_colima_rejects_manifest_drift_before_launch(monkeypatch, tmp_path):
+    host = tmp_path / "catalog"
+    write_catalog(host)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    cache = tmp_path / "Library/Caches/colima"
+    cache.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "digest arm64")
+    monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    read_catalog = worker_pool.read_catalog
+
+    def mutate(root, snapshot=None):
+        if snapshot is not None:
+            manifest.write_text('{"changed":true}')
+        return read_catalog(root, snapshot)
+
+    monkeypatch.setattr(worker_pool, "read_catalog", mutate)
+    with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
+        with pytest.raises(InfraViolation, match="IV-REPLAY-DRIFT"):
+            pool.solve(board_input(), SimulationRequestConfig(parts_catalog_dir=str(host)), "fixture")
+    assert not list(cache.iterdir())
+
+
+def test_manifest_symlink_is_not_mounted(tmp_path):
+    host = tmp_path / "catalog"
+    write_catalog(host)
+    (tmp_path / "manifest.json").symlink_to(host / "catalog_manifest.json")
+    with WarmWorkerPool(mode="docker") as pool:
+        with pytest.raises(AssumptionViolation, match="regular file"):
+            pool._docker_solve(dict(config=dict(parts_catalog_dir=str(host))))
