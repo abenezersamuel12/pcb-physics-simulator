@@ -12,7 +12,9 @@ import pytest
 from field_extractor.roi_crop import terminal_group
 from geometry_compiler.compiler import compile_board
 from preflight_library.easyeda_importer import import_easyeda_project_to_board_irs, import_easyeda_to_board_ir
+from preflight_library.kicad_gerber_importer import import_gerber_dir_to_board_ir
 from preflight_library.operating_contract import (
+    _stub_artwork,
     bind_gerber_stub_short_contract,
     compile_operating_contract,
     prepare_preflight_packet,
@@ -931,7 +933,8 @@ def test_stub_short_x2_polarity_and_physical_contacts():
     assert groups[:2] == groups[2:] and groups[0] != groups[1]
 
 
-def test_stub_short_infers_x2_nets_from_layers(tmp_path):
+@pytest.fixture
+def stub_artwork(tmp_path):
     def artwork(layer, function, draws):
         (tmp_path / f"fixture-{layer}.gbr").write_text(
             f"%TF.FileFunction,{function}*%\n%FSLAX36Y36*%\n%MOMM*%\n"
@@ -952,6 +955,10 @@ def test_stub_short_infers_x2_nets_from_layers(tmp_path):
         "Ref,Val,PosX,PosY,Rot\nSP1,Simulation_Port,2,3,0\nSP2,Simulation_Port,8,3,0\n"
     )
 
+    return artwork
+
+
+def test_stub_short_infers_x2_nets_from_layers(tmp_path, stub_artwork):
     board = bind_gerber_stub_short_contract(tmp_path)
     assert [(n.name, n.net_id, n.is_ground) for n in board.nets] == [
         ("RF_SIG", 1, False),
@@ -964,6 +971,47 @@ def test_stub_short_infers_x2_nets_from_layers(tmp_path):
         ("SP2_RETURN", 2),
     ]
     assert [d.net_id for d in board.drills] == [2]
-    artwork("B_Cu", "Copper,L3,Bot", via.replace("PLANE_REF", "OTHER"))
+    stub_artwork("B_Cu", "Copper,L3,Bot", "%TO.N,OTHER*%\nX5000000Y1000000D03*")
     with pytest.raises(ValueError, match="distinct F.Cu signal"):
         bind_gerber_stub_short_contract(tmp_path)
+
+
+def test_stub_short_missing_x2_layer(tmp_path, stub_artwork):
+    stub_artwork("B_Cu", "Copper,L3,Bot", "X5000000Y1000000D03*")
+    with pytest.raises(ValueError, match="Missing X2 nets on fixture-B_Cu"):
+        bind_gerber_stub_short_contract(tmp_path)
+
+
+@pytest.mark.parametrize("attribute", ["%TD*%", "%TO.N,*%", "%TO.N,A,B*%"])
+def test_stub_short_invalid_single_net_flash(tmp_path, stub_artwork, attribute):
+    draws = f"%TO.N,PLANE_REF*%\nX5000000Y1000000D03*\n{attribute}\nX6000000Y1000000D03*"
+    stub_artwork("B_Cu", "Copper,L3,Bot", draws)
+    with pytest.raises(ValueError, match="Ambiguous X2 net on fixture-B_Cu"):
+        bind_gerber_stub_short_contract(tmp_path)
+
+
+@pytest.mark.parametrize("attribute", ["%TD*%", "%TD.N*%", "%TO.N,RF_SIG*%"])
+def test_stub_short_ambiguous_region(tmp_path, stub_artwork, attribute):
+    region = "G36*\nX0Y0D02*\nX1000000Y0D01*\nX1000000Y1000000D01*\nX0Y0D01*\nG37*"
+    stub_artwork("B_Cu", "Copper,L3,Bot", f"%TO.N,PLANE_REF*%\n{attribute}\n{region}")
+    with pytest.raises(ValueError, match="Ambiguous X2 net on fixture-B_Cu"):
+        bind_gerber_stub_short_contract(tmp_path)
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_stub_short_placement_count(tmp_path, stub_artwork, count):
+    placement = tmp_path / "fixture-top-pos.csv"
+    if count == 0:
+        placement.unlink()
+    else:
+        (tmp_path / "duplicate-top-pos.csv").write_bytes(placement.read_bytes())
+    with pytest.raises(ValueError, match="Expected exactly one .*top-pos.csv placement file"):
+        bind_gerber_stub_short_contract(tmp_path)
+
+
+def test_stub_short_unattributed_primitive(tmp_path, stub_artwork):
+    board = import_gerber_dir_to_board_ir(tmp_path)
+    layers = {layer.name: layer.layer_id for layer in board.stackup.layers}
+    (tmp_path / "fixture-B_Cu.gbr").unlink()
+    with pytest.raises(ValueError, match="Unattributed Gerber X2 copper primitive fixture-B_Cu.gbr#0"):
+        _stub_artwork(tmp_path, board, layers["F.Cu"], layers["In1.Cu"])

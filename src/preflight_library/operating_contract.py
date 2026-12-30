@@ -825,20 +825,35 @@ def _stub_artwork(
     declared = set()
     for path in sorted(fab.glob("*Cu.gbr")):
         raw = path.read_text(encoding="utf-8-sig")
-        labels = set(re.findall(r"%TO\.N,([^*]+)\*%", raw))
-        declared.update(labels)
+        labels = set(re.findall(r"%TO\.N,([^*]*)\*%", raw))
         if not labels:
             raise ValueError(f"Missing X2 nets on {path.name}")
+        if any(not label or "," in label for label in labels):
+            raise ValueError(f"Ambiguous X2 net on {path.name}")
+        declared.update(labels)
+        if len(labels) == 1:
+            # Gerbonara can lose Region attributes. Check the net at each region start.
+            active = False
+            for command in re.findall(r"%TO\.N,[^*]*\*%|%TD(?:\.N)?\*%|G36\*", raw):
+                if command == "G36*":
+                    if not active:
+                        raise ValueError(f"Ambiguous X2 net on {path.name} at G36")
+                else:
+                    active = command.startswith("%TO.N,")
         for i, obj in enumerate(gn.GerberFile.from_string(raw).objects):
-            # Gerbonara regions can lose attributes. Only single-net artwork is unambiguous.
-            if len(labels) == 1:
-                label = next(iter(labels))
-            else:
+            if isinstance(obj.attrs, dict):
                 if len(obj.attrs.get(".N", ())) != 1:
                     raise ValueError(f"Ambiguous X2 net on {path.name}#{i}")
                 (label,) = obj.attrs[".N"]
+            elif isinstance(obj, gn.graphic_objects.Region) and len(labels) == 1:
+                (label,) = labels
+            else:
+                raise ValueError(f"Ambiguous X2 net on {path.name}#{i}")
             nets[f"{path.name}#{i}"] = label
 
+    for p in board.copper:
+        if p.source_id not in nets:
+            raise ValueError(f"Unattributed Gerber X2 copper primitive {p.source_id}")
     returns = {nets[p.source_id] for p in board.copper if p.layer_id == plane}
     feeds = {nets[p.source_id] for p in board.copper if p.layer_id == top and p.kind == "track"} - returns
     if len(returns) != 1 or len(feeds) != 1 or declared != returns | feeds:
