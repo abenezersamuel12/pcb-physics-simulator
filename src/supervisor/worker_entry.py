@@ -100,10 +100,11 @@ def _disposable(request, control):
 
 
 _FAST_REJECT_B64_LIMIT = 4 * ((MAX_BOARD_IR_BYTES + 2) // 3)
+_FAST_REJECT_DECODE_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _try_fast_reject(request):
-    """Validate BoardIR without loading native geometry or repeating a failed decode."""
+    """Check every wire frame, but only decode small boards in the persistent worker."""
     config = request.get("config") or {}
     raw_b64 = request.get("raw")
     if not isinstance(raw_b64, str):
@@ -112,17 +113,24 @@ def _try_fast_reject(request):
     padding = 2 if raw_b64.endswith("==") else int(raw_b64.endswith("="))
     if len(raw_b64) > _FAST_REJECT_B64_LIMIT or len(raw_b64) // 4 * 3 - padding > MAX_BOARD_IR_BYTES:
         return {"error": "CV-SCHEMA: oversized BoardIR frame"}
-    if config.get("fault_injection", "none") != "none":
-        return None
+    try:
+        raw = base64.b64decode(raw_b64, validate=True)
+    except ValueError:
+        return {"error": "CV-SCHEMA: malformed base64 BoardIR"}
+    # Keep large BoardIR object graphs confined to the disposable process.
+    rejected = None
+    if len(raw) <= _FAST_REJECT_DECODE_MAX_BYTES and config.get("fault_injection", "none") == "none":
+        rejected = _try_reject_small_board(request, raw, config)
+    del raw
+    return rejected
+
+
+def _try_reject_small_board(request, raw, config):
     try:
         from geometry_compiler.compiler import decode_board_ir
         from schemas.errors import AssumptionViolation, CandidateViolation
     except ImportError:
         return None
-    try:
-        raw = base64.b64decode(raw_b64, validate=True)
-    except ValueError:
-        return {"error": "CV-SCHEMA: malformed base64 BoardIR"}
     try:
         decode_board_ir(raw, require_canonical_bytes=bool(config.get("require_canonical_bytes", False)))
     except (CandidateViolation, AssumptionViolation) as exc:

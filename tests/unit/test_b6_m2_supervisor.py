@@ -589,14 +589,16 @@ def test_docker_mount_and_deadline(monkeypatch, tmp_path):
     monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64)
     monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
     monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
-    with WarmWorkerPool(mode="docker", docker_host="unix:///fixture.sock") as pool:
+    with WarmWorkerPool(
+        mode="docker", docker_host="unix:///fixture.sock", docker_image="blank-slate-pcb-sim:m2"
+    ) as pool:
         with pytest.raises(ValueError):
             pool.ping(timeout_s=1201.0)
         config = SimulationRequestConfig(parts_catalog_dir=str(tmp_path), timeout_s=1200.0)
         with pytest.raises(worker_pool.WorkerFailure):
             pool.solve(board_input(), config, "fixture")
         (cmd,) = calls
-        assert cmd[cmd.index("--memory") + 1] == cmd[cmd.index("--memory-swap") + 1] == "6g"
+        assert cmd[cmd.index("--memory") + 1] == cmd[cmd.index("--memory-swap") + 1] == "8g"
         assert f"type=bind,src={tmp_path.resolve()},dst=/parts_catalog,readonly" in cmd
         internal = "/work/pcb-data/parts_library"
         frame = pool._docker_solve(dict(config=dict(parts_catalog_dir=internal)))
@@ -953,7 +955,7 @@ def test_large_board_fast_decode_and_jsonl(monkeypatch):
     monkeypatch.setattr(compiler, "decode_board_ir", decode_large)
     frame = dict(raw=base64.b64encode(raw).decode(), config=worker_pool.execution_config(config))
     assert worker_entry._try_fast_reject(frame) is None
-    assert calls == [("cold-replay", len(raw))]
+    assert calls == []
     # Exercise the actual persistent pipe, including the handoff to the disposable child.
     with WarmWorkerPool(mode="subprocess") as pool:
         result, _ = pool.solve(raw, config, "test")
