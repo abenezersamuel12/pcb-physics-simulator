@@ -415,17 +415,51 @@ def _raw_check(board, fab, sources, walls):
     )
 
 
+def _acute_snap_matches(r, f):
+    # A grid snap can slide a steep intersection along its edge. Limit both
+    # the tip displacement and how much area escapes the 1 nm normal band.
+    if not (
+        sh.relate_pattern(r, f, "2********")
+        and sh.hausdorff_distance(r, f) <= 10.0
+        and sh.area(sh.symmetric_difference(r, f)) <= sh.length(r) + 1.0
+    ):
+        return False
+    outside_raw = sh.area(sh.difference(f, sh.buffer(r, 1.0)))
+    outside_fab = sh.area(sh.difference(r, sh.buffer(f, 1.0)))
+    return outside_raw + outside_fab <= 100.0
+
+
 def _coverage_matches(raw, fab, message):
     """Match by overlapping interiors, independent of vertex and bbox sort order."""
     if len(raw) != len(fab):
         _fail(message)
-    i, j = sh.STRtree(fab).query(raw)
+    tree = sh.STRtree(fab)
+    i, j = tree.query(raw)
     bounds_ok = np.all(np.abs(sh.bounds(raw)[i] - sh.bounds(fab)[j]) <= 1, axis=1)
     area_ok = np.abs(sh.area(raw)[i] - sh.area(fab)[j]) <= sh.length(raw)[i] + 1
     keep = bounds_ok & area_ok
     i, j = i[keep], j[keep]
     overlap = sh.relate_pattern(raw[i], fab[j], "2********")
     i, j = i[overlap], j[overlap]
+    if len(i) < len(raw):
+        raw_hits = np.bincount(i, minlength=len(raw))
+        fab_hits = np.bincount(j, minlength=len(fab))
+        if np.any(raw_hits > 1) or np.any(fab_hits > 1):
+            _fail(message)
+        raw_ids = np.flatnonzero(raw_hits == 0)
+        fab_ids = np.flatnonzero(fab_hits == 0)
+        # An unmatched polygon on either side can also match a fast-path partner.
+        a, b = tree.query(raw[raw_ids])
+        keep_fb = np.array(
+            [_acute_snap_matches(raw[raw_ids[u]], fab[v]) for u, v in zip(a, b)], dtype=bool
+        )
+        i = np.concatenate((i, raw_ids[a[keep_fb]]))
+        j = np.concatenate((j, b[keep_fb]))
+        fast_raw_ids = np.flatnonzero(raw_hits == 1)
+        if len(fast_raw_ids):
+            c, d = sh.STRtree(fab[fab_ids]).query(raw[fast_raw_ids])
+            if any(_acute_snap_matches(raw[fast_raw_ids[u]], fab[fab_ids[v]]) for u, v in zip(c, d)):
+                _fail(message)
     if len(i) != len(raw) or len(np.unique(i)) != len(raw) or len(np.unique(j)) != len(raw):
         _fail(message)
     return j[np.argsort(i)]

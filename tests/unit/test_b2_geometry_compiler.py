@@ -1,4 +1,4 @@
-"""B2 regression witnesses. All fixture dimensions are integer nm."""
+"""B2 regression witnesses. Board fixtures use integer nm."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from math import cos, hypot, radians, sin
 from pathlib import Path
 from time import perf_counter
 
+import numpy as np
 import pytest
+import shapely as sh
 from PIL import Image
 from shapely import Point
 
@@ -1348,8 +1350,6 @@ def test_slanted_outline_swaps_bounds_order():
 
 
 def test_geometric_hole_pairing_across_rounding_tie():
-    import shapely as sh
-
     outer = rect(0, 0, 8 * MM, 8 * MM)
     holes = [rect(MM, y, 2 * MM, y + MM) for y in (MM, 4 * MM)]
     (region,) = lower_board(fixture([fill(1, 1, outer, holes=holes)])).pre_drill_copper
@@ -1358,6 +1358,77 @@ def test_geometric_hole_pairing_across_rounding_tie():
         [[(v.x_nm + dx, v.y_nm) for v in hole] for hole, dx in zip(holes, [0.75, 0.25])],
     )
     topology._compare_coverage(sh.get_parts(raw), region)
+
+
+def _hatched_hole(apex):
+    # The left edge has slope -5 up to the fixed vertex 10 nm from the nominal tip.
+    return sh.Polygon([(-2000, 10000), (-2, 10), apex, (0, 10), (2000, 10000)])
+
+
+def test_acute_hole_snap_preserves_pairing_with_reordered_fast_match():
+    raw, fab = _hatched_hole((0.5, -2.5)), _hatched_hole((0, 0))
+    assert raw.hausdorff_distance(fab) == pytest.approx(hypot(0.5, 2.5))
+    assert raw.symmetric_difference(fab).area < 5
+    bore = sh.box(5000, 0, 15000, 10000)
+    matches = topology._coverage_matches(np.array([raw, bore]), np.array([bore, fab]), "hole mismatch")
+    assert matches.tolist() == [1, 0]
+
+
+def test_two_nm_bore_shift_exceeds_normal_band():
+    raw, fab = sh.box(0, 0, 10000, 10000), sh.box(2, 0, 10002, 10000)
+    assert raw.symmetric_difference(fab).area <= raw.length + 1
+    assert raw.difference(fab.buffer(1)).area + fab.difference(raw.buffer(1)).area == 20000
+    with pytest.raises(AssumptionViolation, match="H-05.*hole mismatch"):
+        topology._coverage_matches(sh.get_parts(raw), sh.get_parts(fab), "hole mismatch")
+
+
+def test_acute_hole_cannot_match_two_fab_holes_and_leave_a_bore_unmatched():
+    raw = np.array([_hatched_hole((0.5, -2.5)), sh.box(5000, 0, 15000, 10000)])
+    fab = np.array([_hatched_hole((0, 0)), _hatched_hole((0, 0))])
+    with pytest.raises(AssumptionViolation, match="H-05.*hole mismatch"):
+        topology._coverage_matches(raw, fab, "hole mismatch")
+
+
+@pytest.mark.parametrize(
+    ("raw_tip", "fab_tip", "cross_pair"),
+    [
+        pytest.param(-6, -12, (1, 0), id="raw-rem-fab-fast"),
+        pytest.param(-12, -6, (0, 1), id="raw-fast-fab-rem"),
+    ],
+)
+def test_acute_hole_rejects_cross_ambiguity(raw_tip, fab_tip, cross_pair):
+    fast = _hatched_hole((0, 0))
+    raw = np.array([fast, _hatched_hole((0, raw_tip))])
+    fab = np.array([fast, _hatched_hole((0, fab_tip))])
+    u, v = cross_pair
+    assert topology._acute_snap_matches(raw[1], fab[1])
+    assert topology._acute_snap_matches(raw[u], fab[v])
+    with pytest.raises(AssumptionViolation, match="H-05.*hole mismatch"):
+        topology._coverage_matches(raw, fab, "hole mismatch")
+
+
+@pytest.mark.parametrize("duplicate_side", ["raw", "fab"])
+def test_duplicate_fast_match_fails_before_acute_fallback(monkeypatch, duplicate_side):
+    fast = sh.box(5000, 0, 15000, 10000)
+    raw = np.array([fast, fast, _hatched_hole((0, 0))])
+    fab = np.array([fast, sh.box(20000, 0, 30000, 10000), _hatched_hole((0, -6))])
+    if duplicate_side == "fab":
+        raw, fab = fab, raw
+
+    def unexpected_fallback(r, f):
+        pytest.fail("Two fast matches already share a hole")
+
+    monkeypatch.setattr(topology, "_acute_snap_matches", unexpected_fallback)
+    with pytest.raises(AssumptionViolation, match="H-05.*hole mismatch"):
+        topology._coverage_matches(raw, fab, "hole mismatch")
+
+
+def test_twelve_nm_acute_apex_slide_exceeds_distance_limit():
+    raw, fab = _hatched_hole((0, -12)), _hatched_hole((0, 0))
+    assert raw.hausdorff_distance(fab) == 12
+    assert raw.symmetric_difference(fab).area < 100
+    with pytest.raises(AssumptionViolation, match="H-05.*hole mismatch"):
+        topology._coverage_matches(sh.get_parts(raw), sh.get_parts(fab), "hole mismatch")
 
 
 def test_off_board_tangent_pad_does_not_resolve():
