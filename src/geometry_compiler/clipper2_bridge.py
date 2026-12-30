@@ -68,14 +68,28 @@ def _library(override):
     raise InfraViolation(InfraViolationCode.IV_OUTAGE, "Clipper2 unavailable", {"errors": errors})
 
 
-# Intern immutable vertices for the duration of one compilation only.
-# Lists are copied at each public schema boundary.
+_MAX_RING_VERTICES = 4_096
+_MAX_RING_ENTRIES = 16_384
+_MAX_BOOLEAN_RINGS = 1_024
+_MAX_BOOLEAN_VERTICES = 32_768
+_MAX_BOOLEAN_ENTRIES = 256
+
+
+class _SessionCache(dict):
+    """Track independent budgets without scanning the shared geometry cache."""
+
+    def __init__(self):
+        super().__init__()
+        self.ring_entries = 0
+        self.boolean_entries = 0
+
+
 _session = ContextVar("rings", default=None)
 
 
 @contextmanager
 def geometry_session():
-    reset = _session.set({})
+    reset = _session.set(_SessionCache())
     try:
         yield
     finally:
@@ -92,7 +106,7 @@ def materialize(coords, hole=False):
         raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Degenerate path")
     start = coords.index(min(coords))
     coords = coords[start:] + coords[:start]
-    cache = _session.get()
+    cache = _session.get() if len(coords) <= _MAX_RING_VERTICES else None
     if cache is not None and (points := cache.get((coords, hole))) is not None:
         return list(points)
     area = sum(x * v - y * u for (x, y), (u, v) in zip(coords, coords[1:] + coords[:1]))
@@ -104,9 +118,11 @@ def materialize(coords, hole=False):
         return list(points)
     # Pydantic's compiled bulk validator avoids a Python __init__ per point.
     points = _points.validate_python([{"x_nm": x, "y_nm": y} for x, y in coords])
-    if cache is not None:
+    # Reserve space for both orientations. Existing entries stay usable when full.
+    if cache is not None and cache.ring_entries + 2 <= _MAX_RING_ENTRIES:
         cache[coords, hole] = points
         cache[coords[:1] + coords[:0:-1], not hole] = points[:1] + points[:0:-1]
+        cache.ring_entries += 2
     return points.copy()
 
 
@@ -227,14 +243,27 @@ def _read(lib, fn, *args):
             lib.clipper2_free_buffer(ptr)
 
 
+def _fits_boolean_output(polygons):
+    rings = vertices = 0
+    for polygon in polygons:
+        rings += 1 + len(polygon.holes)
+        if rings > _MAX_BOOLEAN_RINGS:
+            return False
+        vertices += len(polygon.exterior) + sum(map(len, polygon.holes))
+        if vertices > _MAX_BOOLEAN_VERTICES:
+            return False
+    return True
+
+
 def _boolean(op, subjects, clips=()):
     lib = _library(os.getenv("CLIPPER2_LIB_PATH"))
+    cache = _session.get()
 
     def oriented(ring, hole):
-        coords = _key(ring)
-        cache = _session.get()
-        if cache is not None and (coords, hole) in cache:
-            return coords
+        if cache is not None and len(ring) <= _MAX_RING_VERTICES:
+            coords = _key(ring)
+            if (coords, hole) in cache:
+                return coords
         return _key(_ring(ring, hole))
 
     def paths(polys):
@@ -255,14 +284,20 @@ def _boolean(op, subjects, clips=()):
         ]
 
     left, right = paths(subjects), paths(clips)
-    cache = _session.get()
-    key = ("boolean", op, left, right)
-    if cache is not None and key in cache:
-        # Never alias mutable schema lists between otherwise identical layers.
-        return _copy_polygons(cache[key])
+    # Reject large inputs before hashing their coordinates, even on lookup.
+    key = None
+    if (
+        cache is not None
+        and 32 < len(left) + len(right) <= _MAX_BOOLEAN_RINGS
+        and sum(map(len, chain(left, right))) <= _MAX_BOOLEAN_VERTICES
+    ):
+        key = ("boolean", op, left, right)
+        if (cached := cache.get(key)) is not None:
+            return _copy_polygons(cached)
     result = _read(lib, lib.clipper2_boolean_polytree64, op, 0, *_pack_xy(left), *_pack_xy(right))
-    if cache is not None and len(left) + len(right) > 32:
+    if key is not None and cache.boolean_entries < _MAX_BOOLEAN_ENTRIES and _fits_boolean_output(result):
         cache[key] = result
+        cache.boolean_entries += 1
         return _copy_polygons(result)
     return result
 
