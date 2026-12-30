@@ -12,6 +12,7 @@ from schemas.board_ir import loads_strict_board_ir
 from schemas.errors import (
     AssumptionViolation,
     CandidateViolation,
+    HypothesisId,
     InfraViolation,
     InfraViolationCode,
     SkipReason,
@@ -24,16 +25,25 @@ from schemas.facts_bundle import (
 )
 from schemas.interfaces import SimulationRequestConfig
 from supervisor.multiphysics import (
-    _build_states,
-    _check_source,
-    _event,
-    _expected,
-    _reconcile,
+    build_states,
+    check_source,
+    infra_event,
+    expected_ids,
+    reconcile_results,
     load_parts_catalog,
     solve_fields,
 )
-from supervisor.sealing import _seal
-from supervisor.worker_pool import WorkerFailure, shared_pool, receipt_for, host_identity, render_manifest
+from supervisor.sealing import seal_bundle
+from supervisor.timing import measure
+from supervisor.worker_pool import (
+    PARENT_DECODE_LIMIT,
+    close_cached_pools,
+    WorkerFailure,
+    shared_pool,
+    receipt_for,
+    host_identity,
+    render_manifest,
+)
 
 _DECODE = "decode:board_ir"
 _OPEN = SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE
@@ -42,20 +52,48 @@ _INVALID = SkipReason.SCHEMA_INVALID
 _FAIL = Verdict.FAILED
 
 
-def _worker_failure(raw, config, receipt, failure, stage="dc_2d"):
+def close_shared_pools() -> None:
+    """Retire every cached transport. Subsequent requests start fresh workers."""
+    close_cached_pools()
+
+
+def _worker_failure(raw, config, receipt, failure, *, timings=None):
+    if timings is None:
+        timings = {}
     events = []
+    error = failure if isinstance(failure, AssumptionViolation) else None
     if isinstance(failure, WorkerFailure):
-        events.append(_event(stage, str(failure), clean=failure.clean, zombies=failure.zombies))
+        events.append(infra_event(failure.stage, str(failure), failure.code, failure.clean, failure.zombies))
+        if failure.zombies or "solver left surviving descendants" in str(failure):
+            error = AssumptionViolation(HypothesisId.H12, str(failure))
     elif isinstance(failure, InfraViolation):
-        events.append(_event("catalog", failure.message, failure.violation_code))
-    try:
-        board, _ = loads_strict_board_ir(raw, require_canonical_bytes=config.require_canonical_bytes)
-        states = dict.fromkeys(_expected(board), _OUTAGE if events else _INVALID)
-    except (CandidateViolation, AssumptionViolation, RecursionError, ValueError) as exc:
-        if isinstance(exc, (RecursionError, ValueError)):
-            exc = CandidateViolation("CV-SCHEMA", "Invalid or excessively nested JSON")
-        return _seal(receipt, None, {_DECODE: _FAIL}, error=exc, events=events)
-    return _seal(receipt, board, states, error=failure if not events else None, events=events)
+        events.append(infra_event("catalog", failure.message, failure.violation_code))
+    elif error and error.hypothesis_id == HypothesisId.H12:
+        ctx = error.context
+        events.append(
+            infra_event(
+                ctx.get("stage", "worker"),
+                error.message,
+                ctx.get("code", InfraViolationCode.IV_OUTAGE),
+                clean=ctx.get("clean", False),
+                zombies=ctx.get("zombies_remaining", 0),
+            )
+        )
+
+    board = None
+    states = {_DECODE: _OUTAGE if events else _FAIL}
+    if len(raw) <= PARENT_DECODE_LIMIT:
+        with measure(timings, "decode"):
+            try:
+                board, _ = loads_strict_board_ir(raw, require_canonical_bytes=config.require_canonical_bytes)
+                states = dict.fromkeys(expected_ids(board), _OUTAGE if events else _INVALID)
+            except (CandidateViolation, AssumptionViolation, RecursionError, ValueError) as exc:
+                if isinstance(exc, (RecursionError, ValueError)):
+                    exc = CandidateViolation("CV-SCHEMA", "Invalid or excessively nested JSON")
+                error = error or exc
+                board, states = None, {_DECODE: _FAIL}
+    with measure(timings, "seal"):
+        return seal_bundle(receipt, board, states, error=error, events=events)
 
 
 def run_pipeline_stages(
@@ -66,57 +104,81 @@ def run_pipeline_stages(
     container_digest: str,
     git_commit_sha: str,
     render_out_dir: str | None = None,
+    execution_mode: str = "inprocess",
     compiler_mod=None,
     buildability_mod=None,
     extractor_mod=None,
     operating_mod=None,
-) -> FactsBundle:
+) -> tuple[FactsBundle, dict[str, float]]:
+    timings = {}
     if render_out_dir:
         config = config.model_copy(update={"render_out_dir": render_out_dir})
-    receipt = receipt_for(raw_board_ir, config, platform_arch, container_digest, git_commit_sha)
-    if config.fault_injection == "unavailable_dc_2d":
-        return _worker_failure(raw_board_ir, config, receipt, WorkerFailure("DC solver unavailable"))
-    if config.fault_injection == "hang_dc_2d":
-        return _worker_failure(
-            raw_board_ir, config, receipt, WorkerFailure("Hang injection requires a worker")
+    receipt = receipt_for(
+        raw_board_ir, config, platform_arch, container_digest, git_commit_sha, execution_mode
+    )
+    if config.fault_injection != "none":
+        reason = (
+            "DC solver unavailable"
+            if config.fault_injection == "unavailable_dc_2d"
+            else "Hang injection requires a worker"
         )
+        return _worker_failure(raw_board_ir, config, receipt, WorkerFailure(reason), timings=timings), timings
     board = build = fields = physics = error = None
+    board_id = "undecoded"
     events = []
     states = {_DECODE: Verdict.FAILED}
     stage = "decode"
     try:
-        if compiler_mod is None:
-            import geometry_compiler.compiler as compiler_mod
-        board, token = compiler_mod.decode_board_ir(
-            raw_board_ir, require_canonical_bytes=config.require_canonical_bytes
-        )
-        states = dict.fromkeys(_expected(board), _INVALID)
+        with measure(timings, stage):
+            if compiler_mod is None:
+                import geometry_compiler.compiler as compiler_mod
+            # Establish the ledger even if the catalog or B2 witness subsequently fails.
+            # B2 compiles from the original bytes, so release the preflight object graph.
+            preflight = compiler_mod.decode_board_ir(
+                raw_board_ir, require_canonical_bytes=config.require_canonical_bytes
+            )
+            board_id = preflight.board_id
+            states = dict.fromkeys(expected_ids(preflight), _INVALID)
+            del preflight
         stage = "catalog"
-        parts = load_parts_catalog(config.parts_catalog_dir) if config.parts_catalog_dir is not None else {}
+        with measure(timings, stage):
+            parts = (
+                load_parts_catalog(config.parts_catalog_dir) if config.parts_catalog_dir is not None else {}
+            )
         stage = "compile"
-        directory = config.render_out_dir
-        if directory:
-            directory = str(Path(directory).resolve())
-            Path(directory).mkdir(parents=True, exist_ok=True)
-        canonical = compiler_mod.compile_board(
-            board, token, via_polygon_sides=config.via_polygon_sides, render_out_dir=directory
-        )
-        if canonical.metal_token.shorts_delta != 0 or not canonical.solver_views.dc_view.witness.passed:
-            raise AssumptionViolation("H-05", "Canonical geometry failed its topology witness")
-        if directory:
-            names = render_manifest(directory, canonical.render_artifacts)
-            receipt = receipt.model_copy(update={"render_artifact_relpaths": names})
+        with measure(timings, stage):
+            directory = config.render_out_dir
+            if directory:
+                directory = str(Path(directory).resolve())
+                Path(directory).mkdir(parents=True, exist_ok=True)
+            board, canonical = compiler_mod.compile_board_bytes(
+                raw_board_ir,
+                require_canonical_bytes=config.require_canonical_bytes,
+                via_polygon_sides=config.via_polygon_sides,
+                render_out_dir=directory,
+                require_dc_witness=True,
+            )
+            if board.board_id != board_id or expected_ids(board) != list(states):
+                raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, "Compiler changed the board contract")
+            witness = canonical.solver_views.dc_view.witness
+            if witness.shorts_delta != 0 or not witness.passed:
+                raise AssumptionViolation(HypothesisId.H05, "Canonical geometry failed its topology witness")
+            if directory:
+                names = render_manifest(directory, canonical.render_artifacts)
+                receipt = receipt.model_copy(update={"render_artifact_relpaths": names})
         stage = "buildability"
-        if buildability_mod is None:
-            import buildability.checker as buildability_mod
-        build = _check_source(buildability_mod.check_buildability(board, canonical), board, token)
-        _build_states(board, build, states, events)
+        with measure(timings, stage):
+            if buildability_mod is None:
+                import buildability.checker as buildability_mod
+            build = check_source(buildability_mod.check_buildability(board, canonical), board, canonical)
+            build_states(board, build, states, events)
         stage = "multiphysics"
-        fields, physics = solve_fields(
-            board, canonical, build, states, config, extractor_mod, operating_mod, parts
-        )
-        if fields is not None:
-            _reconcile(board, fields, physics, states, events, config)
+        with measure(timings, stage):
+            fields, physics = solve_fields(
+                board, canonical, build, states, config, extractor_mod, operating_mod, parts
+            )
+            if fields is not None:
+                reconcile_results(board, fields, physics, states, events, config)
     except (CandidateViolation, AssumptionViolation) as exc:
         error = exc
         check = {
@@ -140,20 +202,34 @@ def run_pipeline_stages(
     except ImportError as exc:
         if stage == "decode":
             return _worker_failure(
-                raw_board_ir, config, receipt, WorkerFailure("Compiler unavailable"), stage
-            )
-        events.append(_event(stage, f"Dependency unavailable: {exc.name}"))
+                raw_board_ir,
+                config,
+                receipt,
+                WorkerFailure("Compiler unavailable", stage=stage),
+                timings=timings,
+            ), timings
+        events.append(infra_event(stage, f"Dependency unavailable: {exc.name}"))
     except InfraViolation as exc:
-        events.append(_event(stage, exc.message, exc.violation_code))
+        events.append(infra_event(stage, exc.message, exc.violation_code))
     except Exception as exc:
-        events.append(_event(stage, f"Stage exception: {type(exc).__name__}"))
+        events.append(infra_event(stage, f"Stage exception: {type(exc).__name__}"))
     outage = any(e.code != InfraViolationCode.IV_ACCOUNTING for e in events)
     for key, value in states.items():
         if value is None or (outage and build is None and value == _INVALID):
             states[key] = _OUTAGE if outage else _INVALID
-    return _seal(
-        receipt, board, states, build=build, fields=fields, physics=physics, error=error, events=events
-    )
+    with measure(timings, "seal"):
+        bundle = seal_bundle(
+            receipt,
+            board,
+            states,
+            decoded_board_id=board_id,
+            build=build,
+            fields=fields,
+            physics=physics,
+            error=error,
+            events=events,
+        )
+    return bundle, timings
 
 
 def simulate_board_bytes(
@@ -170,7 +246,7 @@ def simulate_board_bytes(
     commit, arch = host_identity()
     ipc = 0.0
     if execution_mode == "inprocess" and config.fault_injection != "hang_dc_2d":
-        bundle = (pipeline_fn or run_pipeline_stages)(
+        bundle, timings = (pipeline_fn or run_pipeline_stages)(
             raw_board_ir,
             config,
             platform_arch=arch,
@@ -184,10 +260,11 @@ def simulate_board_bytes(
         mode = "subprocess" if execution_mode == "inprocess" else execution_mode
         pool = shared_pool(mode, docker_image, docker_host)
         try:
-            bundle, ipc = pool.solve(raw_board_ir, config, commit)
+            bundle, ipc, timings = pool.solve(raw_board_ir, config, commit)
         except (WorkerFailure, AssumptionViolation, InfraViolation) as failure:
-            receipt = receipt_for(raw_board_ir, config, arch, pool.container_digest, commit)
-            bundle = _worker_failure(raw_board_ir, config, receipt, failure)
+            receipt = receipt_for(raw_board_ir, config, arch, pool.container_digest, commit, mode)
+            timings = {}
+            bundle = _worker_failure(raw_board_ir, config, receipt, failure, timings=timings)
     bundle, _, digest = seal_facts_bundle(bundle)
     telemetry = RuntimeTelemetry(
         board_id=bundle.board_id,
@@ -195,6 +272,7 @@ def simulate_board_bytes(
         started_utc=started.isoformat(),
         finished_utc=datetime.now(timezone.utc).isoformat(),
         ipc_roundtrip_ms=ipc,
+        stage_wall_ms=timings,
         total_wall_ms=(time.perf_counter() - start) * 1000,
     )
     return bundle, telemetry

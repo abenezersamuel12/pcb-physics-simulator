@@ -2,7 +2,6 @@
 
 from collections import Counter, defaultdict
 import hashlib
-import inspect
 import json
 import math
 from pathlib import Path
@@ -30,19 +29,19 @@ _BAD = InfraViolationCode.IV_ACCOUNTING
 _OK, _FAIL = Verdict.VERIFIED, Verdict.FAILED
 
 
-def _event(stage, message, code=InfraViolationCode.IV_OUTAGE, clean=True, zombies=0):
+def infra_event(stage, message, code=InfraViolationCode.IV_OUTAGE, clean=True, zombies=0):
     return InfraEventRecord(
         code=code, stage=stage, message=message, worker_killed_cleanly=clean, zombies_remaining=zombies
     )
 
 
-def _check_source(result, board, token):
-    if result.board_id != board.board_id or result.board_ir_sha256 != token.canonical_sha256:
+def check_source(result, board, canonical):
+    if result.board_id != board.board_id or result.board_ir_sha256 != canonical.board_ir_sha256:
         raise InfraViolation("IV-ACCOUNTING", "Stage returned facts for a different input")
     return result
 
 
-def _build_states(board, build, states, events):
+def build_states(board, build, states, events):
     for name in _BUILD:
         value = getattr(build, name).verdict
         states["build:" + name] = value if value in (_OK, _FAIL) else _INVALID
@@ -69,7 +68,7 @@ def _build_states(board, build, states, events):
     if blocked:
         states["build:connectivity"] = _FAIL
     if counts != Counter(r.rail_id for r in board.contract.dc_rails):
-        events.append(_event("connectivity", "Missing, extra or duplicate rail status", _BAD))
+        events.append(infra_event("connectivity", "Missing, extra or duplicate rail status", _BAD))
     for rail in board.contract.dc_rails:
         status = statuses.get(rail.rail_id)
         key = "dc:" + rail.rail_id
@@ -88,7 +87,7 @@ def _build_states(board, build, states, events):
         ):
             states[key], states["build:connectivity"] = _OPEN, _FAIL
         elif status and (status.supply_net_id, status.return_net_id) != nets:
-            events.append(_event("connectivity", f"Net mismatch for {key}", _BAD))
+            events.append(infra_event("connectivity", f"Net mismatch for {key}", _BAD))
         elif counts[rail.rail_id] == 1 and status.verdict == _OK:
             states[key] = None  # Pending B4.
 
@@ -110,34 +109,56 @@ def _qualified(r):
         and all(x is not None and math.isfinite(x) for x in values)
         and r.resistance_error_bounds is not None
         and r.voltage_drop_error_bounds is not None
+        and r.copper_loss_error_bounds is not None
+        and r.max_via_current_density_error_bounds is not None
         and max(r.kcl_residual, r.joule_residual) <= 1e-7
     )
 
 
-def _reconcile_dc(board, fields, states, events, mode):
+def _executed(row):
+    return row.executed_fidelity_mode or row.fidelity_mode
+
+
+def _valid_mode(domain, row, config):
+    if domain in ("dc", "si"):
+        return row.fidelity_mode == _executed(row) == FidelityMode.TWO_D_ONLY
+    requested = config.domain_fidelity.get(domain, config.fidelity_mode)
+    if (
+        domain == "thermal"
+        and requested == FidelityMode.TWO_D_PLUS_3D_ROI
+        and row.crop_box is None
+        and _executed(row) == FidelityMode.FULL_3D
+    ):
+        return row.fidelity_mode in (requested, FidelityMode.FULL_3D)
+    return row.fidelity_mode == _executed(row) == requested
+
+
+def _reconcile_dc(board, fields, states, events, config):
     nets = {"dc:" + r.rail_id: (r.supply_net_id, r.return_net_id) for r in board.contract.dc_rails}
     counts = Counter("dc:" + r.rail_id for r in fields.dc_rails)
     pending = {k for k in nets if states[k] is None}
     if set(counts) - nets.keys() or pending - counts.keys() or any(n > 1 for n in counts.values()):
-        events.append(_event("dc_2d", "Missing, extra or duplicate DC result", _BAD))
+        events.append(infra_event("dc_2d", "Missing, extra or duplicate DC result", _BAD))
     for r in fields.dc_rails:
         key = "dc:" + r.rail_id
         if (
             nets.get(key) != (r.supply_net_id, r.return_net_id)
             or r.observable_key != key
-            or r.fidelity_mode != mode
+            or not _valid_mode("dc", r, config)
             or (r.verdict == _OK and not _qualified(r))
         ):
-            events.append(_event("dc_2d", f"Invalid identity, bounds, values or residuals for {key}", _BAD))
+            events.append(
+                infra_event("dc_2d", f"Invalid identity, bounds, values or residuals for {key}", _BAD)
+            )
         elif key in pending and counts[key] == 1:
             if r.verdict in (_OK, _FAIL):
                 states[key] = r.verdict
             elif r.skip_reason != SkipReason.NONE:
                 states[key] = r.skip_reason
             else:
-                events.append(_event("dc_2d", f"Missing skip reason for {key}", _BAD))
+                events.append(infra_event("dc_2d", f"Missing skip reason for {key}", _BAD))
         elif r.verdict == _OK:
-            events.append(_event("dc_2d", f"Unexpected verified result for {key}", _BAD))
+            events.append(infra_event("dc_2d", f"Unexpected verified result for {key}", _BAD))
 
 
 def _dc_metrics(fields, states):
@@ -150,8 +171,13 @@ def _dc_metrics(fields, states):
         values = [
             ("loop_resistance_ohm", rail.loop_resistance_ohm, "ohm", rail.resistance_error_bounds),
             ("voltage_drop_v", rail.voltage_drop_v, "V", rail.voltage_drop_error_bounds),
-            ("copper_loss_w", rail.copper_loss_w, "W", None),
-            ("max_via_current_density_a_per_mm2", rail.max_via_current_density_a_per_mm2, "A/mm²", None),
+            ("copper_loss_w", rail.copper_loss_w, "W", rail.copper_loss_error_bounds),
+            (
+                "max_via_current_density_a_per_mm2",
+                rail.max_via_current_density_a_per_mm2,
+                "A/mm²",
+                rail.max_via_current_density_error_bounds,
+            ),
         ]
         values.extend(
             ("sense:" + v.label, v.voltage_diff_v, "V", v.error_bounds) for v in rail.sense_voltages
@@ -165,6 +191,7 @@ def _dc_metrics(fields, states):
                     unit=unit,
                     method="field_extractor",
                     fidelity_mode=rail.fidelity_mode,
+                    executed_fidelity_mode=_executed(rail),
                     verdict=state if isinstance(state, Verdict) else rail.verdict,
                     skip_reason=rail.skip_reason,
                     error_bounds=bounds,
@@ -181,7 +208,7 @@ def _contracts(contract):
     yield "rf", contract.rf_ports, "port_id"
 
 
-def _expected(board):
+def expected_ids(board):
     keys = ["build:" + name for name in _BUILD]
     for domain, rows, attr in _contracts(board.contract):
         ids = sorted(getattr(row, attr) for row in rows)
@@ -193,10 +220,10 @@ def _expected(board):
 
 def load_parts_catalog(catalog_dir: str | Path) -> dict[str, PartBundle]:
     """Verify all referenced bytes and metadata before exposing unambiguous aliases."""
-    return _read_catalog(catalog_dir)[0]
+    return read_catalog(catalog_dir)[0]
 
 
-def _read_catalog(catalog_dir, snapshot=None):
+def read_catalog(catalog_dir, snapshot=None):
     """Optionally stage only the files listed by the manifest for a read-only VM mount."""
 
     def read(relative):
@@ -264,28 +291,9 @@ def _extract(board, canonical, build, config, extractor, state):
         barrel_only=config.barrel_only,
         via_polygon_sides=config.via_polygon_sides,
     )
-    contract = board.contract
-    # The pre-dispatcher B4 can solve a standalone 2D thermal study via its
-    # public thermal entry point. Never use fixed-resistivity DC for feedback.
     if extractor is None:
         import field_extractor.extractor as extractor
 
-        if contract.thermal and "coupled_state" not in inspect.signature(extractor.extract_fields).parameters:
-            if (
-                contract.dc_rails
-                or contract.si_routes
-                or contract.pdn_ports
-                or contract.rf_ports
-                or config.domain_fidelity.get("thermal", config.fidelity_mode) != FidelityMode.TWO_D_ONLY
-            ):
-                raise InfraViolation("IV-OUTAGE", "Multiphysics B4 dispatcher required")
-            from field_extractor.thermal_2d import extract_thermal_2d
-
-            fields = extractor.extract_fields(board, canonical, build, **options)
-            thermal = extract_thermal_2d(
-                board, canonical, device_power_map_w=state.device_power_map_w if state else None
-            )
-            return fields.model_copy(update={"thermal_field": thermal, "overall_verdict": thermal.verdict})
     if config.domain_fidelity:
         options["domain_fidelity"] = config.domain_fidelity
     if state is not None:
@@ -319,7 +327,7 @@ def _operating_point(operating, board, canonical, fields, **controls):
     if not relative:
         return physics
 
-    from operating_sim._common import NUMERIC_ONLY
+    from operating_sim.simulator import NUMERIC_ONLY_NOTE
 
     updates = {}
     for result in physics.pdn_impedances:
@@ -344,7 +352,7 @@ def _operating_point(operating, board, canonical, fields, **controls):
         if key not in updates:
             return row
         note = "B6 added B4 relative impedance uncertainty at Zpeak to the B5 numerical bound."
-        notes = [n for n in row.notes if n != NUMERIC_ONLY]
+        notes = [n for n in row.notes if n != NUMERIC_ONLY_NOTE]
         return row.model_copy(update=dict(error_bounds=updates[key], notes=[*notes, note]))
 
     return physics.model_copy(
@@ -377,7 +385,10 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
     for step in range(1, limit + 1):
         fields = _extract(board, canonical, build, config, extractor, feedback)
         _validate(fields, board, build)
-        if fields.fidelity_mode != config.fidelity_mode:
+        if fields.fidelity_mode != config.fidelity_mode or fields.requested_fidelity_mode not in (
+            None,
+            config.fidelity_mode,
+        ):
             raise InfraViolation(_BAD, "Field fidelity mode mismatch")
         if operating is None:
             return fields, None
@@ -519,13 +530,13 @@ def _assessment(row, qualified):
     return Verdict.INCONCLUSIVE if row.verdict == Verdict.INCONCLUSIVE else _INVALID
 
 
-def _reconcile(board, fields, physics, states, events, config):
+def reconcile_results(board, fields, physics, states, events, config):
     def invalid(key):
-        events.append(_event("multiphysics", f"Missing, duplicate or invalid result for {key}", _BAD))
+        events.append(infra_event("multiphysics", f"Missing, duplicate or invalid result for {key}", _BAD))
         if key in states:
             states[key] = _INVALID
 
-    _reconcile_dc(board, fields, states, events, config.domain_fidelity.get("dc", config.fidelity_mode))
+    _reconcile_dc(board, fields, states, events, config)
     results = _field_rows(fields)
     identity = {"si": ("net_id", "companion_net_id"), "pi": ("supply_net_id", "return_net_id")}
     for domain, specs, attr in _contracts(board.contract):
@@ -542,10 +553,7 @@ def _reconcile(board, fields, physics, states, events, config):
                 counts[name] != 1
                 or not _valid_key(key, row)
                 or any(getattr(row, n) != getattr(spec, n) for n in identity.get(domain, ()))
-                or (
-                    row.verdict == _OK
-                    and row.fidelity_mode != config.domain_fidelity.get(domain, config.fidelity_mode)
-                )
+                or not _valid_mode(domain, row, config)
             ):
                 invalid(key)
                 continue
@@ -623,7 +631,7 @@ def _physics_metrics(physics, states):
         yield metric
 
 
-def _pdn_parameter_bounds(port, contract, unit, value):
+def pdn_parameter_bounds(port, contract, unit, value):
     """Propagate B4's fractional extraction uncertainty to each static parameter."""
     bounds = port.impedance_error_bounds
     if bounds is None or value is None:
@@ -635,11 +643,11 @@ def _pdn_parameter_bounds(port, contract, unit, value):
             return None
         # Undo B4's scaling at the *bare* peak. A decap-loaded peak would
         # make a static L/C uncertainty depend on the choice of capacitors.
-        from field_extractor.extractor import _bare_peak
+        from field_extractor.extractor import bare_pdn_peak_ohm
 
         if not contract or not port.l_loop_h or not port.c_diff_f:
             return None
-        reference = _bare_peak(contract, port.r_dc_ohm, port.l_loop_h, port.c_diff_f)
+        reference = bare_pdn_peak_ohm(contract, port.r_dc_ohm, port.l_loop_h, port.c_diff_f)
         if not math.isfinite(reference) or reference <= 0:
             return None
     else:
@@ -651,15 +659,17 @@ def _pdn_parameter_bounds(port, contract, unit, value):
     )
 
 
-def _metrics(fields, states, physics, board):
+def collect_metrics(fields, states, physics, board):
     if not fields:
         return []
     metrics = {m.key: m for m in _dc_metrics(fields, states)}
     if physics:
         for m in _physics_metrics(physics, states):
+            if m.executed_fidelity_mode is None:
+                m = m.model_copy(update={"executed_fidelity_mode": m.fidelity_mode})
             metrics.setdefault(m.key, m)
 
-    def add(key, name, row, unit, bounds, *, mode=None, method=None):
+    def add(key, name, row, unit, bounds, *, extraction=None, method=None):
         domain = key.split(":", 1)[0]
         status = states.get(key)
         if not isinstance(status, Verdict) or row.verdict == Verdict.SKIPPED:
@@ -678,7 +688,8 @@ def _metrics(fields, states, physics, board):
             unit=unit,
             error_bounds=bounds,
             method=method or row.solver_backend,
-            fidelity_mode=mode or row.fidelity_mode,
+            fidelity_mode=(extraction or row).fidelity_mode,
+            executed_fidelity_mode=_executed(extraction or row),
             provenance_tier=board.stackup.provenance,
             verdict=status if row.verdict == _OK else row.verdict,
             skip_reason=getattr(row, "skip_reason", SkipReason.NONE),
@@ -688,12 +699,12 @@ def _metrics(fields, states, physics, board):
     for line in fields.si_lines:
         for name in ("z0_ohm", "z_diff_ohm"):
             add("si:" + line.route_id, name, line, "ohm", line.z0_error_bounds)
-    modes = {}
+    port_fields = {}
     contracts = {p.port_id: p for p in board.contract.pdn_ports}
     for port in fields.pdn_ports:
-        modes[port.port_id] = port.fidelity_mode
+        port_fields[port.port_id] = port
         for name, unit in (("l_loop_h", "H"), ("c_diff_f", "F")):
-            bounds = _pdn_parameter_bounds(port, contracts.get(port.port_id), unit, getattr(port, name))
+            bounds = pdn_parameter_bounds(port, contracts.get(port.port_id), unit, getattr(port, name))
             add("pi:" + port.port_id, name, port, unit, bounds)
     for port in fields.rf_ports:
         for name, unit in (("f_res_ghz", "GHz"), ("s11_min_db", "dB"), ("realized_gain_dbi", "dBi")):
@@ -717,6 +728,7 @@ def _metrics(fields, states, physics, board):
                                 verdict=states[key] if device.verdict == _OK else device.verdict,
                                 error_bounds=device.error_bounds,
                                 fidelity_mode=thermal.fidelity_mode,
+                                executed_fidelity_mode=_executed(thermal),
                                 method="JEDEC 2R Picard",
                                 notes=device.notes,
                                 provenance_tier=board.stackup.provenance,
@@ -724,14 +736,14 @@ def _metrics(fields, states, physics, board):
                         )
     if physics:
         for port in physics.pdn_impedances:
-            if port.port_id in modes:
+            if port.port_id in port_fields:
                 add(
                     "pi:" + port.port_id,
                     "z_peak_ohm",
                     port,
                     "ohm",
                     port.error_bounds,
-                    mode=modes[port.port_id],
+                    extraction=port_fields[port.port_id],
                     method="Direct differential PDN",
                 )
     return sorted(metrics.values(), key=lambda m: m.key)
