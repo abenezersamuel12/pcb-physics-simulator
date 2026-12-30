@@ -582,6 +582,67 @@ def _port(pads, z, metal, *, exact=None, vias=()):
     return closure, drive, direction
 
 
+def _contact_lines(contacts):
+    """Group contacts by supporting line, including disjoint collinear spans."""
+    groups = []
+    for contact in contacts:
+        _check(contact.length > 0, "Underflow in Palace foil contact length")
+        ends = set(contact.coords)
+        for points in groups:
+            if sh.MultiPoint(sorted(points | ends)).convex_hull.geom_type == "LineString":
+                points.update(ends)
+                break
+        else:
+            groups.append(ends)
+    # Lexicographic order runs along each straight line, including verticals.
+    return sorted(sorted(points) for points in groups)
+
+
+def _foil_cut(part, points, tol):
+    xmin, ymin, xmax, ymax = part.bounds
+    (x0, y0), (x1, y1) = points[0], points[-1]
+    margin = max(1.0, 0.01 * max(xmax - xmin, ymax - ymin))
+    if x0 == x1:
+        return sh.LineString([(x0, ymin - margin), (x0, ymax + margin)])
+    if y0 == y1:
+        return sh.LineString([(xmin - margin, y0), (xmax + margin, y0)])
+
+    scale = 2.0 * (math.hypot(xmax - xmin, ymax - ymin) + 1.0) / math.dist(points[0], points[-1])
+    _check(math.isfinite(scale), "Non-finite Palace foil cut scale")
+    mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+    dx, dy = (x1 - x0) * scale, (y1 - y0) * scale
+    # Preserve non-dyadic contacts exactly without adding sub-nm edges at a rim.
+    rim = part.boundary
+    interior = [p for p in points if rim.distance(sh.Point(p)) >= 1.0]
+    cut = sh.LineString([(mx - dx, my - dy), *interior, (mx + dx, my + dy)])
+    # An extension through a corner can miss it by a few ULPs.
+    return sh.snap(cut, rim, tol)
+
+
+def _split_foil(part, contacts):
+    tol = 32 * math.ulp(max(map(abs, part.bounds)))
+    cuts = [_foil_cut(part, points, tol) for points in _contact_lines(contacts)]
+    # Node both cuts and the foil boundary together, even in hole-free regions.
+    faces = list(split(part, sh.MultiLineString(cuts)).geoms)
+    _check(
+        all(p.geom_type == "Polygon" and p.is_valid and p.area > 0 for p in faces),
+        "Invalid Palace foil face",
+    )
+    _check(
+        math.isclose(math.fsum(p.area for p in faces), part.area, rel_tol=1e-9, abs_tol=1e-6),
+        "Palace foil split changed copper area",
+    )
+    _check(all(p.area > 1e-9 * part.area for p in faces), "Palace foil split created a sliver")
+    _check(len(faces) > 1 and sh.coverage_is_valid(faces), "Missing or nonconformal Palace foil split")
+    for face in faces:
+        for contact in contacts:
+            # An angled intersection rounded to a double may lie just off the
+            # mathematical line. Only allow that roundoff at the face boundary.
+            if face.relate_pattern(contact, "T********"):
+                _check(face.buffer(-tol).disjoint(contact), "Embedded Palace foil contact")
+    return sh.normalize(sh.GeometryCollection(faces)).geoms
+
+
 def _foil_faces(shape, height, bridges):
     """Make vertical closure and drive contacts explicit seams on perforated foils.
 
@@ -598,30 +659,12 @@ def _foil_faces(shape, height, bridges):
     for part in sh.get_parts(sh.normalize(shape)):
         if not part.area:
             continue
-        if not part.interiors or not contacts:
+        # contains excludes contacts lying entirely on an existing boundary.
+        active = [c for c in contacts if part.contains(c)] if part.interiors else []
+        if not active:
             yield part
             continue
-
-        faces = [part]
-        for contact in contacts:
-            # contains excludes contacts lying entirely on an existing boundary.
-            if not part.contains(contact):
-                continue
-            (x0, y0), (x1, y1) = contact.coords
-            xmin, ymin, xmax, ymax = part.bounds
-            scale = math.hypot(xmax - xmin, ymax - ymin) / contact.length
-            dx, dy = (x1 - x0) * scale, (y1 - y0) * scale
-            # Keep the exact endpoints even when the extension rounds off at an angle.
-            cut = sh.LineString([(x0 - dx, y0 - dy), (x0, y0), (x1, y1), (x1 + dx, y1 + dy)])
-            pieces = []
-            for face in faces:
-                # A previous cut can divide this contact across multiple faces.
-                if face.interiors and face.relate_pattern(contact, "T********"):
-                    pieces.extend(split(face, cut).geoms)
-                else:
-                    pieces.append(face)
-            faces = pieces
-        yield from sh.normalize(sh.GeometryCollection(faces)).geoms
+        yield from _split_foil(part, active)
 
 
 def _mesh(gmsh, folder, board, mask, metal, z, nets, bridges, size, canonical, *, domain_scale=1.0):
