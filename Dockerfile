@@ -18,12 +18,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # --- Stage 1: Build exact integer-nm Clipper2 2.0.1 shared library ---
 FROM base-py AS builder-clipper2
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && apt-get install -y --no-install-recommends \
       ca-certificates curl g++ \
     && rm -rf /var/lib/apt/lists/*
 COPY native/clipper2_cabi.cpp /tmp/clipper2_cabi.cpp
 RUN set -eu; \
-    curl --fail --location --retry 3 \
+    curl --fail --location --http1.1 --retry 5 --retry-all-errors \
       https://github.com/AngusJohnson/Clipper2/archive/refs/tags/Clipper2_2.0.1.tar.gz \
       -o /tmp/clipper2.tar.gz; \
     echo "2a3693aceab4aed3e39b743e038d87701acc53cf05ed7b2013aab3e0aec5287e  /tmp/clipper2.tar.gz" | sha256sum -c -; \
@@ -42,11 +44,13 @@ RUN set -eu; \
 # --- Stage 2: Fetch pinned official IBISCHK 7.2.1 binary ---
 FROM base-py AS builder-ibischk
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
-    curl --fail --location --retry 3 \
+    curl --fail --location --http1.1 --retry 5 --retry-all-errors \
       https://www.ibis.org/ibischk7/ibischk721_linux_ubuntu_64.zip \
       -o /tmp/ibischk7.zip; \
     echo "b0bdb7bea99624b446ed763a329b60d7d82249cc2f9e8f0a9897d0bcca5fac58  /tmp/ibischk7.zip" | sha256sum -c -; \
@@ -58,13 +62,15 @@ RUN set -eu; \
 # --- Stage 3: Build pinned ElmerSolver (CHOLMOD + SPQR + FlowSolve/HeatSolve/StatCurrentSolve) ---
 FROM base-py AS builder-elmer
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update -qq && apt-get install -y --no-install-recommends \
       ca-certificates curl build-essential gfortran cmake ninja-build \
       libblas-dev liblapack-dev libsuitesparse-dev \
     && rm -rf /var/lib/apt/lists/*
 ARG ELMER_BUILD_JOBS=4
 RUN set -eu; \
-    curl --fail --location --retry 3 \
+    curl --fail --location --http1.1 --retry 5 --retry-all-errors \
       https://codeload.github.com/ElmerCSC/elmerfem/tar.gz/5a8de867068be0568f09af40fb90fee300dfbede \
       -o /tmp/elmer.tar.gz; \
     echo "454bfa6aa1be42ade194a633d4269381e9ab94e959869818dea268c55970fd09  /tmp/elmer.tar.gz" | sha256sum -c -; \
@@ -142,7 +148,11 @@ RUN set -eu; \
 # --- Stage 5: Shared M1 runtime base ---
 FROM base-py AS runtime-base
 ENV DEBIAN_FRONTEND=noninteractive
-RUN set -eu; \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    if [ -f /etc/apt/apt.conf.d/docker-clean ]; then \
+      mv /etc/apt/apt.conf.d/docker-clean /tmp/docker-clean; \
+    fi; \
     arch="$(dpkg --print-architecture)"; \
     extra_pkgs=""; \
     if [ "$arch" = "arm64" ]; then \
@@ -161,6 +171,7 @@ RUN set -eu; \
     triplet="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || ( [ "$arch" = "arm64" ] && echo aarch64-linux-gnu || echo x86_64-linux-gnu ))"; \
     cp /usr/lib/python3/dist-packages/gmsh.py /usr/local/lib/python3.12/site-packages/gmsh.py; \
     ln -sf "/usr/lib/${triplet}/libgmsh.so.4.13" /usr/local/lib/python3.12/site-packages/libgmsh.so.4.13; \
+    if [ -f /tmp/docker-clean ]; then mv /tmp/docker-clean /etc/apt/apt.conf.d/; fi; \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder-clipper2 /opt/clipper2 /opt/clipper2
@@ -179,16 +190,21 @@ ENV CLIPPER2_LIB_PATH=/opt/clipper2/libclipper2_nm.so \
     IBISCHK_BIN=/usr/local/bin/ibischk7
 
 WORKDIR /app
+# HOME is /tmp, so point pip explicitly at the build-only cache.
 COPY requirements.runtime.lock requirements.nodeps.lock ./
-RUN pip install --no-cache-dir --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: -r requirements.runtime.lock && \
-    pip install --no-cache-dir --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: --no-deps -r requirements.nodeps.lock
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    pip install --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: -r requirements.runtime.lock && \
+    pip install --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: --no-deps -r requirements.nodeps.lock
 
 # --- Target m1: Lightweight Milestone 1 image ---
 FROM runtime-base AS m1
 COPY pyproject.toml ./
 COPY schemas/ schemas/
 COPY src/ src/
-RUN pip install --no-index --no-deps --no-build-isolation . && rm -rf /app/build /app/*.egg-info
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    pip install --no-index --no-deps --no-build-isolation . && rm -rf /app/build /app/*.egg-info
 RUN --network=none set -eu; \
     python3 -c 'import ctypes, gmsh, skfem, skrf, shapely, pydantic, gerbonara, PIL, yaml; lib = ctypes.CDLL("/opt/clipper2/libclipper2_nm.so"); assert hasattr(lib, "clipper2_boolean_polytree64"); print("M1_OFFLINE_SELF_TEST_OK")'; \
     ngspice --version | head -n 2; \
@@ -201,6 +217,10 @@ CMD ["python3", "-c", "print('blank-slate-pcb-sim m1 ready')"]
 #   docker build --target m2 -t blank-slate-pcb-sim:m4 .
 # --- Target m2: Full Milestone 2 multiphysics offline image ---
 FROM runtime-base AS m2
+COPY requirements.full.lock ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    pip install --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: --no-deps -r requirements.full.lock
 COPY --from=builder-elmer /opt/elmer /opt/elmer
 COPY --from=builder-openems /opt/openems /opt/openems
 RUN ln -sf /opt/elmer/bin/ElmerSolver /usr/local/bin/ElmerSolver && \
@@ -210,12 +230,12 @@ RUN ln -sf /opt/elmer/bin/ElmerSolver /usr/local/bin/ElmerSolver && \
 ENV PATH=/opt/elmer/bin:$PATH \
     ELMER_HOME=/opt/elmer \
     LD_LIBRARY_PATH=/opt/elmer/lib/elmersolver
-COPY requirements.full.lock ./
-RUN pip install --no-cache-dir --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: --no-deps -r requirements.full.lock
 COPY pyproject.toml ./
 COPY schemas/ schemas/
 COPY src/ src/
-RUN pip install --no-index --no-deps --no-build-isolation . && rm -rf /app/build /app/*.egg-info
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    pip install --no-index --no-deps --no-build-isolation . && rm -rf /app/build /app/*.egg-info
 RUN --network=none set -eu; \
     python3 -c 'import ctypes, gmsh, skfem, skrf, shapely, pydantic, gerbonara, PIL, yaml, h5py, palace_solver; lib = ctypes.CDLL("/opt/clipper2/libclipper2_nm.so"); assert hasattr(lib, "clipper2_boolean_polytree64"); print("M2_OFFLINE_SELF_TEST_OK")'; \
     test -f /opt/elmer/share/elmersolver/lib/FlowSolve.so; \
@@ -238,7 +258,9 @@ FROM m2 AS ci
 USER root
 WORKDIR /app
 COPY requirements.dev.lock ./
-RUN pip install --no-cache-dir --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: -r requirements.dev.lock
+RUN --mount=type=cache,target=/root/.cache/pip \
+    export PIP_CACHE_DIR=/root/.cache/pip && \
+    pip install --default-timeout=120 --retries=5 --require-hashes --only-binary=:all: -r requirements.dev.lock
 COPY scripts/ scripts/
 COPY architecture/ architecture/
 COPY decisions/ decisions/

@@ -10,3 +10,7 @@ audit/
 tests/artifacts/
 *.png
 *.html
+*.egg-info/
+**/*.egg-info/
+.DS_Store
+**/.DS_Store
