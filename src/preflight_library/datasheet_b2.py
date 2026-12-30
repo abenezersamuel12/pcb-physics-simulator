@@ -348,8 +348,11 @@ def _visual_sheet(source, record, digest, target, pins, ratings):
         engineering_notes=_visual_notes(record),
         dielectric_class=_dielectric(record.get("dielectric_class", "na")),
     )
-    if "document_kind" in record:
-        common["document_kind"] = record["document_kind"]
+    # A package can override the document-level defaults below. Keep
+    # withstand evidence independent of continuous operating limits.
+    for key in ("document_kind", "rating_scope", "withstand_voltage_v", "variant_ratings"):
+        if key in record and record[key] is not None:
+            common[key] = record[key]
     if mismatch:
         notes.append(
             f"Filename/content mismatch for {source.source_path}: "

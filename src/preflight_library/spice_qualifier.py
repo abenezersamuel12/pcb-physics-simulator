@@ -1,6 +1,7 @@
 """Behavioral DC and transient fixtures for scanned, self-contained SPICE libraries."""
 
 from pathlib import Path
+import hashlib
 import math
 import re
 import shutil
@@ -15,16 +16,15 @@ from .parts_query import read_source, receipt
 
 def _closure(path, data):
     root = path.resolve().parent
-    seen = set()
-    files = []
+    files = {}
     flags = set()
     lines = []
 
     def visit(p, raw):
-        if p in seen:
+        relative = p.relative_to(root).as_posix()
+        if relative in files:
             return
-        seen.add(p)
-        files.append(str(p.relative_to(root)))
+        files[relative] = hashlib.sha256(raw).hexdigest()
         text = raw.decode("latin1")
         for hit in re.findall(r"(?i)\$CDNENCSTART|\x00", text):
             flags.add(hit.lower())
@@ -91,6 +91,13 @@ _ROLES = {
     "bjt": {"collector": ("c",), "base": ("b",), "emitter": ("e",)},
     "ldo_reg": {"input": ("in", "vin"), "ground": ("gnd", "g"), "output": ("out", "vout")},
     "shunt_ref": {"cathode": ("k",), "anode": ("a",), "reference": ("ref", "r")},
+    "cm_choke": {
+        "winding1_in": ("w1_in", "1a"),
+        "winding1_out": ("w1_out", "1b"),
+        "winding2_in": ("w2_in", "2a"),
+        "winding2_out": ("w2_out", "2b"),
+        "ground_ref": ("gnd", "gnd_ref", "ref"),
+    },
     "opamp": {
         "non_inverting": ("in+", "+in", "plus", "noninverting", "noninvertinginput"),
         "inverting": ("in-", "-in", "minus", "invertinginput"),
@@ -104,7 +111,7 @@ _ROLES = {
 def _role(category, value):
     key = value.casefold().replace(" ", "").replace("_", "")
     for role, names in _ROLES.get(category, {}).items():
-        if key == role.replace("_", "") or key in names:
+        if key == role.replace("_", "") or any(key == n.replace("_", "") for n in names):
             return role
     return None
 
@@ -120,6 +127,8 @@ def _terminal_roles(category, terminals, declared):
             raise ValueError(f"Unrecognized terminal_roles value for {terminal}: {declared[terminal]!r}")
         if known and role != known:
             raise ValueError(f"terminal_roles conflicts with {terminal}")
+        if role == "ground_ref" and not declared:
+            return []
         roles.append(role)
     expected = _ROLES.get(category, {})
     if len(set(map(str.casefold, terminals))) != len(terminals):
@@ -136,6 +145,8 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
         return []
     if len({p.pin_number.strip().casefold() for p in pins}) != len(pins):
         return []
+    if category == "cm_choke" and {p.pin_number for p in pins} != {"1", "2", "3", "4"}:
+        return []
     by_role = {}
     for pin in pins:
         if pin.role.casefold() in {"nc", "no_connect", "not_connected"}:
@@ -146,7 +157,7 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
             name = name.removeprefix(str(pin.unit_index))
         named = _role(category, name)
         role = _role(category, pin.role) or named
-        if not role or (named and named != role):
+        if not role or role == "ground_ref" or (named and named != role):
             return []
         by_role.setdefault((pin.unit_index, role), []).append(pin)
     units = {idx for idx, _ in by_role}
@@ -162,6 +173,17 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
     used = set()
     for unit in sorted(units):
         for terminal, role in zip(terminals, roles):
+            if category == "cm_choke" and role == "ground_ref":
+                bindings.append(
+                    SubcktPinBinding(
+                        subckt_terminal=terminal,
+                        role=role,
+                        package_pin_numbers=[],
+                        reference_kind="spice_ground_ref",
+                        unit_index=unit,
+                    )
+                )
+                continue
             group = by_role.get((unit, role))
             if not group and role in shared:
                 group = by_role.get((1, role))
@@ -238,6 +260,7 @@ def _fixture(
     vin_v=None,
     breakdown_sweep_v=None,
     roles=None,
+    bindings=None,
     expected_z_cm_ohm=None,
     test_freq_hz=1e8,
     max_r_dc_ohm=None,
@@ -257,24 +280,45 @@ def _fixture(
         return f"{'X' if kind == 'X' else device}{tag} {pins} {name}\n"
 
     if category == "cm_choke" and (kind, n) == ("X", 5):
-        # Ports 1-2 and 3-4 are the windings, 5 is reference. Use separate
-        # 1 A DC tests, then drive both windings in parallel with 1 A AC total.
+        if not expected_z_cm_ohm or not max_r_dc_ohm:
+            return None
+        if bindings:
+            # Exercise the proposed binding against the fixture's physical dotted
+            # ends (1 and 4). Driving by logical role alone hides swapped pads.
+            pad_roles = {"1": "winding1_in", "2": "winding1_out", "4": "winding2_in", "3": "winding2_out"}
+            roles = [
+                pad_roles[b.package_pin_numbers[0]] if b.package_pin_numbers else "ground_ref"
+                for b in bindings
+            ]
+        # Short each winding separately for a 1 V inter-winding isolation test.
+        # Use the same 1 A total drive for parallel aiding and opposing windings.
         deck = (
             instance("a", "a 0 open1 0 0", "X")
             + instance("b", "open2 0 b 0 0", "X")
+            + instance("iso", "hi hi lo lo 0", "X")
             + instance("cm", "cm 0 cm 0 0", "X")
-            + "Ia 0 a DC 1\nIb 0 b DC 1\nIcm 0 cm DC 0 AC 1"
+            + instance("dm", "dm 0 0 dm 0", "X")
+            + "Vbias hi 0 1\nViso lo 0 0\nIa 0 a DC 1\nIb 0 b DC 1\n"
+            + "Icm 0 cm DC 0 AC 1\nIdm 0 dm DC 0 AC 1"
         )
-        if not expected_z_cm_ohm or not max_r_dc_ohm:
-            return None
         z_key = "z_cm_100mhz_ohm" if test_freq_hz == 1e8 else "z_cm_ohm"
-        probes = {"r_dc_ohm": "v(a)", "r_dc_2_ohm": "v(b)", z_key: "mag(v(cm))"}
+        probes = {
+            "r_dc_ohm": "v(a)",
+            "r_dc_2_ohm": "v(b)",
+            "isolation_a": "i(viso)",
+            "z_cm_100mhz_ohm": "mag(v(cm))",
+            "z_dm_100mhz_ohm": "mag(v(dm))",
+        }
+        if test_freq_hz != 1e8:
+            probes[z_key] = "z_test"
         return (
             deck,
             probes,
             lambda m: (
                 0 < m["r_dc_ohm"] <= max_r_dc_ohm
                 and 0 < m["r_dc_2_ohm"] <= max_r_dc_ohm
+                and abs(m["isolation_a"]) <= 1e-7  # At least 10 megohms at 1 V.
+                and m["z_cm_100mhz_ohm"] >= 5 * m["z_dm_100mhz_ohm"] > 0
                 and abs(m[z_key] - expected_z_cm_ohm) <= 0.30 * expected_z_cm_ohm
             ),
         )
@@ -386,29 +430,34 @@ def _fixture(
         deck = ""
         probes = {"vout_v": "v(out0)", "vout_high_v": "v(out1)"}
         # Vary line and load independently to avoid cancelling errors.
-        for i, vin in enumerate((low, low * 1.1) if shunt else (low, low * 1.1, low)):
+        for i, vin in enumerate((low, low * 1.1, low)):
             out = f"out{i}"
             pins = f"k{i} 0 ref{i}" if shunt else f"in{i} 0 {out}"
             deck += instance(str(i), pins, "X") + f"V{i} in{i} 0 {vin}\n"
             if shunt:
+                # The third circuit ties REF directly to the output (unity gain).
+                sense = out if i == 2 else f"div{i}"
+                if i != 2:
+                    deck += f"Rtop{i} {out} div{i} 10k\nRbot{i} div{i} 0 10k\n"
                 # Sense only current entering the DUT, excluding the divider branch.
                 deck += (
                     f"R{i} in{i} {out} {1000 if not i else 470}\n"
-                    f"Rtop{i} {out} div{i} 10k\nRbot{i} div{i} 0 10k\n"
-                    f"Vk{i} {out} k{i} 0\nVref{i} div{i} ref{i} 0\n"
+                    f"Vk{i} {out} k{i} 0\nVref{i} {sense} ref{i} 0\n"
                 )
                 probes[f"iref{i}_a"] = f"i(vref{i})"
                 probes[f"ik{i}_a"] = f"i(vk{i})"
             else:
                 deck += f"R{i} {out} 0 {target / (load_current_a if i == 2 else load_current_a / 10)}\nC{i} {out} 0 1u\n"
         if shunt:
+            probes["vout_unity_v"] = "v(out2)"
 
             def regulated(m):
                 return all(
-                    2.0 <= m[key] <= 12.0
-                    and abs(m[key] - 2 * target) <= 0.05 * (2 * target)
+                    (ratio == 1 or 2.0 <= m[key] <= 12.0)
+                    and abs(m[key] - ratio * target) <= 0.05 * ratio * target
+                    and m[f"ik{i}_a"] > 0
                     and abs(m[f"iref{i}_a"]) < min(50e-6, 0.1 * abs(m[f"ik{i}_a"]))
-                    for i, key in enumerate(("vout_v", "vout_high_v"))
+                    for i, (key, ratio) in enumerate((("vout_v", 2), ("vout_high_v", 2), ("vout_unity_v", 1)))
                 )
 
             return deck, probes, regulated
@@ -427,6 +476,10 @@ def _fixture(
         targets = {}
         for i, x in enumerate((mid - delta, mid + delta)):
             deck += f"Vin{i} in{i} 0 {x}\n"
+            # A static high-gain model can solve even a positive feedback loop.
+            # Exercise the sign independently with both open-loop polarities.
+            deck += instance(f"sign{i}", f"in{i} ref p n sign{i}", "X")
+            probes[f"sign{i}_v"] = f"v(sign{i})"
             deck += instance(f"u{i}", f"in{i} o{i} p n o{i}", "X")
             deck += instance(f"i{i}", f"ref fb{i} p n inv{i}", "X")
             deck += f"Rin{i} in{i} fb{i} 10k\nRf{i} fb{i} inv{i} 20k\nRl{i} o{i} ref 10k\n"
@@ -437,7 +490,8 @@ def _fixture(
         return (
             deck,
             probes,
-            lambda m: all(
+            lambda m: m["sign0_v"] < mid < m["sign1_v"]
+            and all(
                 vneg < m[k] < vpos and abs(m[k] - v) <= min(0.05, delta * 0.1) for k, v in targets.items()
             ),
         )
@@ -552,8 +606,9 @@ def qualify_spice(
             subckt_name=name,
             subckt_terminals=terminals,
             pin_bindings=bindings,
-            pin_binding_verified=bool(bindings),
-            transitive_closure_files=files,
+            pin_binding_verified=bool(bindings) and verdict == Verdict.VERIFIED,
+            transitive_closure_files=list(files),
+            transitive_closure_sha256=files,
             security_scan_passed=not flags,
             security_flags=flags,
             ngspice_version=version,
@@ -581,6 +636,7 @@ def qualify_spice(
         vin_v=vin_v,
         breakdown_sweep_v=breakdown_sweep_v,
         roles=roles,
+        bindings=bindings,
         vgs_test_v=vgs_test_v,
         **biases,
     )
@@ -607,10 +663,18 @@ def qualify_spice(
         elif category == "cm_choke":
             commands = [
                 "op",
-                "print v(a) v(b)",
-                f"ac lin 1 {test_freq_hz} {test_freq_hz}",
-                "print mag(v(cm))",
+                "print v(a) v(b) i(viso)",
+                "ac lin 1 100Meg 100Meg",
+                "print mag(v(cm)) mag(v(dm))",
             ]
+            if test_freq_hz != 1e8:
+                commands.extend(
+                    [
+                        f"ac lin 1 {test_freq_hz} {test_freq_hz}",
+                        "let z_test = mag(v(cm))",
+                        "print z_test",
+                    ]
+                )
         else:
             commands = ["op", *("print " + v for v in probes.values() if not v.startswith("find "))]
         if category == "opamp":

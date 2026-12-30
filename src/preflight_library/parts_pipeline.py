@@ -21,7 +21,7 @@ from schemas.part_bundle import (
 )
 from .datasheet_b2 import extract_datasheet, visual_sidecar
 from .ibis_qualifier import qualify_ibis
-from .parts_query import unique_keys
+from .parts_query import _read_bundle, load_catalog, unique_keys
 from .spice_qualifier import qualify_spice
 from .touchstone_qualifier import qualify_touchstone
 
@@ -39,6 +39,7 @@ class _PartMetadata(BaseModel):
     model_config = ConfigDict(
         extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True, str_min_length=1
     )
+    preserve_as_negative_control: bool = False
     mpn: str | None = None
     manufacturer: str | None = None
     package_name: str | None = None
@@ -106,7 +107,7 @@ def load_parts_metadata(pcb_data_dir: str | Path, parts_metadata: dict | None = 
     ):
         raise ValueError("Expected metadata keyed by part_id or source_relpath")
     return {
-        k: _PartMetadata.model_validate(v).model_dump(exclude_none=True) for k, v in parts_metadata.items()
+        k: _PartMetadata.model_validate(v).model_dump(exclude_unset=True) for k, v in parts_metadata.items()
     }
 
 
@@ -322,11 +323,75 @@ def _identity(kind, path, row):
     return row.get("manufacturer") or "unknown", mpn, package
 
 
+# Exact spellings only. In particular, punctuation in unknown names and
+# package suffixes carries information and must not be stripped heuristically.
+_MANUFACTURER_ALIASES = {
+    spelling.casefold(): canonical
+    for canonical, spellings in {
+        "aos": ("AOS", "Alpha & Omega Semiconductor (AOS)", "Alpha & Omega Semiconductor"),
+        "murata": ("Murata", "Murata Manufacturing Co., Ltd."),
+        "yangjie": (
+            "Yangjie",
+            "YANGJIE(Yangjie)",
+            "Yangzhou Yangjie Electronic Technology Co., Ltd. (Yangjie)",
+        ),
+        "huashuo": ("HUASHUO", "HUASHUO Semiconductor"),
+        "formosa_ms": ("FMS", "Formosa MS"),
+        "smc": ("SMC", "SMC Diode Solutions"),
+        "gcore": ("Gcore", "Yangzhou Gcore Semiconductor Co., Ltd."),
+        "r_and_o": ("R+O", "Zhuhai Hongjiangcheng Technology Co., Ltd. (R+O; 宏嘉诚科技)"),
+        "texas_instruments": ("TI", "Texas Instruments"),
+        "stmicroelectronics": ("ST", "STMicroelectronics"),
+        "onsemi": ("ON", "onsemi", "ON Semiconductor"),
+        "diodes_inc": ("Diodes", "Diodes Incorporated"),
+        "vishay": ("Vishay", "Vishay Semiconductors", "Vishay Siliconix"),
+        "nexperia": ("Nexperia",),
+        "infineon": ("Infineon", "Infineon Technologies"),
+        "espressif": ("Espressif", "Espressif Systems"),
+    }.items()
+    for spelling in spellings
+}
+_PACKAGE_ALIASES = {
+    spelling.casefold(): canonical
+    for canonical, spellings in {
+        "to252": ("TO-252", "TO-252 (DPAK)", "DPAK (TO-252)", "DPAK"),
+        "to220": ("TO-220",),
+        "soic8": ("SOP8 (D suffix)", "SOP-8", "SOP8", "SOIC-8", "SOIC 8"),
+        "dip8": ("DIP-8", "DIP 8"),
+        "sot23": ("SOT-23", "SOT 23"),
+        "sot23-5": ("SOT-23-5", "SOT23-5"),
+        "sot89": ("SOT-89",),
+        "do35": ("DO-35 (DO-204AH)", "DO-35"),
+        "do41": ("DO-41",),
+        "sod123": ("SOD-123",),
+        "dlw21sn_2012": ("DLW21SN (2.0 × 1.2 mm chip case)", "FILTER-SMD_4P-L2.0-W1.2-BL_DLW21H"),
+    }.items()
+    for spelling in spellings
+}
+
+
+def _canonical_manufacturer(maker):
+    name = maker.strip().casefold()
+    return _MANUFACTURER_ALIASES.get(name, name)
+
+
+def _canonical_package(pkg):
+    name = pkg.strip().casefold()
+    return _PACKAGE_ALIASES.get(name, name)
+
+
+# The visually audited package record names both the order and its family.
+_ORDER_ALIASES = {
+    ("murata", "dlw21sn900sq2l / dlw21sn series", "dlw21sn_2012"): "dlw21sn900sq2l",
+}
+
+
 def _key(maker, mpn, package):
-    maker, mpn, package = (s.strip().casefold() for s in (maker, mpn, package))
-    if "unknown" in (maker, mpn, package):
+    identity = _canonical_manufacturer(maker), mpn.strip().casefold(), _canonical_package(package)
+    if any(s in {"", "generic", "unknown"} for s in identity):
         return None
-    return maker, mpn, re.sub(r"[ -]", "", package)
+    maker, order, pkg = identity
+    return maker, _ORDER_ALIASES.get(identity, order), pkg
 
 
 def _dirty(mpn, part_id, category):
@@ -545,7 +610,9 @@ def _match_companions(inputs):
         if len(matches) != 1 or not re.fullmatch(re.escape(token) + r"(?:_.*)?", path.stem.casefold()):
             continue
         match = matches[0]
-        if row.get("manufacturer") and row["manufacturer"].casefold() != match["manufacturer"].casefold():
+        if row.get("manufacturer") and _canonical_manufacturer(
+            row["manufacturer"]
+        ) != _canonical_manufacturer(match["manufacturer"]):
             continue
         for k in ("mpn", "manufacturer", "package", "package_name", "category", *_BIAS_FIELDS):
             if match.get(k) is not None:
@@ -555,7 +622,9 @@ def _match_companions(inputs):
         row["aliases"] = [*row.get("aliases", []), legacy + "_spice"]
 
 
-def _group_key(bundle):
+def _group_key(bundle, metadata=None):
+    if metadata and metadata.get("preserve_as_negative_control"):
+        return "negative_control", bundle.part_id.casefold()
     return _key(bundle.manufacturer, bundle.mpn, bundle.package_name) or ("source", bundle.part_id.casefold())
 
 
@@ -569,13 +638,13 @@ def _attach_sheets(groups, sheets):
     # An ordering suffix alone is insufficient. Require corroboration from the selected IBIS component.
     components = {}
     for key, peers in groups.items():
-        if key[0] == "source" and len(key) == 2:
+        if len(key) == 2:
             continue
         for peer in peers:
             if peer.ibis_endpoints and peer.overall_verdict != Verdict.FAILED:
                 code = peer.ibis_endpoints[0].component_name.replace("_", "").casefold()
                 if peer.mpn.casefold() in (code, code + "r", code + "t"):
-                    components.setdefault((peer.manufacturer.casefold(), code), set()).add(key)
+                    components.setdefault((_canonical_manufacturer(peer.manufacturer), code), set()).add(key)
     for b in sheets:
         if not b.datasheets:
             groups.setdefault(_group_key(b), []).append(b)
@@ -585,7 +654,9 @@ def _attach_sheets(groups, sheets):
         for spec in b.datasheets:
             package = spec.package_name
             key = _key(b.manufacturer, b.mpn, package)
-            peers = components.get((b.manufacturer.casefold(), (b.mpn + package).casefold()), set())
+            peers = components.get(
+                (_canonical_manufacturer(b.manufacturer), (b.mpn + package).casefold()), set()
+            )
             matched = key is not None and len(peers) == 1 and spec.verdict == Verdict.VERIFIED
             if not split and not matched:
                 groups.setdefault(_group_key(b), []).append(b)
@@ -689,18 +760,25 @@ def _quarantine_entry(b, empty_sources):
 
 
 def _merge(key, peers, quarantine, empty_sources):
-    if len(peers) == 1:
-        return peers[0]
-    if key[0] == "source" and len(key) == 2:
+    if len(peers) > 1 and len(key) == 2:
         raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate unresolved part_id {key[1]}")
+    # Prefer model ordering labels for display, independent of traversal order.
+    peers = sorted(peers, key=lambda b: (not b.spice_models, not b.ibis_endpoints, b.part_id))
+    single = len(peers) == 1
     active = [b for b in peers if b.overall_verdict != Verdict.FAILED]
     if active and len(active) != len(peers):
         quarantine.extend(
             _quarantine_entry(b, empty_sources) for b in peers if b.overall_verdict == Verdict.FAILED
         )
         peers = active
+    for field in ("spice_models", "touchstones"):
+        models = [spec for b in peers for spec in getattr(b, field)]
+        if len(models) > 1 and any(s.verdict == Verdict.VERIFIED for s in models):
+            raise ValueError(f"Ambiguous runtime {field} for {key}: {[b.part_id for b in peers]}")
+    if single:
+        return peers[0]
     canonical = _canonical_id(key)
-    aliases = {alias for b in peers for alias in [b.part_id, *b.aliases]} - {canonical}
+    aliases = {alias for b in peers for alias in [b.part_id, b.mpn, *b.aliases]} - {canonical, peers[0].mpn}
     rank = {Verdict.FAILED: 0, Verdict.INCONCLUSIVE: 1, Verdict.VERIFIED: 2}
     verdict = min((b.overall_verdict for b in peers), key=rank.get)
     tier = ProvenanceTier.EXPLICIT_HOLD
@@ -743,6 +821,7 @@ def _merge(key, peers, quarantine, empty_sources):
 
 def _unified(inputs, quarantine):
     empty_sources = {}
+    inputs = sorted(inputs, key=lambda item: item[3]["relpath"])
     _match_companions(inputs)
     groups, sheets, pending = {}, [], []
     for item in inputs:
@@ -750,7 +829,9 @@ def _unified(inputs, quarantine):
             pending.append(item)
             continue
         b = _bundle(*item)
-        if item[0] == "datasheet":
+        if item[3].get("preserve_as_negative_control"):
+            groups.setdefault(_group_key(b, item[3]), []).append(b)
+        elif item[0] == "datasheet":
             if not b.datasheets and b.overall_verdict == Verdict.FAILED:
                 empty_sources[b.part_id] = _source(item[2], item[3])
             sheets.append(b)
@@ -759,13 +840,17 @@ def _unified(inputs, quarantine):
     _attach_sheets(groups, sheets)
     by_order = {}
     for kind, _, path, row in pending:
+        if row.get("preserve_as_negative_control"):
+            if row.get("terminal_roles"):
+                raise ValueError("Protected negative controls cannot override terminal_roles")
+            continue
         key = _key(*_identity(kind, path, row)) or ("file", row["relpath"])
         by_order.setdefault(key, []).append(row)
     for key, rows in by_order.items():
         _package_evidence(groups.get(key, []), rows)
     for kind, field, path, row in pending:
         b = _bundle(kind, field, path, row)
-        groups.setdefault(_group_key(b), []).append(b)
+        groups.setdefault(_group_key(b, row), []).append(b)
     for key, peers in groups.items():
         yield _merge(key, peers, quarantine, empty_sources)
 
@@ -863,3 +948,83 @@ def build_verified_parts_library(
     # Publish the replacement manifest before pruning obsolete generated files.
     _prune_stale(folder, entries)
     return manifest
+
+
+_PROVENANCE_FIELDS = {
+    "datasheet": "pdf_provenance",
+    "spice": "model_provenance",
+    "ibis": "ibis_provenance",
+    "touchstone": "touchstone_provenance",
+}
+
+
+def _digest_entries(catalog_dir: Path) -> list[dict]:
+    """One row per source, modality, original bundle and verdict, not per IBIS pin."""
+    rows = set()
+
+    def record(digest, modality, owner, verdict):
+        if modality not in _PROVENANCE_FIELDS or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid {modality} source digest for {owner}: {digest}")
+        rows.add((digest, modality, owner, verdict))
+
+    for entry in load_catalog(catalog_dir).entries:
+        bundle = _read_bundle(catalog_dir, entry)
+        pdfs = {s.pdf_provenance.sha256 for s in bundle.datasheets}
+        for modality, field, _ in _GROUPS:
+            for spec in getattr(bundle, field):
+                source = getattr(spec, _PROVENANCE_FIELDS[modality])
+                record(source.sha256, modality, bundle.part_id, spec.verdict)
+        # M3 unreadable PDFs and non-datasheet guides have no DatasheetSpec.
+        # Their content-bound source survives in the visual reader's JSON note.
+        for note in bundle.notes:
+            if not note.startswith("{") or '"visual_metadata_sha256"' not in note:
+                continue
+            source = SourceProvenance.model_validate(json.loads(note)["source"])
+            if source.sha256 not in pdfs:
+                # A reader note alone can never prove that a verified spec survived.
+                verdict = bundle.overall_verdict
+                if verdict == Verdict.VERIFIED:
+                    verdict = Verdict.INCONCLUSIVE
+                record(source.sha256, "datasheet", bundle.part_id, verdict)
+    quarantine = catalog_dir / "quarantine_manifest.json"
+    if quarantine.exists():
+        for item in json.loads(quarantine.read_bytes(), object_pairs_hook=unique_keys)["entries"]:
+            record(item["sha256"], item["modality"], item["part_id"], Verdict.FAILED)
+    return [
+        dict(source_sha256=digest, modality=modality, original_part_id=owner, verdict=verdict.value)
+        for digest, modality, owner, verdict in sorted(rows)
+    ]
+
+
+def snapshot_baseline_digest_ledger(catalog_dir: Path, out_path: Path) -> dict:
+    """Freeze source evidence independently of future canonical bundle names."""
+    entries = _digest_entries(catalog_dir)
+    if not entries:
+        raise ValueError("Cannot snapshot an empty source ledger")
+    ledger = dict(schema_version="m3_baseline_digest_ledger.v1", entries=entries)
+    _write(out_path, ledger)
+    return ledger
+
+
+def verify_baseline_conservation(baseline_path: Path, catalog_dir: Path) -> list[str]:
+    """Allow renames, merges and promotions, but never demote verified evidence."""
+    errors = []
+    try:
+        ledger = json.loads(baseline_path.read_bytes(), object_pairs_hook=unique_keys)
+        if ledger["schema_version"] != "m3_baseline_digest_ledger.v1" or not ledger["entries"]:
+            return ["Invalid or empty M3 baseline digest ledger"]
+        current = {}
+        for row in _digest_entries(catalog_dir):
+            key = row["source_sha256"], row["modality"]
+            current.setdefault(key, set()).add(row["verdict"])
+        for row in ledger["entries"]:
+            key = row["source_sha256"], row["modality"]
+            label = f"{row['original_part_id']} {key[1]} {key[0]}"
+            verdict = Verdict(row["verdict"])
+            if key not in current:
+                errors.append(f"Missing baseline source: {label}")
+            elif verdict == Verdict.VERIFIED and verdict not in current[key]:
+                errors.append(f"Lost VERIFIED source: {label}, now {sorted(current[key])}")
+    except (OSError, ValueError, KeyError, TypeError, InfraViolation) as exc:
+        errors.append(f"Cannot verify baseline conservation: {exc}")
+    return errors

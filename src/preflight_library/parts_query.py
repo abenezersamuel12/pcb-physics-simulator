@@ -108,20 +108,16 @@ def query_parts(
 
 
 def get_part_bundle(catalog_path: str | Path, part_id: str) -> PartBundle:
-    entries = load_catalog(catalog_path).entries
+    """Resolve a single owner across IDs, ordering codes and aliases."""
     key = part_id.casefold()
-    for entry in entries:
-        if entry.part_id.casefold() == key:
-            return _read_bundle(catalog_path, entry)
-    matches = [
-        entry
-        for entry in entries
-        if entry.mpn.casefold() == key
-        or any(alias.casefold() == key for alias in _read_bundle(catalog_path, entry).aliases)
-    ]
+    matches = []
+    for entry in load_catalog(catalog_path).entries:
+        bundle = _read_bundle(catalog_path, entry)
+        if any(name.casefold() == key for name in (bundle.part_id, bundle.mpn, *bundle.aliases)):
+            matches.append(bundle)
     if len(matches) != 1:
         raise KeyError(f"Expected one match for {part_id}, found {len(matches)}")
-    return _read_bundle(catalog_path, matches[0])
+    return matches[0]
 
 
 def _read_bundle(catalog_path, entry):
