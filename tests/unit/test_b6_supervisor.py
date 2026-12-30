@@ -11,12 +11,13 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from schemas.board_ir import MAX_BOARD_IR_BYTES, dumps_canonical_board_ir, loads_strict_board_ir
 from schemas.build_facts import BuildFacts
-from schemas.errors import CandidateViolation, SkipReason, Verdict
+from schemas.errors import AssumptionViolation, CandidateViolation, SkipReason, Verdict
 from schemas.facts_bundle import (
     FactsBundle,
     RuntimeTelemetry,
@@ -25,7 +26,6 @@ from schemas.facts_bundle import (
 )
 from schemas.field_model import FieldModel
 from schemas.interfaces import SimulationRequestConfig
-from schemas.tokens import StrictBoardIRToken
 from supervisor import cli, runner, worker_pool
 from supervisor.runner import run_pipeline_stages, simulate_board_bytes
 from supervisor.worker_pool import WarmWorkerPool, WorkerFailure, path_key
@@ -103,21 +103,33 @@ EXPECTED = [
 
 
 def decode(raw, **kwargs):
-    board, digest = loads_strict_board_ir(raw, **kwargs)
-    return board, StrictBoardIRToken(canonical_sha256=digest, byte_length=len(raw))
+    return loads_strict_board_ir(raw, **kwargs)[0]
 
 
-def compile_fixture(board, token, *, via_polygon_sides=12, render_out_dir=None):
+def compiler_fixture(compile_board=None):
+    compile_board = compile_board or compile_fixture
+
+    def compile_board_bytes(raw, *, require_canonical_bytes=False, **options):
+        board = decode(raw, require_canonical_bytes=require_canonical_bytes)
+        return board, compile_board(board, **options)
+
+    return SimpleNamespace(
+        decode_board_ir=decode, compile_board=compile_board, compile_board_bytes=compile_board_bytes
+    )
+
+
+def compile_fixture(board, *, via_polygon_sides=12, render_out_dir=None, require_dc_witness=True):
     paths = []
     if render_out_dir:
         path = Path(render_out_dir) / "top.html"
         path.write_text("fixture")
         paths.append(str(path))
     return SimpleNamespace(
-        board_ir_sha256=token.canonical_sha256,
+        board_ir_sha256=hashlib.sha256(dumps_canonical_board_ir(board)).hexdigest(),
         render_artifacts=paths * 2,
-        metal_token=SimpleNamespace(shorts_delta=0),
-        solver_views=SimpleNamespace(dc_view=SimpleNamespace(witness=SimpleNamespace(passed=True))),
+        solver_views=SimpleNamespace(
+            dc_view=SimpleNamespace(witness=SimpleNamespace(passed=True, shorts_delta=0))
+        ),
     )
 
 
@@ -148,7 +160,6 @@ def check_fixture(board, canonical, *, severed=(), dfm="VERIFIED"):
     return BuildFacts(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
-        build_token={},
         connectivity=dict(
             total_expected_links=2,
             connected_links=2 - len(severed),
@@ -200,6 +211,8 @@ def extract_fixture(
             joule_residual=1e-8,
             resistance_error_bounds=bounds("ohm"),
             voltage_drop_error_bounds=bounds("V"),
+            copper_loss_error_bounds=bounds("W"),
+            max_via_current_density_error_bounds=bounds("A/mm²"),
             sense_voltages=[
                 dict(
                     label="sense",
@@ -209,7 +222,8 @@ def extract_fixture(
                     error_bounds=bounds("V"),
                 )
             ],
-            fidelity_mode=fidelity_mode,
+            fidelity_mode="2d_only",
+            executed_fidelity_mode="2d_only",
         )
         for r in build_facts.connectivity.rail_statuses
         if r.source_to_load_connected
@@ -225,12 +239,12 @@ def extract_fixture(
     if mutation == "failed":
         rails[0]["verdict"] = "FAILED"
     if mutation == "exclude":
-        rails[0].update(verdict="SKIPPED", skip_reason="CONTRACT_EXCLUDED")
+        rails[0].update(verdict="SKIPPED", skip_reason="FIDELITY_MODE_EXCLUDED")
     return FieldModel(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
         fidelity_mode="full_3d" if mutation == "field_mode" else fidelity_mode,
-        field_token=dict(fidelity_mode=fidelity_mode.value),
+        requested_fidelity_mode=fidelity_mode,
         dc_rails=rails,
         diagnostics=dict(
             mesher_backend="fixture",
@@ -249,7 +263,7 @@ def stages(raw, config, *, severed=(), dfm="VERIFIED", mutation="none", **kwargs
     return run_pipeline_stages(
         raw,
         config,
-        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_fixture),
+        compiler_mod=compiler_fixture(),
         buildability_mod=SimpleNamespace(check_buildability=partial(check_fixture, severed=severed, dfm=dfm)),
         extractor_mod=SimpleNamespace(extract_fields=partial(extract_fixture, mutation=mutation)),
         **kwargs,
@@ -309,14 +323,14 @@ def test_bad_extraction_cannot_verify(mutation):
         assert "dc:V_OUT-" in bundle.accounting.held_ids
 
 
-def test_build_failure_and_contract_exclusion():
+def test_build_failure_and_fidelity_exclusion():
     bundle = run_fixture(dfm="FAILED", mutation="exclude")
     assert bundle.overall_verdict == Verdict.FAILED
     assert bundle.accounting.failed_ids == ["build:dfm"]
-    assert bundle.accounting.contract_excluded_ids == ["build:insulation", "dc:V_OUT-"]
+    assert bundle.accounting.contract_excluded_ids == ["build:insulation"]
     assert bundle.accounting.skip_reasons == {
         "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
-        "dc:V_OUT-": SkipReason.CONTRACT_EXCLUDED,
+        "dc:V_OUT-": SkipReason.FIDELITY_MODE_EXCLUDED,
     }
 
 
@@ -347,7 +361,7 @@ def test_complexity_rejection():
     def reject(*args, **kwargs):
         raise CandidateViolation("CV-COMPLEXITY", "too many vias")
 
-    bundle = run_pipeline_stages(
+    bundle, _ = run_pipeline_stages(
         board_input(),
         SimulationRequestConfig(),
         platform_arch="fixture",
@@ -400,7 +414,8 @@ def test_hang_reaps_both_sessions_and_recovers(monkeypatch):
         assert bundle.accounting.held_ids == EXPECTED
         assert bundle.accounting.skip_reasons == dict.fromkeys(EXPECTED, SkipReason.INFRA_OUTAGE)
         (event,) = bundle.infra_events
-        assert event.code == "IV-OUTAGE" and "deadline" in event.message
+        assert event.code == "IV-TIMEOUT" and "deadline" in event.message
+        assert event.stage in ("worker", "transport") and bundle.receipt.orphan_processes_detected == 0
         assert event.worker_killed_cleanly and event.zombies_remaining == 0
         assert pool.pid is None and len(children) == 1
         for group in [pid, *children]:
@@ -504,7 +519,7 @@ def test_docker_launch_and_forced_removal(monkeypatch, stderr):
     def inspect(cmd, **kwargs):
         assert cmd[-1] == "blank-slate-pcb-sim:m1"
         assert kwargs["env"]["DOCKER_HOST"] == host
-        return digest
+        return digest + " arm64"
 
     def launch(cmd, **kwargs):
         calls.append(cmd)
@@ -557,9 +572,9 @@ def install_stages():
         os.write(1, b"native stdout noise\n")
         return compile_fixture(*args, **kwargs)
 
-    sys.modules["geometry_compiler.compiler"] = SimpleNamespace(
-        decode_board_ir=decode, compile_board=noisy_compiler
-    )
+    from geometry_compiler import compiler
+
+    compiler.compile_board_bytes = compiler_fixture(noisy_compiler).compile_board_bytes
     sys.modules["buildability.checker"] = SimpleNamespace(check_buildability=check_fixture)
     sys.modules["field_extractor.extractor"] = SimpleNamespace(extract_fields=extract_fixture)
 
@@ -576,7 +591,7 @@ def child(cmd, **kwargs):
     import os
     os.write(1,b"worker noise")
     bootstrap = ("import runpy,sys; runpy.run_path(sys.argv[1])['install_stages'](); "
-                 "from supervisor.worker_entry import _child_main; _child_main()")
+                 "from supervisor import worker_entry; worker_entry._child_main()")
     return original([sys.executable, '-c', bootstrap, test_file], **kwargs)
 subprocess.Popen = child
 main()
@@ -596,7 +611,7 @@ main()
                 patch.setattr(subprocess, "Popen", worker)
                 pool.ping()
             config = SimulationRequestConfig(render_out_dir=str(directory), timeout_s=timeout)
-            bundle, _ = pool.solve(board_input(), config, "test")
+            bundle, _, _ = pool.solve(board_input(), config, "test")
             assert bundle.overall_verdict == Verdict.VERIFIED
             assert bundle.receipt.render_artifact_relpaths == ["top.html"]
             assert (directory / "top.html").read_text() == "fixture"
@@ -614,22 +629,31 @@ main()
     )
 
 
-def test_buildability_and_render_only(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("problem", ["delta", "failed", "none"])
+def test_buildability_and_render_only(tmp_path, monkeypatch, capsys, problem):
     raw = tmp_path / "board.json"
     raw.write_bytes(board_input())
-    monkeypatch.setitem(
-        sys.modules,
-        "geometry_compiler.compiler",
-        SimpleNamespace(decode_board_ir=decode, compile_board=compile_fixture),
-    )
+
+    def diagnostic(board, **options):
+        assert options["require_dc_witness"] is False
+        c = compile_fixture(board, **options)
+        c.solver_views.dc_view.witness.shorts_delta = int(problem == "delta")
+        c.solver_views.dc_view.witness.passed = problem != "failed"
+        return c
+
+    monkeypatch.setitem(sys.modules, "geometry_compiler.compiler", compiler_fixture(diagnostic))
     monkeypatch.setitem(
         sys.modules, "buildability.checker", SimpleNamespace(check_buildability=check_fixture)
     )
     monkeypatch.setitem(sys.modules, "field_extractor.extractor", None)
-    assert cli.main(["buildability", str(raw)]) == 0
-    assert BuildFacts.model_validate_json(capsys.readouterr().out).board_id == "witness"
-    assert cli.main(["render", str(raw), "--out-dir", str(tmp_path)]) == 0
-    assert (tmp_path / "top.html").read_text() == "fixture"
+    for args in (["buildability", str(raw)], ["render", str(raw), "--out-dir", str(tmp_path)]):
+        assert cli._diagnostic(cli._parser().parse_args(args)) == 0
+        result = capsys.readouterr()
+        assert ("WARNING: DC topology witness failed" in result.err) == (problem != "none")
+        if args[0] == "buildability":
+            assert BuildFacts.model_validate_json(result.out).board_id == "witness"
+        else:
+            assert (tmp_path / "top.html").read_text() == "fixture"
 
 
 def test_doctor_reports_all_tools(monkeypatch, capsys):
@@ -654,13 +678,13 @@ def test_open_exception_holds_named_rail():
     def reject(board, canonical):
         raise CandidateViolation("CV-OPEN", "source severed", context={"rail_id": "V_OUT-"})
 
-    bundle = run_pipeline_stages(
+    bundle, _ = run_pipeline_stages(
         board_input(),
         SimulationRequestConfig(),
         platform_arch="fixture",
         container_digest="local",
         git_commit_sha="fixture",
-        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_fixture),
+        compiler_mod=compiler_fixture(),
         buildability_mod=SimpleNamespace(check_buildability=reject),
     )
     assert bundle.accounting.failed_ids == ["build:connectivity"]
@@ -672,13 +696,13 @@ def test_stale_build_cannot_verify():
     def stale(board, canonical):
         return check_fixture(board, canonical).model_copy(update={"board_ir_sha256": "0" * 64})
 
-    bundle = run_pipeline_stages(
+    bundle, _ = run_pipeline_stages(
         board_input(),
         SimulationRequestConfig(),
         platform_arch="fixture",
         container_digest="local",
         git_commit_sha="fixture",
-        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_fixture),
+        compiler_mod=compiler_fixture(),
         buildability_mod=SimpleNamespace(check_buildability=stale),
     )
     assert bundle.accounting.held_ids == EXPECTED
@@ -692,22 +716,20 @@ def test_deterministic_metrics():
     assert len(by_key) == len(b.metrics) == 10
     assert list(by_key) == sorted(by_key)
     for name in ("dc:V_OUT+", "dc:V_OUT-"):
-        for key, value, unit, bounded in [
-            ("loop_resistance_ohm", 1.0, "ohm", True),
-            ("voltage_drop_v", 0.001, "V", True),
-            ("sense:sense", 4.999, "V", True),
-            ("copper_loss_w", 1e-6, "W", False),
-            ("max_via_current_density_a_per_mm2", 0.12, "A/mm²", False),
+        for key, value, unit in [
+            ("loop_resistance_ohm", 1.0, "ohm"),
+            ("voltage_drop_v", 0.001, "V"),
+            ("sense:sense", 4.999, "V"),
+            ("copper_loss_w", 1e-6, "W"),
+            ("max_via_current_density_a_per_mm2", 0.12, "A/mm²"),
         ]:
             metric = by_key[name + ":" + key]
             assert (metric.value, metric.unit) == (value, unit)
             assert metric.verdict == Verdict.VERIFIED and metric.skip_reason == SkipReason.NONE
             assert metric.fidelity_mode == b.receipt.fidelity_mode
-            if bounded:
-                assert metric.error_bounds.model_dump() == {**bounds(unit), "combination_rule": "rss"}
-            else:
-                assert metric.error_bounds is None
-    assert not b.receipt.error_bar_gating.all_metrics_carry_e_total
+            assert metric.error_bounds.model_dump() == {**bounds(unit), "combination_rule": "rss"}
+            assert metric.executed_fidelity_mode == "2d_only"
+    assert b.receipt.error_bar_gating.all_metrics_carry_e_total is True
 
 
 @pytest.mark.parametrize(
@@ -715,8 +737,11 @@ def test_deterministic_metrics():
     [
         "field_mode",
         {"fidelity_mode": "full_3d"},
+        {"executed_fidelity_mode": "full_3d"},
+        {"copper_loss_error_bounds": None},
+        {"max_via_current_density_error_bounds": None},
         {"observable_key": "dc:other"},
-        {"skip_reason": "CONTRACT_EXCLUDED"},
+        {"skip_reason": "FIDELITY_MODE_EXCLUDED"},
         {"resistance_error_bounds": None},
         {"voltage_drop_error_bounds": None},
         {"kcl_residual": 1.01e-7},
@@ -749,25 +774,28 @@ def test_rejected_rail_results(mutation):
 def test_excluded_required_rail_never_verifies():
     b = run_fixture(mutation="exclude")
     assert b.overall_verdict == Verdict.INCONCLUSIVE
-    assert b.accounting.contract_excluded_ids == ["build:insulation", "dc:V_OUT-"]
+    assert b.accounting.contract_excluded_ids == ["build:insulation"]
     skipped = [m for m in b.metrics if m.key.startswith("dc:V_OUT-:")]
     assert len(skipped) == 5
     assert all(
-        m.verdict == Verdict.SKIPPED and m.skip_reason == SkipReason.CONTRACT_EXCLUDED for m in skipped
+        m.verdict == Verdict.SKIPPED and m.skip_reason == SkipReason.FIDELITY_MODE_EXCLUDED for m in skipped
     )
 
 
-def pipeline_with(compile_fn=compile_fixture, check_fn=check_fixture, extract_fn=extract_fixture, *, raw=None):
-    return run_pipeline_stages(
+def pipeline_with(
+    compile_fn=compile_fixture, check_fn=check_fixture, extract_fn=extract_fixture, *, raw=None
+):
+    bundle, _ = run_pipeline_stages(
         board_input() if raw is None else raw,
         SimulationRequestConfig(),
         platform_arch="fixture",
         git_commit_sha="fixture",
         container_digest="local",
-        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_fn),
+        compiler_mod=compiler_fixture(compile_fn),
         buildability_mod=SimpleNamespace(check_buildability=check_fn),
         extractor_mod=SimpleNamespace(extract_fields=extract_fn),
     )
+    return bundle
 
 
 def test_non_selv_insulation_skip_is_held():
@@ -794,8 +822,13 @@ def test_contradictory_selv_skip_is_held(conflict):
         mapping["domains"].append(dict(domain, domain_id=2, name="Secondary", net_ids=[3]))
         mapping["galvanic_barriers"] = [
             dict(
-                barrier_id=1, domain_a_id=1, domain_b_id=2, min_clearance_nm=100_000,
-                min_creepage_nm=100_000, min_dti_nm=100_000, working_voltage_peak_mv=5_000,
+                barrier_id=1,
+                domain_a_id=1,
+                domain_b_id=2,
+                min_clearance_nm=100_000,
+                min_creepage_nm=100_000,
+                min_dti_nm=100_000,
+                working_voltage_peak_mv=5_000,
             )
         ]
 
@@ -840,7 +873,7 @@ def test_short_blocks_rail(method):
 def test_non_outage_classification(problem):
     def compile_board(*args, **kwargs):
         c = compile_fixture(*args, **kwargs)
-        c.metal_token.shorts_delta = int(problem == "delta")
+        c.solver_views.dc_view.witness.shorts_delta = int(problem == "delta")
         c.solver_views.dc_view.witness.passed = problem != "witness"
         if problem == "complexity":
             raise CandidateViolation("CV-COMPLEXITY", "cap")
@@ -943,7 +976,8 @@ def test_host_watchdog_with_live_solver(monkeypatch):
         b, _ = result.result(timeout=4)
         assert responded == [False] and len(children) == 1
         (event,) = b.infra_events
-        assert event.message == "worker deadline exceeded" and event.code == "IV-OUTAGE"
+        assert event.message == "worker deadline exceeded" and event.code == "IV-TIMEOUT"
+        assert event.stage == "transport"
         assert event.worker_killed_cleanly and event.zombies_remaining == 0
         for pgid in [pid, *children]:
             with pytest.raises(ProcessLookupError):
@@ -1002,7 +1036,7 @@ def test_subprocess_environment(monkeypatch):
 )
 def test_reject_and_retire_tainted_worker(monkeypatch, tmp_path, fault):
     config = SimulationRequestConfig(render_out_dir=str(tmp_path))
-    bundle = stages(
+    bundle, _ = stages(
         board_input(), config, platform_arch="fixture", git_commit_sha="test", container_digest="local"
     )
     files = {"top.html": "YQ=="}
@@ -1029,7 +1063,7 @@ def test_reject_and_retire_tainted_worker(monkeypatch, tmp_path, fault):
         pid = pool.pid
 
         def reply(request, **kwargs):
-            return dict(bundle=data, files=files, ipc_ms=1.0)
+            return dict(bundle=data, files=files, ipc_ms=1.0, stage_wall_ms={"seal": 1.0})
 
         monkeypatch.setattr(pool, "request", reply)
         with pytest.raises(WorkerFailure):
@@ -1079,6 +1113,17 @@ def test_cli_options(monkeypatch, tmp_path):
                 "docker",
                 "--docker-host",
                 "unix:///fixture",
+                "--via-polygon-sides",
+                "14",
+                "--no-barrel-only",
+                "--adaptive-max-passes",
+                "7",
+                "--convergence-tol",
+                "0.002",
+                "--electrothermal-tol-k",
+                "0.003",
+                "--damping-alpha",
+                "0.8",
                 "--require-canonical",
                 "--out",
                 str(out),
@@ -1087,6 +1132,15 @@ def test_cli_options(monkeypatch, tmp_path):
         == 0
     )
     assert calls[0]["docker_host"] == "unix:///fixture" and calls[0]["config"].require_canonical_bytes
+    assert calls[0]["config"] == SimulationRequestConfig(
+        require_canonical_bytes=True,
+        via_polygon_sides=14,
+        barrel_only=False,
+        adaptive_max_passes=7,
+        convergence_tol=0.002,
+        electrothermal_tol_k=0.003,
+        damping_alpha=0.8,
+    )
     assert FactsBundle.model_validate_json(out.read_bytes()).overall_verdict == Verdict.VERIFIED
 
 
@@ -1098,10 +1152,10 @@ def test_warm_worker_fast_rejects_malformed_inputs_without_native_imports():
             "-c",
             """
 import base64, sys
-from supervisor.worker_entry import _try_fast_reject
-request = dict(raw=base64.b64encode(b'{"x":1.5}').decode(), config=dict(render_enabled=False),
+from supervisor import worker_entry
+request = dict(op="solve",raw=base64.b64encode(b'{"x":1.5}').decode(), config=dict(render_enabled=False),
                container_digest="local", git_commit_sha="test", timeout_s=5.0)
-assert _try_fast_reject(request)["bundle"]["candidate_violations"][0]["code"] == "CV-SCHEMA"
+assert worker_entry._dispatch(request, None)["bundle"]["candidate_violations"][0]["code"] == "CV-SCHEMA"
 assert not ({"shapely", "PIL", "gmsh", "scipy", "numpy"} & set(sys.modules))
 """,
         ],
@@ -1122,12 +1176,12 @@ assert not ({"shapely", "PIL", "gmsh", "scipy", "numpy"} & set(sys.modules))
     with WarmWorkerPool(mode="subprocess") as pool:
         pool.ping()
         # First rejected call warms pure-Python schemas/compiler once in the persistent worker.
-        b0, _ = pool.solve(bad_inputs[0], cfg, "test")
+        b0, _, _ = pool.solve(bad_inputs[0], cfg, "test")
         assert b0.overall_verdict == Verdict.FAILED
         assert any(v["code"] == "CV-SCHEMA" for v in b0.candidate_violations)
         for payload in bad_inputs:
             t0 = time.perf_counter()
-            bundle, _ = pool.solve(payload, cfg, "test")
+            bundle, _, _ = pool.solve(payload, cfg, "test")
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             assert bundle.overall_verdict == Verdict.FAILED
             assert any(v["code"] == "CV-SCHEMA" for v in bundle.candidate_violations)
@@ -1144,7 +1198,7 @@ def test_oversize_board_rejected_before_ipc(monkeypatch):
         monkeypatch.setattr(pool, "request", lambda *a, **kw: pytest.fail("oversize IPC"))
         config = SimulationRequestConfig()
         start = time.perf_counter()
-        bundle, ipc = pool.solve(raw, config, "test")
+        bundle, ipc, _ = pool.solve(raw, config, "test")
         elapsed = time.perf_counter() - start
         assert elapsed <= 0.2
         assert ipc == 0 and pool.pid is None
@@ -1155,3 +1209,262 @@ def test_oversize_board_rejected_before_ipc(monkeypatch):
     local, _ = simulate_board_bytes(raw, config=config, execution_mode="inprocess")
     assert local.candidate_violations == bundle.candidate_violations
     print(f"oversize reject {elapsed * 1000:.3f} ms, digest {bundle.receipt.board_ir_sha256}")
+
+
+@pytest.mark.parametrize("verdict", list(Verdict))
+def test_error_bounds_required_only_for_verified(monkeypatch, verdict):
+    from supervisor import sealing
+
+    fixture = run_fixture()
+    metric = fixture.metrics[0].model_copy(update={"verdict": verdict, "error_bounds": None})
+    monkeypatch.setattr(sealing, "collect_metrics", lambda *args: [metric])
+    states = {"dc:test": SkipReason.INFRA_OUTAGE if verdict == Verdict.SKIPPED else verdict}
+    if verdict == Verdict.VERIFIED:
+        with pytest.raises(AssumptionViolation) as exc:
+            sealing.seal_bundle(fixture.receipt, None, states)
+        assert exc.value.code == "H-03"
+        assert exc.value.message == f"Verified metric {metric.key} missing error_bounds"
+    else:
+        bundle = sealing.seal_bundle(fixture.receipt, None, states)
+        assert bundle.metrics == [metric]
+        assert bundle.receipt.error_bar_gating.all_metrics_carry_e_total is True
+
+
+@pytest.mark.parametrize("command", ["buildability", "render"])
+@pytest.mark.parametrize("board", ["-evil.json", "--help"])
+def test_diagnostic_preserves_dash_prefixed_paths(monkeypatch, command, board):
+    child = MagicMock(returncode=0)
+    child.communicate.return_value = ("", "")
+    launch = Mock(return_value=child)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    options = ["--out-dir=-out"] if command == "render" else []
+    argv = [command, *options, "--require-canonical", "--", board]
+    assert cli.main(argv) == 0
+    forwarded = launch.call_args.args[0][3:]
+    assert forwarded == argv
+    parsed = cli._parser().parse_args(forwarded)
+    assert parsed.board == Path(board) and parsed.require_canonical
+    if command == "render":
+        assert parsed.out_dir == Path("-out")
+
+
+def test_diagnostic_interrupt_reaps_before_context_exit(monkeypatch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"], start_new_session=True)
+    child.communicate = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=child))
+    reap = Mock(wraps=cli.reap)
+    monkeypatch.setattr(cli, "reap", reap)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli.main(["buildability", "board.json"])
+        reap.assert_called_once_with(child)
+        assert child.returncode == -signal.SIGKILL
+        with pytest.raises(ProcessLookupError):
+            os.killpg(child.pid, 0)
+    finally:
+        if child.poll() is None:
+            worker_pool.reap(child)
+
+
+@pytest.mark.parametrize("status,code", [(-9, "IV-CONTAINER"), (-11, "IV-OUTAGE")])
+def test_diagnostic_signal_reports_infra_error(monkeypatch, capsys, status, code):
+    child = MagicMock(returncode=status)
+    child.communicate.return_value = ("partial output", "native stderr")
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=child))
+    assert cli.main(["buildability", "board.json"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    error = json.loads(captured.err)
+    assert error["code"] == code
+    assert error["message"] == f"Diagnostic worker terminated by signal {-status}"
+
+
+@pytest.mark.parametrize("command", ["buildability", "render"])
+def test_diagnostic_timeout_kills_process_group(monkeypatch, tmp_path, capsys, command):
+    children = []
+    launch = subprocess.Popen
+
+    def observe(args, **kwargs):
+        assert kwargs["start_new_session"] is True
+        child = launch(args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    fifo = tmp_path / "blocked"
+    os.mkfifo(fifo)
+    options = ["--out-dir", str(tmp_path)] if command == "render" else []
+    assert cli.main([command, str(fifo), "--timeout", "0.25", *options]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and json.loads(captured.err)["code"] == "IV-TIMEOUT"
+    (child,) = children
+    assert child.returncode == -signal.SIGKILL
+    with pytest.raises(ProcessLookupError):
+        os.killpg(child.pid, 0)
+
+
+def test_close_shared_pools_reaps_and_evicts():
+    keys = [("subprocess", label, None) for label in ("first", "second")]
+    pools = [worker_pool.shared_pool(*key) for key in keys]
+    try:
+        for pool in pools:
+            pool.ping()
+        pids = [pool.pid for pool in pools]
+    finally:
+        runner.close_shared_pools()
+    for key, pool, pid in zip(keys, pools, pids, strict=True):
+        assert pool.pid is None and worker_pool.shared_pool(*key) is not pool
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pid, 0)
+    runner.close_shared_pools()
+
+
+@pytest.mark.parametrize("zombies", [0, 2])
+def test_surviving_descendants_and_tainted_reuse(monkeypatch, zombies):
+    with WarmWorkerPool() as pool:
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        pool.ping()
+        monkeypatch.setattr(
+            worker_pool,
+            "_exchange",
+            lambda *args: {"error": "solver left surviving descendants", "zombies_remaining": zombies},
+        )
+        bundle, _ = simulate_board_bytes(board_input())
+        assert bundle.overall_verdict == Verdict.FAILED
+        assert bundle.assumption_violations[0]["code"] == "H-12"
+        (event,) = bundle.infra_events
+        assert not event.worker_killed_cleanly
+        assert event.zombies_remaining == bundle.receipt.orphan_processes_detected == zombies
+        assert pool.pid is None
+        with pytest.raises(AssumptionViolation, match="H-12.*tainted"):
+            pool.ping()
+
+
+def test_unclean_host_reap_is_not_reused(monkeypatch):
+    with WarmWorkerPool() as pool:
+        pool.ping()
+        monkeypatch.setattr(worker_pool, "group_status", lambda *args: (False, 3))
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+
+        def crash(*args):
+            raise EOFError("worker closed")
+
+        monkeypatch.setattr(worker_pool, "_exchange", crash)
+        b, _ = simulate_board_bytes(board_input())
+        assert b.assumption_violations[0]["code"] == "H-12"
+        assert b.receipt.orphan_processes_detected == 3
+        with pytest.raises(AssumptionViolation, match="H-12.*tainted"):
+            pool.ping()
+
+
+def test_docker_mount_switch_preserves_failed_retirement(monkeypatch):
+    with WarmWorkerPool(mode="docker") as pool:
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        pool._mount = object()
+        slot = pool._proc = object()
+        retired = []
+
+        def stop(*, responded=False):
+            retired.append(pool._proc)
+            pool._proc = None
+            return retired[-1] is None, 0
+
+        monkeypatch.setattr(pool, "_stop", stop)
+        bundle, _ = simulate_board_bytes(board_input(), execution_mode="docker")
+        (event,) = bundle.infra_events
+        assert event.worker_killed_cleanly is False
+        assert (event.stage, event.code) == ("transport", "IV-CONTAINER")
+        assert bundle.assumption_violations[0]["code"] == "H-12"
+        assert retired == [slot]
+        with pytest.raises(AssumptionViolation, match="H-12.*tainted"):
+            pool.ping()
+
+
+def test_docker_inspect_failure_is_container_event(monkeypatch):
+    with WarmWorkerPool(mode="docker") as pool:
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        monkeypatch.setattr(runner, "host_identity", lambda: ("test", "arm64"))
+
+        def offline(*args, **kwargs):
+            raise OSError("daemon unavailable")
+
+        monkeypatch.setattr(subprocess, "check_output", offline)
+        b, _ = simulate_board_bytes(board_input(), execution_mode="docker")
+    (event,) = b.infra_events
+    assert (event.stage, event.code) == ("transport", "IV-CONTAINER")
+    assert b.receipt.network_disabled is True and b.receipt.container_digest == "unresolved"
+    assert b.envelope is None and b.supervisor_token is None
+
+
+@pytest.mark.parametrize("arch, mismatch", [("aarch64", False), ("x86_64", True)])
+def test_docker_target_architecture_and_protocol(monkeypatch, arch, mismatch):
+    # Run the real JSONL worker locally as a stand-in for the Docker executable.
+    original = subprocess.Popen
+
+    def launch(command, **kwargs):
+        assert command[:2] == ["docker", "run"]
+        return original([sys.executable, *command[command.index("python3") + 1 :]], **kwargs)
+
+    with WarmWorkerPool(mode="docker") as pool:
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        monkeypatch.setattr(runner, "host_identity", lambda: ("test", "host"))
+        monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "sha256:fixture arm64")
+        monkeypatch.setattr(subprocess, "Popen", launch)
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+        original_exchange = worker_pool._exchange
+
+        def exchange(*args):
+            reply = original_exchange(*args)
+            bundle = FactsBundle.model_validate(reply["bundle"])
+            receipt = bundle.receipt.model_copy(update={"platform_arch": arch})
+            reply["bundle"] = seal_facts_bundle(bundle.model_copy(update={"receipt": receipt}))[0].model_dump(
+                mode="json"
+            )
+            return reply
+
+        monkeypatch.setattr(worker_pool, "_exchange", exchange)
+        b, tel = simulate_board_bytes(b"{", execution_mode="docker")
+        assert b.receipt.network_disabled is True
+        assert tel.stage_wall_ms["seal"] > 0
+        if mismatch:
+            assert b.assumption_violations[0]["code"] == "H-12"
+            assert b.infra_events[0].code == "IV-CONTAINER" and pool.pid is None
+        else:
+            assert b.candidate_violations[0]["code"] == "CV-SCHEMA"
+            assert not b.infra_events and b.receipt.platform_arch == arch
+
+
+@pytest.mark.parametrize("status,code", [(137, "IV-CONTAINER"), (-9, "IV-CONTAINER"), (1, "IV-OUTAGE")])
+def test_disposable_exit_codes_reach_receipt(monkeypatch, status, code):
+    from supervisor import worker_entry
+
+    original = subprocess.Popen
+
+    def exit_early(*args, **kwargs):
+        script = "import os; os.kill(os.getpid(), 9)" if status == -9 else f"raise SystemExit({status})"
+        return original([sys.executable, "-c", script], **kwargs)
+
+    with WarmWorkerPool() as pool:
+        pool.ping()
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", exit_early)
+            reply = worker_entry._disposable({"timeout_s": 5.0, "workspace": "/tmp"}, None)
+        monkeypatch.setattr(worker_pool, "_exchange", lambda *args: reply)
+        bundle, _ = simulate_board_bytes(board_input())
+        (event,) = bundle.infra_events
+        assert event.code == code and event.stage == "worker"
+        assert event.message.endswith(f"status {status}")
+        assert event.worker_killed_cleanly and not bundle.assumption_violations
+
+
+def test_local_digest_does_not_imply_network_isolation():
+    bundle, _ = stages(
+        board_input(),
+        SimulationRequestConfig(),
+        platform_arch="fixture",
+        git_commit_sha="test",
+        container_digest="sha256:" + "0" * 64,
+    )
+    assert not bundle.receipt.network_disabled
+    assert bundle.supervisor_token is None and bundle.envelope is None

@@ -2,19 +2,28 @@
 
 import json
 
-from schemas.errors import AssumptionViolation, CandidateViolation, SkipReason, Verdict
+from schemas.errors import AssumptionViolation, CandidateViolation, HypothesisId, SkipReason, Verdict
 from schemas.facts_bundle import AccountingLedger, ErrorBarGatingHook, FactsBundle, seal_facts_bundle
-from schemas.tokens import SupervisedExecutionReceipt, ThinWaistEnvelope
-from supervisor.multiphysics import _metrics
+from supervisor.multiphysics import collect_metrics
 
 
-def _seal(receipt, board, states, *, build=None, fields=None, physics=None, error=None, events=()):
+def seal_bundle(
+    receipt,
+    board,
+    states,
+    *,
+    decoded_board_id="undecoded",
+    build=None,
+    fields=None,
+    physics=None,
+    error=None,
+    events=(),
+):
     skips = {key: value for key, value in states.items() if isinstance(value, SkipReason)}
     excluded = [
         key
         for key, reason in skips.items()
-        if reason == SkipReason.CONTRACT_EXCLUDED
-        or (key == "build:insulation" and reason == SkipReason.NOT_APPLICABLE_SELV)
+        if key == "build:insulation" and reason == SkipReason.NOT_APPLICABLE_SELV
     ]
     ledger = AccountingLedger(
         expected_ids=list(states),
@@ -37,11 +46,7 @@ def _seal(receipt, board, states, *, build=None, fields=None, physics=None, erro
             verdicts.extend(r.verdict for r in results)
     if error or events or ledger.failed_ids or Verdict.FAILED in verdicts:
         verdict = Verdict.FAILED
-    elif (
-        ledger.held_ids
-        or SkipReason.CONTRACT_EXCLUDED in skips.values()
-        or any(v != Verdict.VERIFIED for v in verdicts)
-    ):
+    elif ledger.held_ids or any(v != Verdict.VERIFIED for v in verdicts):
         verdict = Verdict.INCONCLUSIVE
     else:
         verdict = Verdict.VERIFIED
@@ -51,17 +56,23 @@ def _seal(receipt, board, states, *, build=None, fields=None, physics=None, erro
     if physics:
         candidates.extend(physics.candidate_violations)
         candidates = list({json.dumps(v, sort_keys=True): v for v in candidates}.values())
-    metrics = _metrics(fields, states, physics, board)
-    gating = ErrorBarGatingHook(all_metrics_carry_e_total=all(m.error_bounds is not None for m in metrics))
+    metrics = collect_metrics(fields, states, physics, board)
+    verified_metrics = [m for m in metrics if m.verdict == Verdict.VERIFIED]
+    for m in verified_metrics:
+        if m.error_bounds is None:
+            raise AssumptionViolation(HypothesisId.H03, f"Verified metric {m.key} missing error_bounds")
+    gating = ErrorBarGatingHook(
+        all_metrics_carry_e_total=all(m.error_bounds is not None for m in verified_metrics)
+    )
     bundle = FactsBundle(
         metrics=metrics,
-        receipt=receipt.model_copy(update={"error_bar_gating": gating}),
-        board_id=board.board_id if board else "undecoded",
-        envelope=ThinWaistEnvelope(trace_id=receipt.board_ir_sha256, causal_assumptions=["H-07", "H-12"]),
-        supervisor_token=SupervisedExecutionReceipt(
-            network_disabled=receipt.container_digest.startswith("sha256:"),
-            orphan_processes_detected=sum(e.zombies_remaining for e in events),
+        receipt=receipt.model_copy(
+            update={
+                "error_bar_gating": gating,
+                "orphan_processes_detected": sum(e.zombies_remaining for e in events),
+            }
         ),
+        board_id=board.board_id if board else decoded_board_id,
         accounting=ledger,
         overall_verdict=verdict,
         build_facts=build,
@@ -75,4 +86,4 @@ def _seal(receipt, board, states, *, build=None, fields=None, physics=None, erro
 
 
 def seal_decode_failure(receipt, error):
-    return _seal(receipt, None, {"decode:board_ir": Verdict.FAILED}, error=error)
+    return seal_bundle(receipt, None, {"decode:board_ir": Verdict.FAILED}, error=error)

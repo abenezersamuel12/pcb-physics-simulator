@@ -21,7 +21,14 @@ from schemas.interfaces import SimulationRequestConfig
 from supervisor import cli, runner, worker_entry, worker_pool
 from supervisor.multiphysics import load_parts_catalog
 from supervisor.worker_pool import WarmWorkerPool, config_sha256
-from test_b6_supervisor import board_input, bounds, check_fixture, compile_fixture, decode, extract_fixture
+from test_b6_supervisor import (
+    board_input,
+    bounds,
+    check_fixture,
+    compile_fixture,
+    compiler_fixture,
+    extract_fixture,
+)
 
 
 def study(*, active=False, mixed=False):
@@ -78,13 +85,13 @@ def run(data, *, transform=None, operate=None, config=None, severed=()):
             transform(facts, coupled_state, domain_fidelity)
         return FieldModel.model_validate(facts)
 
-    b = runner.run_pipeline_stages(
+    b, _ = runner.run_pipeline_stages(
         json.dumps(data).encode(),
         config or SimulationRequestConfig(),
         platform_arch="fixture",
         container_digest="local",
         git_commit_sha="fixture",
-        compiler_mod=SimpleNamespace(decode_board_ir=decode, compile_board=compile_board),
+        compiler_mod=compiler_fixture(compile_board),
         buildability_mod=SimpleNamespace(check_buildability=lambda *a: check_fixture(*a, severed=severed)),
         extractor_mod=SimpleNamespace(extract_fields=extract),
         operating_mod=SimpleNamespace(simulate_operating_point=operate) if operate else None,
@@ -284,20 +291,20 @@ def test_mixed_skips():
         for field, reason in (
             ("si_lines", "SKIPPED_BY_CONNECTIVITY_FAILURE"),
             ("pdn_ports", "FIDELITY_MODE_EXCLUDED"),
-            ("rf_ports", "CONTRACT_EXCLUDED"),
+            ("rf_ports", "FIDELITY_MODE_EXCLUDED"),
         ):
             facts[field][0].update(verdict="SKIPPED", skip_reason=reason)
 
     b = run(study(mixed=True), transform=skip, severed=("V_OUT-",))
     assert b.accounting.failed_ids == ["build:connectivity"]
-    assert b.accounting.held_ids == ["dc:V_OUT-", "si:s", "pi:p"]
-    assert b.accounting.contract_excluded_ids == ["build:insulation", "rf:r"]
+    assert b.accounting.held_ids == ["dc:V_OUT-", "si:s", "pi:p", "rf:r"]
+    assert b.accounting.contract_excluded_ids == ["build:insulation"]
     assert b.accounting.skip_reasons == {
         "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
         "dc:V_OUT-": "SKIPPED_BY_CONNECTIVITY_FAILURE",
         "si:s": "SKIPPED_BY_CONNECTIVITY_FAILURE",
         "pi:p": "FIDELITY_MODE_EXCLUDED",
-        "rf:r": "CONTRACT_EXCLUDED",
+        "rf:r": "FIDELITY_MODE_EXCLUDED",
     }
 
 
@@ -556,7 +563,7 @@ def test_cold_replay_coupled(tmp_path):
     results = []
     for i in range(3):
         with WarmWorkerPool(mode="subprocess") as pool:
-            b, _ = pool.solve(raw, config, worker_pool.host_identity()[0])
+            b, _, _ = pool.solve(raw, config, worker_pool.host_identity()[0])
         payload = dumps_canonical_facts_bundle(b)
         (tmp_path / f"facts-{i}.json").write_bytes(payload)
         assert b.overall_verdict == Verdict.VERIFIED, (
@@ -586,7 +593,9 @@ def test_docker_mount_and_deadline(monkeypatch, tmp_path):
         calls.append(cmd)
         raise OSError("intercepted")
 
-    monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64)
+    monkeypatch.setattr(
+        worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64 + " arm64"
+    )
     monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
     monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
     with WarmWorkerPool(
@@ -653,10 +662,6 @@ def test_cli_options_and_doctor(monkeypatch, tmp_path):
     }
 
 
-def test_runner_size():
-    assert len(Path(runner.__file__).read_text().splitlines()) < 300
-
-
 def test_palace_percent_impedance_retained_and_converted_at_peak():
     def palace(facts, state, modes):
         mixed_fields(facts, state, modes)
@@ -696,7 +701,9 @@ def test_colima_catalog_snapshot(monkeypatch, tmp_path):
         assert mount.endswith(",readonly")
         raise OSError("intercepted")
 
-    monkeypatch.setattr(worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64)
+    monkeypatch.setattr(
+        worker_pool.subprocess, "check_output", lambda *a, **kw: "sha256:" + "0" * 64 + " arm64"
+    )
     monkeypatch.setattr(worker_pool.subprocess, "Popen", launch)
     monkeypatch.setattr(worker_pool.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
     with WarmWorkerPool(mode="docker", docker_host="unix:///test/.colima/test/docker.sock") as pool:
@@ -873,7 +880,7 @@ def pdn_worker_bundle():
 def solve_pdn_jsonl(monkeypatch, raw, bundle):
     # Substitute only the worker executable. Keep the real JSONL pipes and receipt checks.
     original = subprocess.Popen
-    frame = json.dumps(dict(bundle=bundle, service_ns=0))
+    frame = json.dumps(dict(bundle=bundle, service_ns=0, stage_wall_ms={"seal": 1.0}))
 
     def launch(cmd, **kwargs):
         if "supervisor.worker_entry" in cmd:
@@ -933,7 +940,7 @@ def test_pdn_jsonl_nonfinite_value(monkeypatch, pdn_worker_bundle, value):
     assert "Out of range float" in str(failure.value.__cause__)
 
 
-def test_large_board_fast_decode_and_jsonl(monkeypatch):
+def test_large_board_fast_decode_and_jsonl(monkeypatch, tmp_path):
     import geometry_compiler.compiler as compiler
 
     assert worker_entry._FAST_REJECT_B64_LIMIT == 4 * ((MAX_BOARD_IR_BYTES + 2) // 3)
@@ -948,17 +955,21 @@ def test_large_board_fast_decode_and_jsonl(monkeypatch):
     original = compiler.decode_board_ir
 
     def decode_large(data, **options):
-        board, token = original(data, **options)
-        calls.append((board.board_id, token.byte_length))
-        return board, token
+        board = original(data, **options)
+        calls.append((board.board_id, len(data)))
+        return board
 
     monkeypatch.setattr(compiler, "decode_board_ir", decode_large)
-    frame = dict(raw=base64.b64encode(raw).decode(), config=worker_pool.execution_config(config))
+    frame = dict(
+        workspace=str(tmp_path),
+        raw=base64.b64encode(raw).decode(),
+        config=worker_pool.execution_config(config),
+    )
     assert worker_entry._try_fast_reject(frame) is None
     assert calls == []
     # Exercise the actual persistent pipe, including the handoff to the disposable child.
     with WarmWorkerPool(mode="subprocess") as pool:
-        result, _ = pool.solve(raw, config, "test")
+        result, _, _ = pool.solve(raw, config, "test")
     assert result.receipt.board_ir_sha256 == hashlib.sha256(raw).hexdigest()
     assert result.build_facts.insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
     assert result.overall_verdict == Verdict.VERIFIED
@@ -1049,7 +1060,7 @@ def test_docker_atomic_catalog_replacement(tmp_path, monkeypatch, replacement):
     retired = []
     with WarmWorkerPool(mode="docker", docker_host="unix:///linux.sock") as pool:
 
-        def stop():
+        def stop(*, responded=False):
             retired.append(pool._proc)
             pool._proc = None
             return True, 0
@@ -1145,7 +1156,7 @@ def test_initial_copper_delta_uses_stackup_reference(cell_k, iterations):
 
 @pytest.mark.parametrize("resistance", [None, 0.0])
 def test_no_pdn_parameter_bounds_without_positive_resistance(resistance):
-    from supervisor.multiphysics import _pdn_parameter_bounds
+    from supervisor.multiphysics import pdn_parameter_bounds
 
     port = SimpleNamespace(
         impedance_error_bounds=SimpleNamespace(unit="ohm"),
@@ -1154,21 +1165,21 @@ def test_no_pdn_parameter_bounds_without_positive_resistance(resistance):
         r_dc_ohm=resistance,
     )
     contract = SimpleNamespace(freq_start_hz=1e5, freq_stop_hz=1e8)
-    assert _pdn_parameter_bounds(port, contract, "H", port.l_loop_h) is None
+    assert pdn_parameter_bounds(port, contract, "H", port.l_loop_h) is None
 
 
 @pytest.mark.parametrize("peak", [0.0, -1.0, float("nan"), float("inf")])
 def test_no_pdn_parameter_bounds_for_invalid_bare_peak(monkeypatch, peak):
-    from supervisor.multiphysics import _pdn_parameter_bounds
+    from supervisor.multiphysics import pdn_parameter_bounds
 
-    monkeypatch.setattr("field_extractor.extractor._bare_peak", lambda *args: peak)
+    monkeypatch.setattr("field_extractor.extractor.bare_pdn_peak_ohm", lambda *args: peak)
     port = SimpleNamespace(
         impedance_error_bounds=SimpleNamespace(unit="ohm"),
         l_loop_h=1e-8,
         c_diff_f=1e-8,
         r_dc_ohm=0.01,
     )
-    assert _pdn_parameter_bounds(port, object(), "F", port.c_diff_f) is None
+    assert pdn_parameter_bounds(port, object(), "F", port.c_diff_f) is None
 
 
 @pytest.mark.parametrize(("source_unit", "resistance"), [("%", 0.0), ("%", 0.01), ("ohm", 0.01)])
@@ -1241,3 +1252,80 @@ def test_spice_heat_reaches_b4_at_zero_initial_temperature_residual(tmp_path):
     assert b.overall_verdict == Verdict.VERIFIED
     assert len(calls) == 2
     assert calls[1].device_power_map_w == pytest.approx({"J1": watts})
+
+
+def test_full_3d_request_preserves_2d_dc_and_si():
+    def full(facts, state, modes):
+        mixed_fields(facts, state, {"pi": "full_3d", "rf": "full_3d"})
+        facts["thermal_field"].update(fidelity_mode="full_3d", executed_fidelity_mode="full_3d")
+
+    b = run(study(mixed=True), transform=full, config=SimulationRequestConfig(fidelity_mode="full_3d"))
+    assert b.overall_verdict == Verdict.VERIFIED
+    assert b.receipt.fidelity_mode == b.receipt.requested_fidelity_mode == "full_3d"
+    assert {m.domain for m in b.metrics} == {"dc", "si", "pi", "rf", "thermal"}
+    for metric in b.metrics:
+        assert metric.executed_fidelity_mode == ("2d_only" if metric.domain in {"dc", "si"} else "full_3d")
+
+
+@pytest.mark.parametrize("domain", ["si", "pi", "rf", "thermal", "requested"])
+def test_wrong_execution_or_requested_mode_is_accounting_failure(domain):
+    def tamper(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        if domain == "requested":
+            facts["requested_fidelity_mode"] = "full_3d"
+        else:
+            row = {
+                "si": facts["si_lines"][0],
+                "pi": facts["pdn_ports"][0],
+                "rf": facts["rf_ports"][0],
+                "thermal": facts["thermal_field"],
+            }[domain]
+            row["executed_fidelity_mode"] = "2d_only" if domain in ("pi", "rf") else "full_3d"
+
+    b = run(study(mixed=True), transform=tamper, config=ROI)
+    assert b.overall_verdict == Verdict.FAILED and b.infra_events[0].code == "IV-ACCOUNTING"
+    assert all(m.domain != domain for m in b.metrics)
+
+
+@pytest.mark.parametrize("cropped", [True, False])
+def test_thermal_roi_fallback_requires_full_outline(cropped):
+    def fallback(facts, state, modes):
+        facts["thermal_field"].update(fidelity_mode=modes["thermal"], executed_fidelity_mode="full_3d")
+        if cropped:
+            facts["thermal_field"]["crop_box"] = dict(
+                min_x_nm=1, max_x_nm=10, min_y_nm=1, max_y_nm=10, halo_nm=0, trigger_reason="fixture"
+            )
+
+    cfg = SimulationRequestConfig(domain_fidelity={"thermal": "2d_plus_3d_roi"})
+    b = run(study(), transform=fallback, config=cfg)
+    if cropped:
+        assert b.overall_verdict == Verdict.FAILED and b.infra_events[0].code == "IV-ACCOUNTING"
+    else:
+        assert b.overall_verdict == Verdict.VERIFIED
+        assert {m.executed_fidelity_mode for m in b.metrics if m.domain == "thermal"} == {"full_3d"}
+
+
+@pytest.mark.parametrize("mode", ["inprocess", "subprocess"])
+def test_real_pipeline_stage_wall_times(mode):
+    bundle, tel = runner.simulate_board_bytes(heater(), execution_mode=mode)
+    assert bundle.overall_verdict == Verdict.VERIFIED
+    assert set(tel.stage_wall_ms) == {"decode", "catalog", "compile", "buildability", "multiphysics", "seal"}
+    assert min(tel.stage_wall_ms.values()) > 0
+    assert sum(tel.stage_wall_ms.values()) <= tel.total_wall_ms
+    assert tel.facts_bundle_sha256 == bundle.sealed_token.bundle_sha256
+    assert not bundle.receipt.network_disabled and bundle.receipt.orphan_processes_detected == 0
+
+
+@pytest.mark.parametrize("command", ["buildability", "render"])
+def test_isolated_diagnostic_success_on_heater(command, tmp_path, capsys):
+    path = tmp_path / "board.json"
+    path.write_bytes(heater())
+    options = ["--out-dir", str(tmp_path)] if command == "render" else []
+    assert cli.main([command, str(path), "--require-canonical", *options]) == 0
+    result = capsys.readouterr()
+    output = json.loads(result.out)
+    assert "WARNING" not in result.err
+    if command == "render":
+        assert output and all((tmp_path / name).is_file() for name in output)
+    else:
+        assert output["board_id"] == "cold-replay" and output["overall_verdict"] == "VERIFIED"

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from pathlib import Path
 import platform
 from unittest.mock import Mock
 
@@ -30,7 +31,7 @@ def _frame(raw):
 @pytest.mark.parametrize("size", [1, _LIMIT])
 def test_parent_seals_small_decode_failures(monkeypatch, size):
     raw = b"{".ljust(size)
-    expected = run_pipeline_stages(
+    expected, _ = run_pipeline_stages(
         raw,
         SimulationRequestConfig(),
         platform_arch=platform.machine(),
@@ -39,6 +40,8 @@ def test_parent_seals_small_decode_failures(monkeypatch, size):
     )
     monkeypatch.setattr(worker_entry, "_disposable", lambda *_: pytest.fail("unexpected child"))
     reply = worker_entry._dispatch(_frame(raw), None)
+    timings = reply.pop("stage_wall_ms")
+    assert timings.keys() == {"decode", "seal"} and min(timings.values()) > 0
     assert reply == {"bundle": expected.model_dump(mode="json"), "files": {}}
     assert reply["bundle"]["candidate_violations"][0]["code"] == "CV-SCHEMA"
 
@@ -69,7 +72,6 @@ def test_large_board_decode_failure_is_sealed_in_child(monkeypatch):
     frame = _frame(raw)
     decode = Mock(wraps=compiler.decode_board_ir)
     monkeypatch.setattr(compiler, "decode_board_ir", decode)
-    assert worker_entry._try_fast_reject(frame) is None
     bundle = worker_entry._dispatch(frame, None)["bundle"]
     decode.assert_not_called()
     assert bundle["overall_verdict"] == "FAILED"
@@ -99,3 +101,86 @@ def test_invalid_docker_memory(monkeypatch, value):
     monkeypatch.setenv("PCB_SIM_DOCKER_MEMORY", value)
     with pytest.raises(ValueError, match="PCB_SIM_DOCKER_MEMORY"):
         WarmWorkerPool(mode="docker")
+
+
+def test_large_worker_failure_never_decodes_on_host(monkeypatch):
+    from supervisor import runner
+
+    raw = b"{" * (_LIMIT + 1)
+    monkeypatch.setattr(runner, "loads_strict_board_ir", lambda *a, **kw: pytest.fail("host decode"))
+    with WarmWorkerPool() as pool:
+        monkeypatch.setattr(runner, "shared_pool", lambda *args: pool)
+        monkeypatch.setattr(pool, "solve", Mock(side_effect=runner.WorkerFailure("lost worker")))
+        bundle, telemetry = runner.simulate_board_bytes(raw)
+    assert bundle.overall_verdict == "FAILED" and bundle.board_id == "undecoded"
+    assert bundle.accounting.skip_reasons == {"decode:board_ir": "INFRA_OUTAGE"}
+    assert bundle.infra_events[0].stage == "worker"
+    assert bundle.receipt.board_ir_sha256 == hashlib.sha256(raw).hexdigest()
+    assert telemetry.facts_bundle_sha256 == bundle.sealed_token.bundle_sha256
+
+
+def test_solve_reads_regular_file_in_nested_workspace_directory(tmp_path):
+    raw = b"{"
+    board = tmp_path / "nested" / "board.bin"
+    board.parent.mkdir()
+    board.write_bytes(raw)
+    frame = _frame(b"")
+    del frame["raw"]
+    frame.update(workspace=str(tmp_path), raw_path=str(board))
+    bundle = worker_entry._solve(frame)["bundle"]
+    assert bundle["receipt"]["board_ir_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "name", ["../outside.bin", "/etc/passwd", "link.bin", "alias/board.bin", "nested", "missing.bin"]
+)
+def test_solve_rejects_unsafe_raw_path_without_rendering(tmp_path, name):
+    workspace = tmp_path / "workspace"
+    nested = workspace / "nested"
+    nested.mkdir(parents=True)
+    board = nested / "board.bin"
+    board.write_bytes(b"{")
+    (tmp_path / "outside.bin").write_bytes(b"{")
+    (workspace / "link.bin").symlink_to(board)
+    (workspace / "alias").symlink_to(nested)
+    frame = _frame(b"")
+    del frame["raw"]
+    frame.update(workspace=str(workspace), raw_path=str(workspace / name))
+    assert not frame["config"]["render_enabled"]
+    with pytest.raises(ValueError, match="^raw_path escaped workspace or is not a regular file$"):
+        worker_entry._solve(frame)
+
+
+@pytest.mark.parametrize("size", [_LIMIT + 1, _LIMIT + 2, _LIMIT + 3])
+def test_streamed_board_only_passes_private_path(monkeypatch, size):
+    import stat
+
+    raw = bytes(size)
+    frame = _frame(raw)
+    read = base64.b64decode
+    chunks = []
+
+    def decode(chunk, *, validate):
+        assert validate and len(chunk) % 4 == 0 and len(chunk) <= 65536
+        chunks.append(len(chunk))
+        return read(chunk, validate=True)
+
+    def inspect(request, control):
+        assert "raw" not in request and chunks[0] == 65536
+        path = Path(request["raw_path"])
+        assert path.parent == Path(request["workspace"])
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert path.read_bytes() == raw
+        return path
+
+    monkeypatch.setattr(base64, "b64decode", decode)
+    monkeypatch.setattr(worker_entry, "_disposable", inspect)
+    assert not worker_entry._dispatch(frame, None).exists()
+
+
+@pytest.mark.parametrize("bad", ["A===", "AAAA====", "A=AA", "AAéA", "AA A", "AAAA" * 16383 + "AA==AAAA"])
+def test_padding_and_alphabet_rejected_before_spawn(monkeypatch, bad):
+    frame = _frame(b"")
+    frame["raw"] = bad
+    monkeypatch.setattr(worker_entry, "_disposable", lambda *_: pytest.fail("unexpected child"))
+    assert worker_entry._dispatch(frame, None)["error"].startswith("CV-SCHEMA:")

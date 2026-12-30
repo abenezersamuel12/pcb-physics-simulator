@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
-from contextlib import suppress
-from functools import cache
+from contextlib import ExitStack, suppress
 import hashlib
 import json
 import math
@@ -25,8 +24,22 @@ import time
 from typing import NamedTuple
 import uuid
 
+from geometry_compiler import compiler
 from schemas.board_ir import MAX_BOARD_IR_BYTES
-from schemas.errors import AssumptionViolation, InfraViolation
+from schemas.errors import AssumptionViolation, HypothesisId, InfraViolation, InfraViolationCode
+from schemas.facts_bundle import DeterministicReceipt, FactsBundle, seal_facts_bundle
+from supervisor.multiphysics import read_catalog
+from supervisor.sealing import seal_decode_failure
+from supervisor.timing import measure
+
+PARENT_DECODE_LIMIT = 2 * 1024 * 1024
+
+
+def child_environment(**overrides):
+    """Resolve children against the same checkout, including linked worktrees."""
+    parents = Path(__file__).resolve().parents
+    paths = [str(parents[2]), str(parents[1]), *os.environ.get("PYTHONPATH", "").split(os.pathsep)]
+    return dict(os.environ, PYTHONPATH=os.pathsep.join(dict.fromkeys(filter(None, paths))), **overrides)
 
 
 def path_key(key: str) -> str:
@@ -67,15 +80,15 @@ def config_sha256(config):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def receipt_for(raw, config, arch, digest, commit):
-    from schemas.facts_bundle import DeterministicReceipt
-
+def receipt_for(raw, config, arch, digest, commit, execution_mode="inprocess"):
     return DeterministicReceipt(
         board_ir_sha256=hashlib.sha256(raw).hexdigest(),
         platform_arch=arch,
         container_digest=digest,
         git_commit_sha=commit,
         fidelity_mode=config.fidelity_mode,
+        requested_fidelity_mode=config.fidelity_mode,
+        network_disabled=execution_mode == "docker",
         config_sha256=config_sha256(config),
     )
 
@@ -91,10 +104,37 @@ def host_identity():
 
 
 class WorkerFailure(Exception):
-    def __init__(self, message, clean=True, zombies=0):
+    def __init__(
+        self,
+        message,
+        clean=True,
+        zombies=0,
+        *,
+        code: InfraViolationCode = InfraViolationCode.IV_OUTAGE,
+        stage: str = "worker",
+    ):
         super().__init__(message)
         self.clean = clean
         self.zombies = zombies
+        self.code = code
+        self.stage = stage
+
+
+def _arch_name(name):
+    return {"x86_64": "amd64", "aarch64": "arm64"}.get(name.lower(), name.lower())
+
+
+def _isolation_failure(message, *, zombies=0, stage="worker", code=InfraViolationCode.IV_OUTAGE, clean=False):
+    return AssumptionViolation(
+        HypothesisId.H12,
+        message,
+        context={
+            "stage": stage,
+            "code": code,
+            "clean": clean,
+            "zombies_remaining": zombies,
+        },
+    )
 
 
 def _remaining(deadline):
@@ -317,13 +357,9 @@ class WarmWorkerPool:
         self._memory = os.environ.get("PCB_SIM_DOCKER_MEMORY", default_memory)
         if not re.fullmatch(r"[1-9][0-9]*[mg]", self._memory):
             raise ValueError("PCB_SIM_DOCKER_MEMORY must be a positive integer followed by m or g")
-        parents = Path(__file__).resolve().parents
-        paths = [str(parents[2]), str(parents[1]), os.environ.get("PYTHONPATH", "")]
-        self.env = dict(
-            os.environ,
+        self.env = child_environment(
             PYTHONHASHSEED="0",
             PYTHONDONTWRITEBYTECODE="1",
-            PYTHONPATH=os.pathsep.join(filter(None, paths)),
             OPENBLAS_NUM_THREADS="1",
             OMP_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
@@ -333,6 +369,8 @@ class WarmWorkerPool:
             self.env.pop("DOCKER_CONTEXT", None)
         self.container_digest = "unresolved" if mode == "docker" else "local"
         self._lock = Lock()
+        self._tainted = False
+        self._image_arch = None
         self._proc = self._control = self._name = None
 
     @property
@@ -352,25 +390,26 @@ class WarmWorkerPool:
         )
         if self.mode == "docker":
             # Pin the inspected image, even if the tag is moved between inspect and run.
-            self.container_digest = subprocess.check_output(
-                ["docker", "image", "inspect", "--format", "{{.Id}}", self.image],
+            inspected = subprocess.check_output(
+                ["docker", "image", "inspect", "--format", "{{.Id}} {{.Architecture}}", self.image],
                 env=self.env,
                 timeout=_remaining(deadline),
                 text=True,
             ).strip()
+            self.container_digest, self._image_arch = inspected.split()
             self._name = "pcb-" + path_key(uuid.uuid4().hex)
             mount = self._mount.path if self._mount else None
-            raw_models = Path(self._mount.raw_models_path) if (self._mount and self._mount.raw_models_path) else None
+            raw_models = (
+                Path(self._mount.raw_models_path) if (self._mount and self._mount.raw_models_path) else None
+            )
             cache_dir = Path.home() / "Library/Caches/colima"
             if mount and "/.colima/" in self.env.get("DOCKER_HOST", "") and cache_dir.is_dir():
                 # Restricted Colima profiles expose the cache but not the Mac home.
-                from supervisor.multiphysics import _read_catalog
-
                 self._catalog_stage = tempfile.TemporaryDirectory(dir=cache_dir)
                 snapshot = Path(self._catalog_stage.name) / "catalog"
                 snapshot.mkdir()
                 snapshot.chmod(0o755)
-                _, staged_sha = _read_catalog(mount, snapshot)
+                _, staged_sha = read_catalog(mount, snapshot)
                 if staged_sha != self._mount.manifest_sha256:
                     raise InfraViolation("IV-REPLAY-DRIFT", "Catalog changed during staging")
                 mount = snapshot
@@ -496,9 +535,17 @@ class WarmWorkerPool:
                 os.close(self._control)
                 self._control = None
 
+    def _retire(self, *, responded=False):
+        clean, zombies = self._stop(responded=responded)
+        if not clean or zombies:
+            self._tainted = True
+        if zombies:
+            raise _isolation_failure("solver left surviving descendants", zombies=zombies)
+        return clean, zombies
+
     def close(self):
         with self._lock:
-            return self._stop()
+            return self._retire()
 
     def _docker_solve(self, request):
         # Recreate the slot if its immutable mount changes.
@@ -510,10 +557,8 @@ class WarmWorkerPool:
             if internal:
                 config["parts_catalog_dir"] = internal
             else:
-                from supervisor.multiphysics import _read_catalog
-
                 # Validate on the host before launch, even for an existing Colima snapshot.
-                _, manifest_sha = _read_catalog(catalog)
+                _, manifest_sha = read_catalog(catalog)
                 try:
                     root = Path(catalog).resolve(strict=True)
                     info = root.stat()
@@ -529,8 +574,15 @@ class WarmWorkerPool:
                     raise AssumptionViolation("H-02", "Invalid Docker catalog mount path")
                 config["parts_catalog_dir"] = "/parts_catalog"
         if self._proc and self._mount != mount:
-            if not self._stop()[0]:
-                raise RuntimeError("Failed to retire previous Docker worker")
+            clean, zombies = self._retire()
+            if not clean:
+                raise _isolation_failure(
+                    "Failed to retire previous Docker worker",
+                    stage="transport",
+                    code=InfraViolationCode.IV_CONTAINER,
+                    clean=False,
+                    zombies=zombies,
+                )
         self._mount = mount
         return dict(request, config=config)
 
@@ -539,14 +591,23 @@ class WarmWorkerPool:
             raise ValueError("timeout must be positive and at most 1200 seconds")
         deadline = time.monotonic() + timeout_s
         if not self._lock.acquire(timeout=timeout_s):
-            raise WorkerFailure("worker queue deadline exceeded")
+            raise WorkerFailure(
+                "worker queue deadline exceeded", code=InfraViolationCode.IV_TIMEOUT, stage="transport"
+            )
         responded = False
         try:
+            if self._tainted:
+                raise _isolation_failure("Attempted reuse of tainted worker pool", stage="transport")
             if self.mode == "docker" and request["op"] == "solve":
                 request = self._docker_solve(request)
             if self._proc is None:
                 self._start(deadline)
-            frame = dict(request, timeout_s=_remaining(deadline), container_digest=self.container_digest)
+            frame = dict(
+                request,
+                execution_mode=self.mode,
+                timeout_s=_remaining(deadline),
+                container_digest=self.container_digest,
+            )
             if self.mode == "subprocess":
                 frame["deadline"] = deadline
             sent = time.perf_counter_ns()
@@ -554,7 +615,16 @@ class WarmWorkerPool:
             responded = True
             elapsed = time.perf_counter_ns() - sent
             if "error" in reply:
-                raise RuntimeError(reply["error"])
+                reason = reply["error"]
+                zombies = reply.get("zombies_remaining", 0)
+                if zombies or reason == "solver left surviving descendants":
+                    self._tainted = True
+                    raise _isolation_failure(reason, zombies=zombies)
+                if "assumption" in reply:
+                    raise AssumptionViolation(reply["assumption"], reason)
+                raise WorkerFailure(
+                    reason, code=InfraViolationCode(reply.get("code", InfraViolationCode.IV_OUTAGE))
+                )
             if request["op"] == "solve":
                 if "bundle" not in reply:
                     raise ValueError("missing worker bundle")
@@ -562,11 +632,32 @@ class WarmWorkerPool:
             self._child()  # Normal completion: the worker already waited for this child.
             return reply
         except BaseException as exc:
-            clean, zombies = self._stop(responded=responded)
+            # A failed mount switch already retired the slot. Preserve its cleanup result.
+            if self._tainted and self._proc is None:
+                raise
+            clean, zombies = self._retire(responded=responded)
             if not isinstance(exc, Exception) or isinstance(exc, (AssumptionViolation, InfraViolation)):
                 raise
-            reason = "worker deadline exceeded" if isinstance(exc, TimeoutError) else str(exc)
-            raise WorkerFailure(reason, clean, zombies) from exc
+            if isinstance(exc, WorkerFailure):
+                exc.clean, exc.zombies = clean, zombies
+                raise
+            if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+                raise WorkerFailure(
+                    "worker deadline exceeded",
+                    clean,
+                    zombies,
+                    code=InfraViolationCode.IV_TIMEOUT,
+                    stage="transport",
+                ) from exc
+            if self.mode == "docker" and not responded:
+                raise WorkerFailure(
+                    str(exc) or "Docker transport failed",
+                    clean,
+                    zombies,
+                    code=InfraViolationCode.IV_CONTAINER,
+                    stage="transport",
+                ) from exc
+            raise WorkerFailure(str(exc) or "worker crashed", clean, zombies) from exc
         finally:
             self._lock.release()
 
@@ -577,15 +668,13 @@ class WarmWorkerPool:
         return (time.perf_counter_ns() - start) / 1e6
 
     def solve(self, raw, config, commit):
-        from schemas.facts_bundle import FactsBundle, seal_facts_bundle
-
         if len(raw) > MAX_BOARD_IR_BYTES:
             # Reject before base64 or IPC, retaining the digest of the actual input.
-            from geometry_compiler.compiler import board_size_violation
-            from supervisor.sealing import seal_decode_failure
-
-            receipt = receipt_for(raw, config, platform.machine(), self.container_digest, commit)
-            return seal_decode_failure(receipt, board_size_violation(len(raw))), 0.0
+            timings = {}
+            receipt = receipt_for(raw, config, platform.machine(), self.container_digest, commit, self.mode)
+            with measure(timings, "seal"):
+                bundle = seal_decode_failure(receipt, compiler.board_size_violation(len(raw)))
+            return bundle, 0.0, timings
 
         request = dict(
             op="solve",
@@ -601,16 +690,33 @@ class WarmWorkerPool:
             # JSON object keys are strings, even for the PDN maps keyed by integer decap IDs.
             bundle = FactsBundle.model_validate_json(json.dumps(reply["bundle"], allow_nan=False))
             if (
+                self.mode == "docker"
+                and self._image_arch
+                and _arch_name(bundle.receipt.platform_arch) != _arch_name(self._image_arch)
+            ):
+                raise _isolation_failure(
+                    f"Worker architecture {bundle.receipt.platform_arch} conflicts with image {self._image_arch}",
+                    code=InfraViolationCode.IV_CONTAINER,
+                    stage="transport",
+                )
+            if (
                 bundle.sealed_token != seal_facts_bundle(bundle)[0].sealed_token
                 or bundle.receipt.board_ir_sha256 != hashlib.sha256(raw).hexdigest()
                 or bundle.receipt.config_sha256 != expected_config
                 or bundle.receipt.container_digest != self.container_digest
                 or bundle.receipt.git_commit_sha != commit
                 or bundle.receipt.fidelity_mode != config.fidelity_mode
+                or bundle.receipt.requested_fidelity_mode != config.fidelity_mode
+                or bundle.receipt.network_disabled != (self.mode == "docker")
             ):
                 raise ValueError("worker receipt mismatch")
             if not math.isfinite(reply["ipc_ms"]) or reply["ipc_ms"] < 0:
                 raise ValueError("invalid worker timing")
+            timings = reply["stage_wall_ms"]
+            if not isinstance(timings, dict) or any(
+                type(ms) not in (int, float) or not math.isfinite(ms) or ms < 0 for ms in timings.values()
+            ):
+                raise ValueError("invalid stage timing")
             files = reply.get("files", {})
             if not isinstance(files, dict) or (files and not config.render_out_dir):
                 raise ValueError("unexpected render payload")
@@ -618,14 +724,33 @@ class WarmWorkerPool:
                 raise ValueError("render manifest mismatch")
             if config.render_out_dir and files:
                 _publish(config.render_out_dir, files)
-            return bundle, reply["ipc_ms"]
+            return bundle, reply["ipc_ms"], timings
+        except AssumptionViolation as exc:
+            clean, _ = self.close()
+            exc.context["clean"] = clean
+            raise
         except Exception as exc:
             clean, zombies = self.close()
             raise WorkerFailure("Invalid worker response or render output", clean, zombies) from exc
 
 
-@cache
+_pools = {}
+_pools_lock = Lock()
+
+
 def shared_pool(mode, docker_image, docker_host):
-    pool = WarmWorkerPool(mode, docker_image, docker_host)
-    atexit.register(pool.close)
-    return pool
+    key = mode, docker_image, docker_host
+    with _pools_lock:
+        if key not in _pools:
+            _pools[key] = WarmWorkerPool(*key)
+        return _pools[key]
+
+
+@atexit.register
+def close_cached_pools() -> None:
+    with _pools_lock:
+        pools = list(_pools.values())
+        _pools.clear()
+    with ExitStack() as stack:
+        for pool in pools:
+            stack.callback(pool.close)
