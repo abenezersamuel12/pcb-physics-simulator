@@ -66,6 +66,7 @@ from schemas.board_ir import (
     PadSpec,
     PdnPortContract,
     PointNm,
+    PreFlightAuditEntry,
     SchematicAndTerminalContract,
     SiRouteContract,
     StackupSpec,
@@ -772,7 +773,7 @@ def _multi_rail_superposition_coupon(*, opposing: bool) -> BoardIR:
 
 
 def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardIR:
-    """14x14 mm 2L PDN coupon with 4 real Murata MLCC decaps (bunched vs distributed) testing C5 M x M coupling."""
+    """12x12 mm 2L PDN coupon with 4 real Murata MLCC decaps (bunched vs distributed) testing C5 M x M coupling."""
     stackup = StackupSpec(
         layers=[
             LayerSpec(layer_id=1, name="F.Cu", kind="copper", thickness_nm=35_000, z_bottom_nm=235_000),
@@ -783,11 +784,12 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
         ]
     )
     copper = [
-        CopperPrimitive(primitive_id=1, layer_id=1, net_id=1, kind="region", polygon=_rect(1.0, 1.0, 11.2, 13.0)),
-        CopperPrimitive(primitive_id=2, layer_id=3, net_id=2, kind="region", polygon=_rect(1.0, 1.0, 13.0, 13.0)),
+        CopperPrimitive(primitive_id=1, layer_id=1, net_id=1, kind="region", polygon=_rect(1.0, 1.0, 9.0, 11.0)),
+        CopperPrimitive(primitive_id=2, layer_id=3, net_id=2, kind="region", polygon=_rect(1.0, 1.0, 11.0, 11.0)),
     ]
-    # 4 decap positions along the right edge of the VDD plane (bunched tightly together vs spread across y=[2..12])
-    ys = [6.25, 6.75, 7.25, 7.75] if bunched else [2.0, 5.2, 8.8, 12.0]
+    # 4 decap positions along the right edge of the VDD plane:
+    # bunched tightly at 1.0 mm pitch vs distributed across the full 12 mm plane edge (2.8 mm pitch)
+    ys = [4.5, 5.5, 6.5, 7.5] if bunched else [1.8, 4.6, 7.4, 10.2]
     drills: list[DrillHole] = []
     comps: list[ComponentInstance] = [
         ComponentInstance(
@@ -795,17 +797,17 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
             refdes="U1",
             part_id="LOAD_IC",
             side="top",
-            center=_pt(4.0, 7.0),
+            center=_pt(3.5, 6.0),
             pads=[
                 PadSpec(
                     pad_id=1, component_id=1, pin_id=1, logical_pin_group_id=1, pin_number="1", net_id=1,
-                    layer_ids=[1], center=_pt(4.0, 7.0), shape="rect", width_nm=1_000_000, height_nm=1_000_000,
-                    polygon=_rect(3.5, 6.5, 4.5, 7.5),
+                    layer_ids=[1], center=_pt(3.5, 6.0), shape="rect", width_nm=1_000_000, height_nm=1_000_000,
+                    polygon=_rect(3.0, 5.5, 4.0, 6.5),
                 ),
                 PadSpec(
                     pad_id=2, component_id=1, pin_id=2, logical_pin_group_id=2, pin_number="2", net_id=2,
-                    layer_ids=[3], center=_pt(4.0, 7.0), shape="rect", width_nm=1_000_000, height_nm=1_000_000,
-                    polygon=_rect(3.5, 6.5, 4.5, 7.5),
+                    layer_ids=[3], center=_pt(3.5, 6.0), shape="rect", width_nm=1_000_000, height_nm=1_000_000,
+                    polygon=_rect(3.0, 5.5, 4.0, 6.5),
                 ),
             ],
         )
@@ -820,14 +822,14 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
             if (mixed_packages and idx % 2 == 0)
             else "alt_mlcc_grm188r71c104ka01"
         )
-        # GND landing island on L1 at x=[11.9, 12.7] cleanly cleared from L1 VDD (x<=11.2)
+        # Clean 0.6x0.6 mm GND landing island on L1 at x=[9.7, 10.3] (0.7 mm clearance from L1 VDD)
         copper.append(
             CopperPrimitive(
                 primitive_id=prim_id,
                 layer_id=1,
                 net_id=2,
                 kind="region",
-                polygon=_rect(11.9, yc - 0.18, 12.7, yc + 0.18),
+                polygon=_rect(9.7, yc - 0.3, 10.3, yc + 0.3),
             )
         )
         prim_id += 1
@@ -836,9 +838,9 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
                 drill_id=idx,
                 kind="via",
                 net_id=2,
-                center=_pt(12.3, yc),
-                drill_diameter_nm=180_000,
-                pad_diameter_nm=320_000,
+                center=_pt(10.0, yc),
+                drill_diameter_nm=200_000,
+                pad_diameter_nm=450_000,
                 plating_thickness_nm=25_000,
                 start_layer_id=1,
                 end_layer_id=3,
@@ -850,17 +852,17 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
                 refdes=f"C{idx}",
                 part_id=part,
                 side="top",
-                center=_pt(11.55, yc),
+                center=_pt(9.35, yc),
                 pads=[
                     PadSpec(
                         pad_id=pad_id, component_id=cid, pin_id=1, logical_pin_group_id=1, pin_number="1", net_id=1,
-                        layer_ids=[1], center=_pt(10.8, yc), shape="rect", width_nm=400_000, height_nm=320_000,
-                        polygon=_rect(10.6, yc - 0.16, 11.0, yc + 0.16),
+                        layer_ids=[1], center=_pt(8.5, yc), shape="rect", width_nm=500_000, height_nm=500_000,
+                        polygon=_rect(8.25, yc - 0.25, 8.75, yc + 0.25),
                     ),
                     PadSpec(
                         pad_id=pad_id + 1, component_id=cid, pin_id=2, logical_pin_group_id=2, pin_number="2", net_id=2,
-                        layer_ids=[1], center=_pt(12.3, yc), shape="rect", width_nm=400_000, height_nm=320_000,
-                        polygon=_rect(12.1, yc - 0.16, 12.5, yc + 0.16),
+                        layer_ids=[1], center=_pt(10.0, yc), shape="rect", width_nm=500_000, height_nm=500_000,
+                        polygon=_rect(9.75, yc - 0.25, 10.25, yc + 0.25),
                     ),
                 ],
             )
@@ -870,7 +872,7 @@ def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardI
         board_id=f"c5_pdn_{'bunched' if bunched else 'spread'}{'_mixed' if mixed_packages else ''}",
         source_format="synthetic_witness",
         stackup=stackup,
-        outline=BoardOutline(outer_ring=_rect(0, 0, 14, 14)),
+        outline=BoardOutline(outer_ring=_rect(0, 0, 12, 12)),
         nets=[NetSpec(net_id=1, name="VDD", is_power=True), NetSpec(net_id=2, name="GND", is_ground=True)],
         voltage_domains=_selv_domains([1, 2], max_mv=3_300),
         copper=copper,
@@ -1079,16 +1081,19 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
 
     # 1. Q-4 256 MiB wire/JSONL pipe proof: >24 MiB Canonical BoardIR executes end-to-end inside Docker :m3!
     big_base = _multi_rail_superposition_coupon(opposing=False)
-    big_dict = json.loads(dumps_canonical_board_ir(big_base))
-    big_dict["board_id"] = "q4_24mib_wire_proof"
-    big_dict["preflight_audit"] = [
-        {
-            "category": "human_texture_preserved",
-            "code": "Q4_24MIB_WIRE_WITNESS",
-            "detail": "x" * (24 * 1024 * 1024),
+    big_board = big_base.model_copy(
+        update={
+            "board_id": "q4_24mib_wire_proof",
+            "preflight_audit": [
+                PreFlightAuditEntry(
+                    category="human_texture_preserved",
+                    code="Q4_24MIB_WIRE_WITNESS",
+                    detail="x" * (24 * 1024 * 1024),
+                )
+            ],
         }
-    ]
-    raw_24m = json.dumps(big_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    raw_24m = dumps_canonical_board_ir(big_board)
     assert len(raw_24m) > 24 * 1024 * 1024
     t_q4 = time.perf_counter()
     res_24m, _ = simulate_board_bytes(
