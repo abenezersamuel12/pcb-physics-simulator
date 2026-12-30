@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from operating_sim import simulator
-from schemas.board_ir import dumps_canonical_board_ir, loads_strict_board_ir
+from schemas.board_ir import MAX_BOARD_IR_BYTES, dumps_canonical_board_ir, loads_strict_board_ir
 from schemas.coupled_state import PhysicsMetrics
 from schemas.errors import AssumptionViolation, InfraViolation, SkipReason, Verdict
 from schemas.facts_bundle import dumps_canonical_facts_bundle, seal_facts_bundle
@@ -197,7 +197,8 @@ def test_thermal_skipped(missing):
     assert calls == [None] and not b.infra_events
     assert b.overall_verdict == Verdict.INCONCLUSIVE
     assert b.accounting.skip_reasons == {
-        "thermal:t": SkipReason.INFRA_OUTAGE if missing else SkipReason.FIDELITY_MODE_EXCLUDED
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
+        "thermal:t": SkipReason.INFRA_OUTAGE if missing else SkipReason.FIDELITY_MODE_EXCLUDED,
     }
 
 
@@ -289,8 +290,9 @@ def test_mixed_skips():
     b = run(study(mixed=True), transform=skip, severed=("V_OUT-",))
     assert b.accounting.failed_ids == ["build:connectivity"]
     assert b.accounting.held_ids == ["dc:V_OUT-", "si:s", "pi:p"]
-    assert b.accounting.contract_excluded_ids == ["rf:r"]
+    assert b.accounting.contract_excluded_ids == ["build:insulation", "rf:r"]
     assert b.accounting.skip_reasons == {
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
         "dc:V_OUT-": "SKIPPED_BY_CONNECTIVITY_FAILURE",
         "si:s": "SKIPPED_BY_CONNECTIVITY_FAILURE",
         "pi:p": "FIDELITY_MODE_EXCLUDED",
@@ -313,7 +315,7 @@ def test_impedance_overrules_field(verdict):
     else:
         assert not any(m.domain == "pi" for m in b.metrics)
         assert (
-            b.accounting.skip_reasons == {"pi:p": "INFRA_OUTAGE"}
+            b.accounting.skip_reasons == {"build:insulation": "NOT_APPLICABLE_SELV", "pi:p": "INFRA_OUTAGE"}
             and b.overall_verdict == Verdict.INCONCLUSIVE
         )
 
@@ -559,6 +561,11 @@ def test_cold_replay_coupled(tmp_path):
             b.assumption_violations,
             b.candidate_violations,
         )
+        assert b.build_facts.insulation.verdict == Verdict.SKIPPED
+        assert b.accounting.contract_excluded_ids == ["build:insulation"]
+        assert b.accounting.skip_reasons == {"build:insulation": SkipReason.NOT_APPLICABLE_SELV}
+        assert b.accounting.held_ids == b.accounting.failed_ids == []
+        assert "build:insulation" not in b.accounting.verified_ids
         assert b.physics_metrics.final_coupled_state.converged
         assert b.physics_metrics.final_coupled_state.iteration_idx > 1
         assert b.physics_metrics.device_thermals[0].t_junction_k > 298.15
@@ -745,7 +752,10 @@ def test_pdn_result_must_cover_exact_contract(fault):
     b = run(study(mixed=True), transform=mixed_fields, operate=step, config=ROI)
     assert b.overall_verdict == Verdict.FAILED
     assert b.infra_events[0].code == "IV-ACCOUNTING"
-    assert b.accounting.skip_reasons == {"pi:p": SkipReason.SCHEMA_INVALID}
+    assert b.accounting.skip_reasons == {
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
+        "pi:p": SkipReason.SCHEMA_INVALID,
+    }
     assert not any(m.domain == "pi" for m in b.metrics)
 
 
@@ -815,6 +825,7 @@ def test_infra_fault_holds_only_pending_observables(code):
     assert event.code == code and event.stage == "multiphysics"
     assert b.accounting.failed_ids == ["build:connectivity"]
     assert b.accounting.skip_reasons == {
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
         "dc:V_OUT-": SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE,
         **dict.fromkeys(["dc:V_OUT+", "thermal:t", "si:s", "pi:p", "rf:r"], SkipReason.INFRA_OUTAGE),
     }
@@ -834,7 +845,47 @@ def test_large_malformed_input_rejected_without_child(monkeypatch):
     b = worker_entry._dispatch(frame, None)["bundle"]
     assert b["candidate_violations"][0]["code"] == "CV-SCHEMA"
     assert b["receipt"]["board_ir_sha256"] == hashlib.sha256(raw).hexdigest()
-    assert worker_entry._try_fast_reject({"raw": "A" * 2_500_001}) is None
+    assert "CV-SCHEMA" in worker_entry._try_fast_reject({"raw": "A" * 2_500_001})["error"]
+
+
+def test_large_board_fast_decode_and_jsonl(monkeypatch):
+    import geometry_compiler.compiler as compiler
+
+    assert worker_entry._FAST_REJECT_B64_LIMIT == 4 * ((MAX_BOARD_IR_BYTES + 2) // 3)
+    # Increase the canonical payload without changing the physical model or solver cost.
+    data = json.loads(heater())
+    data["preflight_audit"] = [
+        dict(category="human_texture_preserved", code="SIZE_FIXTURE", detail="x" * (24 * 1024**2))
+    ]
+    raw = dumps_canonical_board_ir(loads_strict_board_ir(json.dumps(data))[0])
+    config = SimulationRequestConfig(require_canonical_bytes=True, timeout_s=30.0)
+    calls = []
+    original = compiler.decode_board_ir
+
+    def decode_large(data, **options):
+        board, token = original(data, **options)
+        calls.append((board.board_id, token.byte_length))
+        return board, token
+
+    monkeypatch.setattr(compiler, "decode_board_ir", decode_large)
+    frame = dict(raw=base64.b64encode(raw).decode(), config=worker_pool.execution_config(config))
+    assert worker_entry._try_fast_reject(frame) is None
+    assert calls == [("cold-replay", len(raw))]
+    # Exercise the actual persistent pipe, including the handoff to the disposable child.
+    with WarmWorkerPool(mode="subprocess") as pool:
+        result, _ = pool.solve(raw, config, "test")
+    assert result.receipt.board_ir_sha256 == hashlib.sha256(raw).hexdigest()
+    assert result.build_facts.insulation.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+    assert result.overall_verdict == Verdict.VERIFIED
+
+
+def test_base64_limit_checks_padding_before_decoding(monkeypatch):
+    # 4, 5 and 6 bytes all occupy eight base64 characters.
+    monkeypatch.setattr(worker_entry, "MAX_BOARD_IR_BYTES", 4)
+    monkeypatch.setattr(worker_entry, "_FAST_REJECT_B64_LIMIT", 8)
+    for size in (5, 6, 7):
+        frame = {"raw": base64.b64encode(bytes(size)).decode()}
+        assert "CV-SCHEMA" in worker_entry._try_fast_reject(frame)["error"]
 
 
 @pytest.mark.parametrize("fault", ["missing", "corrupt", "tampered"])

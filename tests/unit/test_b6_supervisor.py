@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from schemas.board_ir import dumps_canonical_board_ir, loads_strict_board_ir
+from schemas.board_ir import MAX_BOARD_IR_BYTES, dumps_canonical_board_ir, loads_strict_board_ir
 from schemas.build_facts import BuildFacts
 from schemas.errors import CandidateViolation, SkipReason, Verdict
 from schemas.facts_bundle import (
@@ -156,7 +156,9 @@ def check_fixture(board, canonical, *, severed=(), dfm="VERIFIED"):
             violations=violations,
             verdict="FAILED" if severed else "VERIFIED",
         ),
-        insulation=dict(verdict="VERIFIED"),
+        insulation=dict(
+            verdict="SKIPPED", voltage_regime="SELV_NO_BARRIER", skip_reason="NOT_APPLICABLE_SELV"
+        ),
         dfm=dict(deck_id="fixture", verdict=dfm),
         rf_keepouts=dict(checked_keepouts=0, verdict="VERIFIED"),
         all_violations=violations,
@@ -267,7 +269,10 @@ def run_fixture(**kwargs):
 def test_healthy_and_noop_reordering():
     bundle = run_fixture()
     assert bundle.overall_verdict == Verdict.VERIFIED
-    assert bundle.accounting.verified_ids == EXPECTED
+    assert bundle.accounting.verified_ids == [k for k in EXPECTED if k != "build:insulation"]
+    assert bundle.accounting.contract_excluded_ids == ["build:insulation"]
+    assert bundle.accounting.skip_reasons == {"build:insulation": SkipReason.NOT_APPLICABLE_SELV}
+    assert bundle.accounting.held_ids == bundle.accounting.failed_ids == []
     data = json.loads(board_input())
     data["contract"]["dc_rails"].reverse()
     second, _ = simulate_board_bytes(
@@ -283,7 +288,8 @@ def test_severed_rail(severed):
     assert bundle.accounting.failed_ids == ["build:connectivity"]
     assert bundle.candidate_violations[0]["code"] == "CV-OPEN"
     assert bundle.accounting.skip_reasons == {
-        "dc:" + r: SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE for r in severed
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
+        **{"dc:" + r: SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE for r in severed},
     }
     assert bundle.accounting.held_ids == sorted("dc:" + r for r in severed)
     if len(severed) == 2:
@@ -307,8 +313,11 @@ def test_build_failure_and_contract_exclusion():
     bundle = run_fixture(dfm="FAILED", mutation="exclude")
     assert bundle.overall_verdict == Verdict.FAILED
     assert bundle.accounting.failed_ids == ["build:dfm"]
-    assert bundle.accounting.contract_excluded_ids == ["dc:V_OUT-"]
-    assert bundle.accounting.skip_reasons == {"dc:V_OUT-": SkipReason.CONTRACT_EXCLUDED}
+    assert bundle.accounting.contract_excluded_ids == ["build:insulation", "dc:V_OUT-"]
+    assert bundle.accounting.skip_reasons == {
+        "build:insulation": SkipReason.NOT_APPLICABLE_SELV,
+        "dc:V_OUT-": SkipReason.CONTRACT_EXCLUDED,
+    }
 
 
 @pytest.mark.parametrize("problem", ["float", "unknown", "domain", "duplicate_rail", "canonical"])
@@ -740,7 +749,7 @@ def test_rejected_rail_results(mutation):
 def test_excluded_required_rail_never_verifies():
     b = run_fixture(mutation="exclude")
     assert b.overall_verdict == Verdict.INCONCLUSIVE
-    assert b.accounting.contract_excluded_ids == ["dc:V_OUT-"]
+    assert b.accounting.contract_excluded_ids == ["build:insulation", "dc:V_OUT-"]
     skipped = [m for m in b.metrics if m.key.startswith("dc:V_OUT-:")]
     assert len(skipped) == 5
     assert all(
@@ -759,6 +768,18 @@ def pipeline_with(compile_fn=compile_fixture, check_fn=check_fixture, extract_fn
         buildability_mod=SimpleNamespace(check_buildability=check_fn),
         extractor_mod=SimpleNamespace(extract_fields=extract_fn),
     )
+
+
+def test_non_selv_insulation_skip_is_held():
+    def skip(board, canonical):
+        data = check_fixture(board, canonical).model_dump()
+        data["insulation"] = dict(verdict="SKIPPED", skip_reason="INFRA_OUTAGE")
+        return BuildFacts.model_validate(data)
+
+    b = pipeline_with(check_fn=skip)
+    assert b.overall_verdict == Verdict.INCONCLUSIVE
+    assert b.accounting.held_ids == ["build:insulation"]
+    assert b.accounting.contract_excluded_ids == []
 
 
 @pytest.mark.parametrize("method", ["pair", "violation"])
@@ -1045,11 +1066,16 @@ def test_warm_worker_fast_rejects_malformed_inputs_without_native_imports():
         [
             sys.executable,
             "-c",
-            (
-                "import sys, geometry_compiler.compiler; "
-                "assert not ({'shapely', 'PIL', 'gmsh', 'scipy', 'numpy'} & set(sys.modules))"
-            ),
+            """
+import base64, sys
+from supervisor.worker_entry import _try_fast_reject
+request = dict(raw=base64.b64encode(b'{"x":1.5}').decode(), config=dict(render_enabled=False),
+               container_digest="local", git_commit_sha="test", timeout_s=5.0)
+assert _try_fast_reject(request)["bundle"]["candidate_violations"][0]["code"] == "CV-SCHEMA"
+assert not ({"shapely", "PIL", "gmsh", "scipy", "numpy"} & set(sys.modules))
+""",
         ],
+        env=WarmWorkerPool().env,
         capture_output=True,
         text=True,
         check=True,
@@ -1059,6 +1085,8 @@ def test_warm_worker_fast_rejects_malformed_inputs_without_native_imports():
     cfg = SimulationRequestConfig(require_canonical_bytes=True, timeout_s=5.0)
     bad_inputs = [
         b'{"board_id":"dup","board_id":"dup2"}',
+        b'{"x":1.5}',
+        b"{",
         b'{"schema_version":"board_ir.v1","unexpected":1}',
     ]
     with WarmWorkerPool(mode="subprocess") as pool:
@@ -1077,3 +1105,23 @@ def test_warm_worker_fast_rejects_malformed_inputs_without_native_imports():
             inproc, _ = simulate_board_bytes(payload, config=cfg, execution_mode="inprocess")
             assert bundle.candidate_violations == inproc.candidate_violations
             assert bundle.receipt.config_sha256 == inproc.receipt.config_sha256
+
+
+def test_oversize_board_rejected_before_ipc(monkeypatch):
+    assert MAX_BOARD_IR_BYTES == 256 * 1024**2
+    raw = bytes(MAX_BOARD_IR_BYTES + 1)
+    with WarmWorkerPool(mode="subprocess") as pool:
+        monkeypatch.setattr(pool, "request", lambda *a, **kw: pytest.fail("oversize IPC"))
+        config = SimulationRequestConfig()
+        start = time.perf_counter()
+        bundle, ipc = pool.solve(raw, config, "test")
+        elapsed = time.perf_counter() - start
+        assert elapsed <= 0.2
+        assert ipc == 0 and pool.pid is None
+    assert bundle.accounting.failed_ids == ["decode:board_ir"]
+    assert bundle.candidate_violations[0]["code"] == "CV-SCHEMA"
+    assert bundle.receipt.board_ir_sha256 == hashlib.sha256(raw).hexdigest()
+    assert bundle.overall_verdict == Verdict.FAILED and not bundle.infra_events
+    local, _ = simulate_board_bytes(raw, config=config, execution_mode="inprocess")
+    assert local.candidate_violations == bundle.candidate_violations
+    print(f"oversize reject {elapsed * 1000:.3f} ms, digest {bundle.receipt.board_ir_sha256}")

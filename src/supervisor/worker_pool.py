@@ -24,6 +24,7 @@ import time
 from typing import NamedTuple
 import uuid
 
+from schemas.board_ir import MAX_BOARD_IR_BYTES
 from schemas.errors import AssumptionViolation, InfraViolation
 
 
@@ -104,15 +105,19 @@ def _remaining(deadline):
 
 def _exchange(proc, request, deadline):
     """Bound writes as well as reads, including boards larger than the pipe buffer."""
-    data = memoryview(json.dumps(request, separators=(",", ":"), allow_nan=False).encode() + b"\n")
+    # 64 KiB is a read chunk, not a frame cap. Avoid copying the entire
+    # encoded board to append a newline to a potentially 358 MB frame.
+    frame = memoryview(json.dumps(request, separators=(",", ":"), allow_nan=False).encode())
     writer, reader = proc.stdin.fileno(), proc.stdout.fileno()
     response = bytearray()
     with selectors.DefaultSelector() as selector:
         selector.register(writer, selectors.EVENT_WRITE)
-        while data:
-            if selector.select(_remaining(deadline)):
-                with suppress(BlockingIOError):
-                    data = data[os.write(writer, data) :]
+        for data in (frame, b"\n"):
+            while data:
+                if selector.select(_remaining(deadline)):
+                    with suppress(BlockingIOError):
+                        data = data[os.write(writer, data) :]
+        del frame
         selector.unregister(writer)
         selector.register(reader, selectors.EVENT_READ)
         while not response.endswith(b"\n"):
@@ -569,6 +574,14 @@ class WarmWorkerPool:
 
     def solve(self, raw, config, commit):
         from schemas.facts_bundle import FactsBundle, seal_facts_bundle
+
+        if len(raw) > MAX_BOARD_IR_BYTES:
+            # Reject before base64 or IPC, retaining the digest of the actual input.
+            from geometry_compiler.compiler import board_size_violation
+            from supervisor.sealing import seal_decode_failure
+
+            receipt = receipt_for(raw, config, platform.machine(), self.container_digest, commit)
+            return seal_decode_failure(receipt, board_size_violation(len(raw))), 0.0
 
         request = dict(
             op="solve",

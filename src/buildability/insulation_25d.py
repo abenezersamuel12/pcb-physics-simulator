@@ -14,9 +14,16 @@ from shapely import Point, Polygon, maximum_inscribed_circle
 from schemas.board_ir import BoardIR
 from schemas.build_facts import InsulationFact, InsulationMeasurement, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
-from schemas.errors import AssumptionViolation, CandidateViolationCode as CV, HypothesisId, Verdict
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolationCode as CV,
+    HypothesisId,
+    SkipReason,
+    Verdict,
+)
 
 from .dfm_checker import coords, copper_polygons, floating_parts
+from .outline import expanded_outline
 
 GRID = 1.0  # nm, for incidence predicates only. Never move the substrate or round a length.
 
@@ -71,12 +78,26 @@ def _visible_gap(a, b, face):
     return best
 
 
+def _turns(base):
+    """A planar geodesic can bend only at reflex vertices of the substrate."""
+    if not isinstance(base, Polygon):
+        # Preserve point contacts between disconnected pieces.
+        return np.unique(sh.get_coordinates(base), axis=0)
+    turns = []
+    for ring in sh.get_rings(sh.orient_polygons(base)):
+        xy = sh.get_coordinates(ring)[:-1]
+        incoming = xy - np.roll(xy, 1, axis=0)
+        outgoing = np.roll(incoming, -1, axis=0)
+        turns.append(xy[incoming[:, 0] * outgoing[:, 1] < incoming[:, 1] * outgoing[:, 0]])
+    return np.concatenate(turns)
+
+
 def _plane(base, terminals, *, single_pair=False):
     """Planar visibility graph. Each terminal or non-creditable void is one zero-cost node."""
     face = base.buffer(GRID, join_style="mitre")
     sh.prepare(face)
     n = len(terminals)
-    shapes = np.asarray([*terminals, *sh.points(np.unique(sh.get_coordinates(base), axis=0))])
+    shapes = np.asarray([*terminals, *sh.points(_turns(base))])
     weights = np.full((len(shapes), len(shapes)), inf)
     i, j = np.triu_indices(len(shapes), 1)
     rays = sh.shortest_line(shapes[i], shapes[j])
@@ -446,13 +467,21 @@ def _measure(spec, domains, stack, copper, floating, geometry, groove_min):
                     required_nm=limit,
                 )
             )
+    # No exposed route (inf) earns zero distance. Buried terminals (None)
+    # have no surface constraint and must not contribute to the minimum.
+    clearance_nm = round(air) if air not in (None, inf) else 0
+    creepage_nm = round(creep) if creep not in (None, inf) else 0
+    dti_nm = None if dti is None else round(dti)
     return InsulationMeasurement(
         barrier_id=spec.barrier_id,
         domain_a_id=spec.domain_a_id,
         domain_b_id=spec.domain_b_id,
-        measured_air_clearance_nm=round(air) if air not in (None, inf) else 0,
-        measured_creepage_25d_nm=round(creep) if creep not in (None, inf) else 0,
-        measured_dti_nm=None if dti is None else round(dti),
+        measured_air_clearance_nm=clearance_nm,
+        measured_creepage_25d_nm=creepage_nm,
+        measured_dti_nm=dti_nm,
+        clearance_margin_nm=None if air is None else clearance_nm - spec.min_clearance_nm,
+        creepage_margin_nm=None if creep is None else creepage_nm - spec.min_creepage_nm,
+        dti_margin_nm=None if dti_nm is None else dti_nm - spec.min_dti_nm,
         required_clearance_nm=spec.min_clearance_nm,
         required_creepage_nm=spec.min_creepage_nm,
         required_dti_nm=spec.min_dti_nm,
@@ -465,6 +494,12 @@ def _measure(spec, domains, stack, copper, floating, geometry, groove_min):
 
 def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFact:
     mapping = board.voltage_domains
+    if any(d.name == "UNRATED" for d in mapping.domains):
+        raise AssumptionViolation(
+            HypothesisId.H08,
+            "Unrated voltage domains cannot pass insulation evaluation; "
+            "rate all nets or declare SELV_NO_BARRIER in Pre-Flight (B1)",
+        )
     domains = {d.domain_id: set(d.net_ids) for d in mapping.domains}
     assigned = set().union(*domains.values())
     missing = sorted({n.net_id for n in board.nets if n.net_id} - assigned)
@@ -475,9 +510,20 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
             HypothesisId.H08, f"Missing voltage domains for {missing}", context={"missing_net_ids": missing}
         )
     if not mapping.galvanic_barriers:
-        return InsulationFact(measurements=[], violations=[], verdict=Verdict.VERIFIED)
+        if any(
+            d.is_mains_or_hv or d.max_voltage_mv > 60_000 or abs(d.min_voltage_mv) > 60_000
+            for d in mapping.domains
+        ):
+            raise AssumptionViolation(
+                HypothesisId.H08, "High-voltage or mains domain (>60 V) requires explicit galvanic_barriers"
+            )
+        return InsulationFact(
+            voltage_regime="SELV_NO_BARRIER",
+            skip_reason=SkipReason.NOT_APPLICABLE_SELV,
+            verdict=Verdict.SKIPPED,
+        )
     view = canonical.exact_fab_view
-    outline = view.outline
+    outline = expanded_outline(view.outline)
     rim = Polygon(coords(outline.outer_ring))
     groove_min = board.fab_rules.min_slot_groove_width_nm
     voids, effective, rejected, plated = [], [], [], []
@@ -521,5 +567,17 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
         fact, issues = _measure(spec, domains, stack, copper, list(groups.values()), geometry, groove_min)
         facts.append(fact)
         errors.extend(issues)
-    verdict = Verdict.FAILED if errors else Verdict.VERIFIED
-    return InsulationFact(measurements=facts, violations=errors, verdict=verdict)
+    margins = (
+        margin
+        for fact in facts
+        for margin in (fact.clearance_margin_nm, fact.creepage_margin_nm, fact.dti_margin_nm)
+        if margin is not None
+    )
+    return InsulationFact(
+        voltage_regime="BARRIER_RATED",
+        skip_reason=SkipReason.NONE,
+        min_margin_nm=min(margins, default=None),
+        measurements=facts,
+        violations=errors,
+        verdict=Verdict.FAILED if errors else Verdict.VERIFIED,
+    )

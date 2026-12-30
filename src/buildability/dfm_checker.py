@@ -11,6 +11,8 @@ from schemas.build_facts import DfmFact, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
 from schemas.errors import CandidateViolationCode as CV, Verdict
 
+from .outline import expanded_outline
+
 
 def coords(points):
     return [(p.x_nm, p.y_nm) for p in points]
@@ -54,6 +56,7 @@ def _polygons(regions):
 
 
 def substrate(outline, slots):
+    outline = expanded_outline(outline)
     base = Polygon(coords(outline.outer_ring))
     voids = [Polygon(coords(c)) for c in outline.cutouts] + list(slots)
     return base.difference(union_all(voids)) if voids else base

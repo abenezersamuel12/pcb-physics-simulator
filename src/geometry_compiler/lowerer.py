@@ -7,7 +7,7 @@ from functools import lru_cache
 from itertools import product
 from math import asin, atan2, ceil, cos, hypot, pi, radians, sin, sqrt, tau
 
-from shapely import Point, Polygon, STRtree, box, prepare, union_all
+from shapely import LineString, Point, Polygon, STRtree, box, prepare, union_all
 
 from schemas.board_ir import ArcSegmentNm, BoardIR, PadSpec, PointNm, TerminalGroupSpec
 from schemas.canonical_board import (
@@ -157,19 +157,52 @@ def _arc_points(arc):
     return result
 
 
-def outline_polygons(outline):
+def expanded_outline(outline):
+    """Replace chords or pre-flight samples, including arcs across the ring seam."""
+    if not outline.analytic_arcs:
+        return outline
     rings = [outline.outer_ring, *outline.cutouts]
-    edges = {}
+    positions = [{p: i for i, p in enumerate(ring)} for ring in rings]
+    replacements = [{} for _ in rings]
     for arc in outline.analytic_arcs:
         path = _arc_points(arc)
-        edges[arc.start, arc.end] = path
-        edges[arc.end, arc.start] = path[::-1]
+        curve = LineString(list(map(xy, path)))
+        for ring, index, edits in zip(rings, positions, replacements):
+            if arc.start not in index or arc.end not in index:
+                continue
+            start, end = index[arc.start], index[arc.end]
+            # Polygonization may reverse a ring or retain intermediate points.
+            # Prefer the sampled arc over its closing chord on a D-shaped ring.
+            choices = [(start, end, path), (end, start, path[::-1])]
+            choices.sort(key=lambda item: (item[1] - item[0]) % len(ring) == 1)
+            for i, j, vertices in choices:
+                span = (j - i) % len(ring)
+                if i in edits or any(
+                    curve.distance(Point(xy(ring[(i + k) % len(ring)]))) > _CHORD_SAGITTA_NM + 2
+                    for k in range(1, span)
+                ):
+                    continue
+                edits[i] = vertices[:-1]
+                for k in range(1, span):
+                    edits[(i + k) % len(ring)] = ()
+                break
+            else:
+                invalid("Analytic arc does not follow an outline edge")
+            break
+        else:
+            invalid("Analytic arc endpoints missing from outline")
 
-    def expand(ring):
-        return [p for a, b in zip(ring, ring[1:] + ring[:1]) for p in edges.get((a, b), [a, b])[:-1]]
+    outer, *cuts = [
+        [v for i, p in enumerate(ring) for v in edits.get(i, (p,))]
+        for ring, edits in zip(rings, replacements)
+    ]
+    return outline.model_copy(update=dict(outer_ring=outer, cutouts=cuts, analytic_arcs=[]))
 
-    outer = checked(expand(rings[0]))
-    cuts = [checked(expand(r)) for r in rings[1:]] + [checked(s.polygon) for s in outline.milled_slots]
+
+def outline_polygons(outline):
+    outline = expanded_outline(outline)
+    outer = checked(outline.outer_ring)
+    cuts = [checked(r) for r in outline.cutouts] + [checked(s.polygon) for s in outline.milled_slots]
     result = clipper2_difference([outer], cuts)
     if not result:
         invalid("Empty board outline")
@@ -437,7 +470,8 @@ def _region(index, key, polys):
 
 
 def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
-    mask = outline_polygons(board.outline)
+    fab_outline = expanded_outline(board.outline)
+    mask = outline_polygons(fab_outline)
     raw = defaultdict(list)
     arcs = list(board.outline.analytic_arcs)
     pads = {}
@@ -499,7 +533,7 @@ def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
     hits = pth_contacts(board, pre)
     post = cut_sheets(pre, cuts, subjects)
     return ExactFabView(
-        outline=board.outline,
+        outline=fab_outline,
         pre_drill_copper=pre,
         post_drill_copper=post,
         pre_drill_pth_shorts=hits,

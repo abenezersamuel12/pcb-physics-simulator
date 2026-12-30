@@ -1,7 +1,7 @@
-"""Synthetic B3 inputs. Geometry compilation and field solving are outside this test boundary."""
+"""Synthetic B3 inputs and a B2 perimeter parity check. No field solving."""
 
 from hashlib import sha256
-from math import hypot, pi, sin
+from math import acos, atan2, hypot, pi, sin
 from time import perf_counter
 
 import pytest
@@ -14,7 +14,13 @@ from buildability.dfm_checker import check_dfm
 from buildability.insulation_25d import check_insulation
 from buildability.rf_keepouts import check_rf_keepouts
 from schemas import board_ir as ir, canonical_board as cb
-from schemas.errors import AssumptionViolation, CandidateViolationCode as CV, Verdict
+from schemas.errors import (
+    AssumptionViolation,
+    CandidateViolationCode as CV,
+    HypothesisId,
+    SkipReason,
+    Verdict,
+)
 
 MM = 1_000_000
 STACK = ir.StackupSpec(
@@ -45,7 +51,7 @@ def board(**changes):
                     name=f"D{i}",
                     net_ids=[i],
                     min_voltage_mv=0,
-                    max_voltage_mv=300000,
+                    max_voltage_mv=5000,
                     nominal_voltage_mv=5000,
                 )
                 for i in (1, 2)
@@ -330,6 +336,7 @@ def safety(
     metal, slots=(), outer=None, creep=6, air=3, dti=1, plated=False, islands=(), cutouts=(), **changes
 ):
     domains = board().voltage_domains.domains
+    domains[0] = domains[0].model_copy(update={"max_voltage_mv": 300_000})
     barrier = dict(
         barrier_id=1,
         domain_a_id=1,
@@ -419,6 +426,136 @@ def test_explicit_domains_required_even_without_barriers():
     b = board()
     with pytest.raises(AssumptionViolation, match="H-08"):
         check_insulation(b.model_copy(update={"voltage_domains": ir.VoltageDomainMap()}), canonical(b))
+
+
+@pytest.mark.parametrize(
+    "override", [{"max_voltage_mv": 60_001}, {"min_voltage_mv": -60_001}, {"is_mains_or_hv": True}]
+)
+def test_hv_requires_barrier(override):
+    b = board()
+    domains = b.voltage_domains.domains
+    domains[1] = domains[1].model_copy(update=override)
+    with pytest.raises(AssumptionViolation, match="requires explicit galvanic_barriers") as error:
+        check_insulation(b, canonical(b))
+    assert error.value.hypothesis_id == HypothesisId.H08
+
+
+def barrier(i=1, clearance=3_000_000, creep=3_200_000, dti=1_500_000):
+    return ir.GalvanicBarrierSpec(
+        barrier_id=i,
+        domain_a_id=1,
+        domain_b_id=2,
+        min_clearance_nm=clearance,
+        min_creepage_nm=creep,
+        min_dti_nm=dti,
+        working_voltage_peak_mv=300_000,
+    )
+
+
+@pytest.mark.parametrize("rated", [False, True])
+def test_unrated_even_with_barrier(rated):
+    b = board()
+    domains = b.voltage_domains.domains
+    domains[1] = domains[1].model_copy(update={"name": "UNRATED"})
+    if rated:
+        b.voltage_domains.galvanic_barriers.append(barrier())
+    with pytest.raises(AssumptionViolation, match="Unrated voltage domains") as error:
+        check_insulation(b, canonical(b))
+    assert error.value.hypothesis_id == HypothesisId.H08
+
+
+def test_selv_inclusive_voltage_bounds():
+    b = board()
+    domains = b.voltage_domains.domains
+    domains[0] = domains[0].model_copy(update={"min_voltage_mv": -60_000, "max_voltage_mv": 60_000})
+    result = check_buildability(b, canonical(b))
+    assert result.overall_verdict == Verdict.VERIFIED
+    fact = result.insulation
+    assert fact.verdict == Verdict.SKIPPED and fact.skip_reason == SkipReason.NOT_APPLICABLE_SELV
+    assert fact.voltage_regime == "SELV_NO_BARRIER" and fact.min_margin_nm is None
+    assert fact.measurements == fact.violations == []
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_signed_margins_across_barriers(sign):
+    b = board()
+    b.voltage_domains.galvanic_barriers.extend(
+        [
+            barrier(),
+            barrier(2, 3_530_000 - sign * 10_000, 3_530_000 - sign * 20_000, 1_530_000 - sign * 30_000),
+        ]
+    )
+    face = box(7, -1, 9, 1)
+    fact = check_insulation(b, canonical(b, [(1, 1, face), (3, 2, face)]))
+    a, z = fact.measurements
+    assert fact.voltage_regime == "BARRIER_RATED" and fact.skip_reason == SkipReason.NONE
+    assert (a.clearance_margin_nm, a.creepage_margin_nm, a.dti_margin_nm) == (530_000, 330_000, 30_000)
+    assert (z.clearance_margin_nm, z.creepage_margin_nm, z.dti_margin_nm) == (
+        sign * 10_000,
+        sign * 20_000,
+        sign * 30_000,
+    )
+    assert fact.min_margin_nm == (10_000 if sign > 0 else -30_000)
+    assert fact.verdict == (Verdict.VERIFIED if sign > 0 else Verdict.FAILED)
+
+
+def test_no_route_has_negative_surface_margins():
+    m = safety(GAP[:1])
+    assert (m.clearance_margin_nm, m.creepage_margin_nm, m.dti_margin_nm) == (-3 * MM, -6 * MM, None)
+    assert not m.passed
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+def test_curved_outline_matches_lowered_fab_and_direct_views(sampled):
+    from buildability.outline import expanded_outline
+    from geometry_compiler.compiler import compile_board_bytes
+
+    arcs = []
+
+    def circle(radius):
+        # 3-4-5 points give exact integer midpoints on each quadrant.
+        ring = []
+        x, y = radius, 0
+        u, v = radius * 3 // 5, radius * 4 // 5
+        for _ in range(4):
+            start = ir.PointNm(x_nm=x, y_nm=y)
+            mid = ir.PointNm(x_nm=u, y_nm=v)
+            x, y, u, v = -y, x, -v, u
+            arcs.append(ir.ArcSegmentNm(start=start, mid=mid, end=ir.PointNm(x_nm=x, y_nm=y)))
+            ring.append(start)
+            if sampled:
+                ring.append(mid)
+        return ring
+
+    outline = ir.BoardOutline(outer_ring=circle(5 * MM), cutouts=[circle(MM)[::-1]], analytic_arcs=arcs)
+    # The third patch is inside the round board but outside its endpoint diamond.
+    metal = [(1, 1, box(-2.2, -0.1, -2, 0.1)), (1, 2, box(2, -0.1, 2.2, 0.1)), (1, 1, box(-3.2, 3, -3, 3.2))]
+    b = board(
+        outline=outline,
+        fab_rules={"allow_floating_copper_stubs": True},
+        copper=[
+            dict(primitive_id=i, layer_id=lid, net_id=net, kind="fill", polygon=points(shape))
+            for i, (lid, net, shape) in enumerate(metal, 1)
+        ],
+    )
+    b.voltage_domains.galvanic_barriers.append(barrier(creep=4_300_000))
+    raw = ir.dumps_canonical_board_ir(b)
+    decoded, compiled = compile_board_bytes(raw)
+    assert ir.dumps_canonical_board_ir(decoded) == raw
+    fab = compiled.exact_fab_view
+    assert fab.outline == expanded_outline(outline)
+    assert fab.preserved_arcs == arcs and not fab.outline.analytic_arcs
+    assert len(fab.outline.outer_ring) > 100 and len(fab.outline.cutouts[0]) > 100
+    # The path around the hole has two tangent legs joined by a circular arc.
+    radius_to_corner = hypot(2, 0.1)
+    creep = 2 * (radius_to_corner**2 - 1) ** 0.5 + pi - 2 * (atan2(0.1, 2) + acos(1 / radius_to_corner))
+    for view in (compiled, canonical(b, metal)):
+        dfm = check_dfm(b, view)
+        assert dfm.verdict == Verdict.VERIFIED
+        assert abs(dfm.min_observed_edge_clearance_nm - (5 - hypot(3.2, 3.2)) * MM) < 1000
+        fact = check_insulation(b, view)
+        assert fact.verdict == Verdict.VERIFIED
+        assert abs(fact.measurements[0].measured_creepage_25d_nm - creep * MM) < 1000
 
 
 def drill(i, x=0, y=0, **changes):
@@ -708,6 +845,8 @@ FOUR = ir.StackupSpec(
 def test_buried_same_layer_dti_only(gap, expected):
     m = safety([(4, 1, box(-1, -1, 0, 1)), (4, 2, box(gap, -1, 1, 1))], stackup=FOUR, dti=0.1)
     assert m.measured_dti_nm == round(gap * MM)
+    assert m.clearance_margin_nm is m.creepage_margin_nm is None
+    assert m.dti_margin_nm == round(gap * MM) - 100_000
     assert m.passed == expected
 
 
