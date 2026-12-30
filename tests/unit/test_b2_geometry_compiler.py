@@ -32,7 +32,7 @@ from geometry_compiler.lowerer import (
 )
 from schemas.board_ir import BoardIR, CopperPrimitive, DrillHole, PadSpec, PointNm, dumps_canonical_board_ir
 from schemas.canonical_board import IntPolygonNm
-from schemas.errors import AssumptionViolation, CandidateViolation, InfraViolation
+from schemas.errors import AssumptionViolation, CandidateViolation, HypothesisId, InfraViolation
 
 MM = 1_000_000
 
@@ -216,7 +216,10 @@ def test_pth_closed_set_before_cut(gap):
         ],
         [drill(kind="pth_pad", pad_diameter_nm=0)],
     )
-    canonical = compile_board_bytes(dumps_canonical_board_ir(board))[1]
+    # The drill removes the layer-3 copper entirely, losing its pre-drill short.
+    _, canonical = compile_board_bytes(dumps_canonical_board_ir(board), require_dc_witness=False)
+    assert canonical.solver_views.dc_view.witness.shorts_delta == -1
+    assert canonical.solver_views.dc_view.witness.passed is False
     fab = canonical.exact_fab_view
     assert [h.layer_id for h in fab.pre_drill_pth_shorts] == ([3, 1] if gap <= 0 else [3])
     assert not fab.post_drill_copper[-1].polygons
@@ -437,14 +440,14 @@ def test_roundrect_rejects_oversize_radius():
         compile_fixture(pads=[spec])
 
 
-def test_decode_strict_limits_and_token():
+def test_decode_strict_limits():
     raw = dumps_canonical_board_ir(example())
     start = perf_counter()
-    board, token = decode_board_ir(raw, require_canonical_bytes=True)
+    board = decode_board_ir(raw, require_canonical_bytes=True)
     elapsed = perf_counter() - start
     print(f"BoardIR {len(raw)} bytes {sha256(raw).hexdigest()} decode {elapsed * 1000:.6f} ms")
     assert elapsed < 0.2
-    assert token.canonical_sha256 == sha256(raw).hexdigest()
+    assert board == example()
     missing = json.loads(raw)
     missing["voltage_domains"]["domains"] = []
     for bad in (
@@ -456,14 +459,22 @@ def test_decode_strict_limits_and_token():
             decode_board_ir(bad)
     with pytest.raises(AssumptionViolation, match="H-08"):
         decode_board_ir(json.dumps(missing))
-    with pytest.raises(AssumptionViolation, match="H-04"):
-        decode_board_ir(raw + b" ", require_canonical_bytes=True)
-    for cap in ("max_bytes", "max_vias", "max_primitives"):
-        with pytest.raises(CandidateViolation, match="CV-COMPLEXITY"):
-            decode_board_ir(raw, **{cap: 0})
-    board.copper.clear()
-    with pytest.raises(AssumptionViolation, match="H-04"):
-        compile_board(board, token)
+    for decode in (decode_board_ir, compile_board_bytes):
+        with pytest.raises(AssumptionViolation, match="H-04"):
+            decode(raw + b" ", require_canonical_bytes=True)
+        for cap in ("max_bytes", "max_vias", "max_primitives"):
+            with pytest.raises(CandidateViolation, match="CV-COMPLEXITY"):
+                decode(raw, **{cap: 0})
+
+
+def test_compile_hashes_current_canonical_board():
+    raw = dumps_canonical_board_ir(example())
+    board, canonical = compile_board_bytes(raw + b" ")
+    assert canonical.board_ir_sha256 == sha256(raw).hexdigest()
+    board.copper.reverse()
+    updated = compile_board(board)
+    assert updated.board_ir_sha256 == sha256(dumps_canonical_board_ir(board)).hexdigest()
+    assert updated.board_ir_sha256 != canonical.board_ir_sha256
 
 
 def test_png_html(tmp_path):
@@ -489,6 +500,20 @@ def test_complex_disagreement_fails(monkeypatch):
     monkeypatch.setattr(topology, "_adjacency", lambda *args: ([], [], set()))
     with pytest.raises(AssumptionViolation, match="H-05"):
         compile_fixture([fill(1, 1, rect(0, 0, MM, MM))])
+
+
+@pytest.mark.parametrize("change", [{"shorts_delta": 1}, {"passed": False}])
+def test_dc_witness_checks_both_fields_independently(monkeypatch, change):
+    reconstruct = topology.reconstruct
+
+    def altered_witness(*args, **kwargs):
+        graph, dc = reconstruct(*args, **kwargs)
+        witness = dc.witness.model_copy(update=change)
+        return graph, dc.model_copy(update={"witness": witness})
+
+    monkeypatch.setattr(topology, "reconstruct", altered_witness)
+    with pytest.raises(AssumptionViolation, match="H-05.*Canonical geometry failed its topology witness"):
+        compile_board(example())
 
 
 def test_signed_short_loss(monkeypatch):
@@ -528,7 +553,11 @@ def test_slot_wall_contact(plated):
     slot = drill(
         kind="slot_pth" if plated else "slot_npth", slot_outline=rect(4500000, 3850000, 5500000, 4150000)
     )
-    result = compile_fixture([fill(1, 2, rect(4500000, 3900000, 4600000, 4 * MM))], [slot])
+    board = fixture([fill(1, 2, rect(4500000, 3900000, 4600000, 4 * MM))], [slot])
+    _, result = compile_board_bytes(dumps_canonical_board_ir(board), require_dc_witness=not plated)
+    witness = result.solver_views.dc_view.witness
+    assert witness.shorts_delta == (-1 if plated else 0)
+    assert witness.passed == (not plated)
     hits = result.exact_fab_view.pre_drill_pth_shorts
     vias = result.solver_views.dc_view.via_barrels
     assert len(vias) == len(hits) == int(plated)
@@ -672,10 +701,10 @@ def test_dense_1000_vias(isolated):
 def test_decode_large_2000():
     data = dense_board(2000, 1250)
     start = perf_counter()
-    board, token = decode_board_ir(data, require_canonical_bytes=True)
+    board = decode_board_ir(data, require_canonical_bytes=True)
     elapsed = perf_counter() - start
     print(f"2000 via decode {elapsed * 1000:.6f}ms {len(data)} bytes {sha256(data).hexdigest()}")
-    assert len(board.drills) == 2000 and token.byte_length == len(data) >= 3000000
+    assert len(board.drills) == 2000 and len(data) >= 3000000
     assert elapsed < 0.2
 
 
@@ -772,12 +801,20 @@ def test_pre_drill_dedup_and_sagitta_bridge():
     # Both corners lie inside the analytic disc but outside its 48-gon.
     a = fill(1, 2, rect(5149650, 4009800, 6 * MM, 4010200))
     b = fill(2, 2, rect(5149650, 3989800, 6 * MM, 3990200))
-    c = compile_fixture([a, b], [drill(kind="pth_pad", pad_diameter_nm=0)])
+    board = fixture([a, b], [drill(kind="pth_pad", pad_diameter_nm=0)])
+    raw = dumps_canonical_board_ir(board)
+    with pytest.raises(AssumptionViolation, match="Canonical geometry failed its topology witness") as exc:
+        compile_board_bytes(raw)
+    assert exc.value.hypothesis_id == HypothesisId.H05
+    with pytest.raises(AssumptionViolation, match="H-05"):
+        compile_board(board)
+    _, c = compile_board_bytes(raw, require_dc_witness=False)
+    assert compile_board(board, require_dc_witness=False) == c
     assert len(c.exact_fab_view.pre_drill_pth_shorts) == 1
     assert c.topology.cw_h1_witness.betti_0_components == 1
     assert c.topology.components[0].net_ids_present == [1, 2]
     assert c.solver_views.dc_view.witness.shorts_delta == -1
-    assert not c.solver_views.dc_view.witness.passed
+    assert c.solver_views.dc_view.witness.passed is False
 
 
 def test_pinch_hole():
@@ -1252,6 +1289,13 @@ def test_predicate_precision_limit(x, kind):
         )
     with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
         compile_board_bytes(dumps_canonical_board_ir(board))
+
+
+def test_excessive_arc_sweep_preserves_complexity_error():
+    radius = 2**50
+    arc = track(1, (-radius, 0), (radius, 0), mid=(0, radius))
+    with pytest.raises(CandidateViolation, match="CV-COMPLEXITY.*Excessive arc sweep"):
+        primitive_polygons(arc)
 
 
 def test_sub_grid_facet_at_bore_corner():
