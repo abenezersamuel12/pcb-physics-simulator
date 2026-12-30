@@ -1,18 +1,18 @@
 """Exact fabrication geometry and spatially indexed DFM checks."""
 
 from collections import defaultdict
-from math import cos, hypot, inf, ldexp, pi, radians, sin
+from math import cos, hypot, inf, isfinite, ldexp, pi, sqrt
 
 from shapely import GeometryCollection, LineString, Point, Polygon, STRtree
-from shapely import box, get_parts, get_rings, polygons, prepare, union_all
+from shapely import box, get_parts, get_rings, maximum_inscribed_circle, polygons, prepare, union_all
 from shapely.affinity import rotate, translate
 
+from common_primitives.outline import check_precision, expanded_outline
+from common_primitives.pads import pad_shapely_nm
 from schemas.board_ir import BoardIR
 from schemas.build_facts import DfmFact, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
 from schemas.errors import CandidateViolation, CandidateViolationCode as CV, Verdict
-
-from .outline import expanded_outline
 
 
 def coords(points):
@@ -27,42 +27,25 @@ def rounded_buffer(shape, radius, *, launch):
     return shape.buffer(radius, quad_segs=q)
 
 
-def _roundrect(pad, x, y, r):
-    """Match B2's ten chords per quadrant and snap after rotation, before translation."""
-    theta = radians((pad.rotation_mdeg % 360000) / 1000)
-    c, s = cos(theta), sin(theta)
-    vertices = []
-    for k, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
-        for j in range(11 if r else 1):
-            angle = (k + j / 10) * pi / 2
-            dx, dy = sx * (x - r) + r * cos(angle), sy * (y - r) + r * sin(angle)
-            vertices.append(
-                (pad.center.x_nm + round(dx * c - dy * s), pad.center.y_nm + round(dx * s + dy * c))
-            )
-    return Polygon(list(dict.fromkeys(vertices)))
-
-
 def pad_geometry(pad, *, launch=False):
+    if not launch or pad.polygon or pad.shape == "polygon":
+        return pad_shapely_nm(pad)
+
+    # RF exemptions must cover the analytic pad between snapped fab vertices.
     x, y = pad.width_nm / 2, pad.height_nm / 2
-    if pad.shape == "roundrect":
+    if pad.shape in ("circle", "oval"):
+        if pad.shape == "circle" and x != y:
+            raise CandidateViolation(CV.CV_SCHEMA, "Circle pad has unequal diameters")
+        r = min(x, y)
+        shape = rounded_buffer(LineString([(r - x, r - y), (x - r, y - r)]), r, launch=True)
+    elif pad.shape == "rect":
+        shape = box(-x - 1, -y - 1, x + 1, y + 1)
+    else:  # roundrect
         r = min(x, y) / 2 if pad.corner_radius_nm is None else pad.corner_radius_nm
         if not 0 <= r <= min(x, y):
             raise CandidateViolation(CV.CV_SCHEMA, f"Invalid corner_radius_nm for pad {pad.pad_id}")
-        if not launch and not pad.polygon:
-            return _roundrect(pad, x, y, r)
-    if pad.polygon:
-        return Polygon(coords(pad.polygon))
-    if pad.shape in ("circle", "oval"):
-        r = min(x, y)
-        shape = rounded_buffer(LineString([(r - x, r - y), (x - r, y - r)]), r, launch=launch)
-    elif pad.shape == "rect":
-        margin = int(launch)
-        shape = box(-x - margin, -y - margin, x + margin, y + margin)
-    elif pad.shape == "roundrect":
         core = box(r - x, r - y, x - r, y - r).convex_hull
         shape = rounded_buffer(core, r, launch=True)
-    else:
-        return Polygon()
     return translate(rotate(shape, pad.rotation_mdeg / 1000, origin=(0, 0)), pad.center.x_nm, pad.center.y_nm)
 
 
@@ -82,6 +65,91 @@ def substrate(outline, slots):
     base = Polygon(coords(outline.outer_ring))
     voids = [Polygon(coords(c)) for c in outline.cutouts] + list(slots)
     return base.difference(union_all(voids)) if voids else base
+
+
+def _slot_polygon(slot):
+    check_precision(slot.polygon)
+    polygon = Polygon(coords(slot.polygon)) if len(slot.polygon) >= 3 else None
+    if polygon is None or not polygon.is_valid or polygon.area <= 0:
+        raise CandidateViolation(
+            CV.CV_SCHEMA, f"Milled slot {slot.slot_id} polygon must be a simple polygon with positive area"
+        )
+    return polygon
+
+
+def _opposite_wall_distance(vertex, neighbors, start, end):
+    """Clip a wall to the inward normal cone of a reflex vertex."""
+    x, y = vertex
+    ax, ay = start[0] - x, start[1] - y
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    lo, hi = 0.0, 1.0
+    # At a concave corner the inward offset is a circular arc. Its radii
+    # project backwards onto BOTH incident edges. Include the limiting
+    # normals: these run directly across the arms of an L or a T.
+    for u, v in neighbors:
+        dot = ax * (u - x) + ay * (v - y)
+        slope = dx * (u - x) + dy * (v - y)
+        if slope > 0:
+            hi = min(hi, -dot / slope)
+        elif slope < 0:
+            lo = max(lo, -dot / slope)
+        elif dot > 0:
+            return inf
+    if lo > hi:
+        return inf
+    t = min(hi, max(lo, -(ax * dx + ay * dy) / (dx * dx + dy * dy)))
+    return hypot(ax + t * dx, ay + t * dy)
+
+
+def _slot_width(slot, polygon, required):
+    diameter = 2 * maximum_inscribed_circle(polygon, tolerance=0.1).length
+    width = min(slot.width_nm, round(diameter))
+    # The widest disk can sit in a pocket or junction. Look for earlier
+    # collisions of opposing walls under erosion, excluding convex tips.
+    ring = polygon.simplify(0).exterior
+    vertices = list(ring.coords)[:-1]
+    n = len(vertices)
+    ccw = ring.is_ccw
+    corners = []
+    for i, (x, y) in enumerate(vertices):
+        a, b = vertices[i - 1], vertices[(i + 1) % n]
+        cross = (a[0] - x) * (b[1] - y) - (a[1] - y) * (b[0] - x)
+        if cross and (cross > 0) == ccw:
+            corners.append(i)
+    if not corners:
+        return width
+
+    walls = STRtree([LineString([vertices[j - 1], p]) for j, p in enumerate(vertices)])
+    for i in corners:
+        neighbors = vertices[i - 1], vertices[(i + 1) % n]
+        for j in walls.query(Point(vertices[i]), predicate="dwithin", distance=min(width, required)):
+            if j == i or j == (i + 1) % n:
+                continue
+            gap = _opposite_wall_distance(vertices[i], neighbors, vertices[j - 1], vertices[j])
+            if gap < width:
+                width = round(gap)
+
+    if width < required:
+        return width
+
+    # Erode to cutter centers, allowing half a nanometre for width rounding.
+    r = (required - 0.5) / 2.0
+    q = 32
+    core = polygon.buffer(-r, quad_segs=q)
+    if core.is_empty:
+        return width
+
+    # A square corner is sqrt(2) radii from the nearest center. Circumscribe
+    # that envelope between buffer vertices and allow 2 nm for snapped walls.
+    reach = r * sqrt(2) / cos(pi / (4 * q)) + 2.0
+    far = polygon.difference(core.buffer(reach, quad_segs=q))
+    if not far.is_empty and far.area > 0:
+        for part in get_parts(far):
+            if isinstance(part, Polygon) and part.area > 0:
+                part_diam = 2 * maximum_inscribed_circle(part, tolerance=0.1).length
+                if isfinite(part_diam):
+                    width = min(width, required - 1, round(part_diam))
+    return width
 
 
 def _minimum_gap(shapes, nets):
@@ -414,13 +482,13 @@ def check_dfm(board: BoardIR, canonical: CanonicalBoard) -> DfmFact:
     view = canonical.exact_fab_view
     violations = []
 
-    def report(rule, value=None, required=None, **ids):
+    def report(rule, value=None, required=None, *, subject=None, **ids):
         violations.append(
             ViolationRecord(
                 code=CV.CV_DFM,
                 rule_id=rule,
                 severity="fatal",
-                message=f"{rules.deck_id} failed {rule} for {ids}",
+                message=f"{rules.deck_id} failed {rule} for {subject or ids}",
                 measured_nm=None if value is None else round(value),
                 required_nm=required,
                 **ids,
@@ -440,7 +508,21 @@ def check_dfm(board: BoardIR, canonical: CanonicalBoard) -> DfmFact:
                 )
 
     outline = view.outline
-    base = substrate(outline, [Polygon(coords(s.polygon)) for s in outline.milled_slots])
+    slots = outline.milled_slots
+    polygons = [_slot_polygon(slot) for slot in slots]
+    if slots != board.outline.milled_slots:
+        raise CandidateViolation(CV.CV_SCHEMA, "Milled slots disagree between board and exact fab view")
+    for slot, polygon in zip(slots, polygons):
+        width = _slot_width(slot, polygon, rules.min_slot_groove_width_nm)
+        if width < rules.min_slot_groove_width_nm:
+            report(
+                "min_slot_groove_width",
+                width,
+                rules.min_slot_groove_width_nm,
+                subject=f"milled slot {slot.slot_id}",
+            )
+
+    base = substrate(outline, polygons)
     prepare(base)
     boundary = base.boundary
     layers = defaultdict(list)

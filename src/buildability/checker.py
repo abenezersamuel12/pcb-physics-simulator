@@ -6,7 +6,6 @@ from schemas.board_ir import BoardIR, dumps_canonical_board_ir
 from schemas.build_facts import BuildFacts
 from schemas.canonical_board import CanonicalBoard
 from schemas.errors import AssumptionViolation, HypothesisId, SkipReason, Verdict
-from schemas.tokens import VerifiedBuildFacts
 
 from .connectivity import check_connectivity
 from .dfm_checker import check_dfm
@@ -39,7 +38,6 @@ def check_buildability(board: BoardIR, canonical: CanonicalBoard) -> BuildFacts:
     return BuildFacts(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
-        build_token=VerifiedBuildFacts(),
         connectivity=connectivity,
         insulation=insulation,
         dfm=dfm,

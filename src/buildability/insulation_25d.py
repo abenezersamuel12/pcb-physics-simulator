@@ -11,6 +11,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 from shapely import Point, Polygon, maximum_inscribed_circle
 
+from common_primitives.outline import expanded_outline
 from schemas.board_ir import BoardIR
 from schemas.build_facts import InsulationFact, InsulationMeasurement, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
@@ -23,7 +24,6 @@ from schemas.errors import (
 )
 
 from .dfm_checker import coords, copper_polygons, floating_parts
-from .outline import expanded_outline
 
 GRID = 1.0  # nm, for incidence predicates only. Never move the substrate or round a length.
 SELV_LIMIT_MV = 60_000

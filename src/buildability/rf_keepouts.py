@@ -1,11 +1,11 @@
 """Layer-specific keepouts, local launch exemptions and reference-plane coverage."""
 
 from collections import defaultdict
-from math import atan2, ceil, cos, hypot, sin, sqrt, tau
 
 from shapely import LineString, Point, Polygon, STRtree, union_all
 
-from schemas.board_ir import BoardIR
+from common_primitives.outline import arc_points
+from schemas.board_ir import ArcSegmentNm, BoardIR
 from schemas.build_facts import RfKeepoutFact, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
 from schemas.errors import CandidateViolation, CandidateViolationCode as CV, Verdict
@@ -14,23 +14,9 @@ from .dfm_checker import coords, copper_polygons, pad_geometry, rounded_buffer
 
 
 def _arc_path(start, mid, end):
-    """Sample the owner centreline with at most 0.25 nm sagitta."""
-    (x, y), (mx, my), (ex, ey) = coords([start, mid, end])
-    u, v = mx - x, my - y
-    w, h = ex - x, ey - y
-    det = 2 * (u * h - v * w)
-    if det == 0:
-        return LineString(coords([start, end]))
-    dx = ((u * u + v * v) * h - (w * w + h * h) * v) / det
-    dy = ((w * w + h * h) * u - (u * u + v * v) * w) / det
-    r = hypot(dx, dy)
-    angle = atan2(-dy, -dx)
-    sweep = (atan2(h - dy, w - dx) - angle) % tau
-    if (atan2(v - dy, u - dx) - angle) % tau > sweep:
-        sweep -= tau
-    count = max(1, ceil(abs(sweep) * sqrt(r / 2)))
-    angles = (angle + sweep * i / count for i in range(count + 1))
-    return LineString((x + dx + r * cos(a), y + dy + r * sin(a)) for a in angles)
+    """Limit chord error to 0.25 nm before snapping to the fabrication grid."""
+    pts = arc_points(ArcSegmentNm(start=start, mid=mid, end=end), sagitta_nm=0.25)
+    return LineString(coords(pts))
 
 
 def _stroke(path, r):
