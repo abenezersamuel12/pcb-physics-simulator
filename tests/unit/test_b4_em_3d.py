@@ -315,6 +315,34 @@ def test_bad_crop(points, halo):
         compute_roi_crop_box(coupon()[0], target_points_nm=points, halo_nm=halo, trigger_reason="test")
 
 
+@pytest.mark.parametrize("radius", [None, 0, 75_123, 300_000])
+def test_roundrect_footprint_matches_fab_dfm_and_thermal(radius):
+    from buildability.dfm_checker import pad_geometry
+    from field_extractor import thermal_2d
+    from geometry_compiler.lowerer import pad_polygon
+    from shapely.affinity import scale
+
+    template = coupon()[0].components[0].pads[0]
+    pad = template.model_copy(
+        update=dict(shape="roundrect", height_nm=600_000, corner_radius_nm=radius, rotation_mdeg=31000)
+    )
+    footprint = roi.pad_footprint(pad)
+    assert footprint.equals(roi.polygon(pad_polygon(pad)))
+    assert footprint.equals(pad_geometry(pad))
+    # Thermal uses 16 facets per quadrant vs. 10 on fab copper. Bound the
+    # difference by the coarser chord's sagitta plus 1 nm for grid snapping.
+    thermal = scale(thermal_2d._pad(pad), MM, MM, origin=(0, 0))
+    effective_radius = min(pad.width_nm, pad.height_nm) / 4 if radius is None else radius
+    assert footprint.hausdorff_distance(thermal) <= effective_radius * (1 - math.cos(math.pi / 40)) + 1
+
+
+def test_roundrect_footprint_rejects_oversize_radius():
+    template = coupon()[0].components[0].pads[0]
+    pad = template.model_copy(update=dict(shape="roundrect", corner_radius_nm=500_001))
+    with pytest.raises(AssumptionViolation):
+        roi.pad_footprint(pad)
+
+
 @pytest.mark.parametrize("h,er", [(0.2, 4.3), (0.254, 3.48), (0.76, 3.48)])
 @pytest.mark.parametrize("w,s", [(0.35, 0.18), (0.2, 0.1), (0.8, 0.15)])
 def test_cbcpw(h, er, w, s):
@@ -354,6 +382,7 @@ def test_plane_and_pair():
 def test_planes_and_via_mutual():
     b, k = coupon()
     (r,) = pdn.extract_pdn_ports(b, k, fidelity_mode=TWO)
+    assert r.port_decap_ids == r.plane_r_matrix_ohm == r.plane_l_matrix_h == []
     assert r.c_diff_f == pytest.approx(epsilon_0 * 4.3 * 4e-6 / 0.0002, abs=1e-19)
     assert r.l_loop_h > 0 and r.r_dc_ohm > 0 and r.impedance_error_bounds.e_dimensional >= 40
 
@@ -1609,16 +1638,16 @@ def test_unrelated_metal_is_not_a_reference(magnetic, tmp_path):
     assert attrs == ([2, 3, 4, 5] if magnetic else [2])
 
 
-def _decap_coupon():
+def _decap_coupon(centers=((3, 1), (43, 1))):
     b, k = elongated(50)
-    b.contract.pdn_ports[0].decap_component_ids.extend([3, 4])
-    for cid, x in [(3, 3), (4, 43)]:
+    for cid, (x, y) in enumerate(centers, 3):
+        b.contract.pdn_ports[0].decap_component_ids.append(cid)
         lands = [
             c.pads[0].model_copy(
                 update=dict(
                     pad_id=cid * 10 + i,
                     component_id=cid,
-                    center=point(x + offset, 1),
+                    center=point(x + offset, y),
                     layer_ids=[1],
                     width_nm=300000,
                     height_nm=300000,
@@ -1628,7 +1657,7 @@ def _decap_coupon():
         ]
         b.components.append(
             b.components[0].model_copy(
-                update=dict(component_id=cid, refdes=f"C{cid}", pads=lands, center=point(x, 1))
+                update=dict(component_id=cid, refdes=f"C{cid}", pads=lands, center=point(x, y))
             )
         )
         for p in lands:
@@ -1649,6 +1678,205 @@ def _decap_coupon():
     return b, k
 
 
+def _coupon_resistances(distance_mm):
+    # Two 35 um foils and one active return barrel. The supply is on the top foil.
+    rho = 17_240e-12
+    squares = (math.log1p(distance_mm / 0.15) + math.log1p(distance_mm * math.sqrt(math.pi))) / (2 * math.pi)
+    sheet = 2 * rho / 35e-6 * squares
+    barrel = rho * 235e-6 / (math.pi * ((50e-6) ** 2 - (25e-6) ** 2))
+    return sheet, barrel
+
+
+@pytest.mark.parametrize("ohms", [7.0, 10.0])
+def test_plane_matrix_accepts_rank_one_at_ohm_scale(ohms):
+    matrix = pdn._plane_matrix(np.ones((10, 10)), [ohms] * 10)
+    np.testing.assert_array_equal(matrix, np.full((10, 10), ohms))
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_plane_matrix_rejects_nonfinite_inputs(bad):
+    with pytest.raises(AssumptionViolation, match="H-10"):
+        pdn._plane_matrix(np.ones((3, 3)), [1.0, bad, 1.0])
+    with pytest.raises(AssumptionViolation, match="H-10"):
+        pdn._plane_matrix(np.array([[1.0, bad], [bad, 1.0]]), [1.0, 1.0])
+    with pytest.raises(AssumptionViolation, match="H-10"):
+        pdn._plane_matrix(np.ones((2, 2)), [1.0, 1.0], total_diagonal=[1.0, bad])
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.000001])
+def test_plane_matrix_rejects_out_of_range_coupling(value):
+    with pytest.raises(AssumptionViolation, match="H-10.*Out-of-range plane coupling"):
+        pdn._plane_matrix([[1, value], [value, 1]], [1e-10, 0.0])
+
+
+def test_plane_matrix_rejects_indefinite_coupling_even_on_a_zero_path():
+    coupling = [[1, 0, 1], [0, 1, 1], [1, 1, 1]]
+    with pytest.raises(AssumptionViolation, match="H-10.*Indefinite plane coupling"):
+        pdn._plane_matrix(coupling, [1e-10, 1e-10, 0.0])
+
+
+def test_plane_matrix_rejects_asymmetry():
+    with pytest.raises(AssumptionViolation, match="H-10.*Asymmetric plane coupling"):
+        pdn._plane_matrix([[1, 0.2], [0.3, 1]], [1, 1])
+
+
+def test_plane_matrix_rejects_negative_spreading():
+    with pytest.raises(AssumptionViolation, match="H-10.*Negative plane spreading diagonal"):
+        pdn._plane_matrix(np.eye(2), [-1, -1], total_diagonal=[1, 1])
+
+
+@pytest.mark.parametrize("coupling", [np.eye(2), np.ones((2, 2))])
+def test_plane_matrix_checks_final_diagonal_at_small_scale(coupling):
+    # Even a PSD result cannot justify subtracting a private barrel resistance.
+    with pytest.raises(AssumptionViolation, match="H-10"):
+        pdn._plane_matrix(coupling, [1e-10, 1e-10], total_diagonal=[1e-10, 1e-10 - 1e-16])
+
+
+def test_decap_plane_matrices():
+    # Duplicate, opposite, perpendicular, centered and unequal-length paths.
+    centers = [(1.5, 1), (1.5, 1), (0.5, 1), (1, 1.5), (1, 1), (43, 1.4)]
+    b, k = _decap_coupon(centers)
+    b.contract.pdn_ports[0].decap_component_ids.reverse()
+    row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+    assert row.port_decap_ids == [3, 4, 5, 6, 7, 8]
+    # Two half-mm paths at right angles, with 1 mm² IC contacts.
+    diameter = 2 / math.sqrt(math.pi)
+    perpendicular = math.log((diameter + 1) / (diameter + math.hypot(0.5, 0.5))) / math.log1p(1 / diameter)
+    sheet_r, via_r = _coupon_resistances(0.5)
+    assert row.decap_spreading_resistance_ohm[3] == pytest.approx(sheet_r + via_r, rel=1e-12)
+    for values, estimates, private in (
+        (row.plane_l_matrix_h, row.decap_spreading_inductance_h, 0),
+        (row.plane_r_matrix_ohm, row.decap_spreading_resistance_ohm, via_r),
+    ):
+        matrix = np.asarray(values)
+        assert matrix.shape == (len(centers), len(centers))
+        assert np.array_equal(matrix, matrix.T)
+        assert np.linalg.eigvalsh(matrix).min() >= -1e-14 * np.trace(matrix)
+        assert matrix.diagonal().tolist() == [estimates[cid] for cid in row.port_decap_ids]
+        shared = matrix.diagonal() - private
+        assert matrix[0, 1] == pytest.approx(shared[0], rel=1e-12, abs=0)
+        assert matrix[0, 2] == 0
+        assert matrix[0, 3] == pytest.approx(perpendicular * min(shared[0], shared[3]), rel=1e-12, abs=0)
+    assert row.plane_r_matrix_ohm[0][1] == pytest.approx(sheet_r, rel=1e-12)
+    before = row.model_dump()
+    b.contract.pdn_ports[0].decap_component_ids.reverse()
+    assert pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0].model_dump() == before
+
+
+def test_wider_private_via_changes_only_its_own_resistance_diagonal():
+    b, k = _decap_coupon([(3, 1), (6, 1), (9, 1)])
+
+    def matrix():
+        row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+        return np.asarray(row.plane_r_matrix_ohm)
+
+    before = matrix()
+    via = b.drills[3]
+    assert via.component_id == 4 and via.net_id == 2
+    b.drills[3] = via.model_copy(update={"drill_diameter_nm": 200000})
+    after = matrix()
+    assert after[1, 1] < before[1, 1]
+    assert np.argwhere(before.view(np.uint64) != after.view(np.uint64)).tolist() == [[1, 1]]
+
+
+def test_coincident_direct_and_high_resistance_decap_obey_passive_bound():
+    b, k = _decap_coupon([(3, 1)] * 2)
+    # Land C3 directly on both planes, leaving only C4's narrow return via active.
+    lands = b.components[2].pads
+    lands[1] = lands[1].model_copy(update={"layer_ids": [2]})
+    b.drills[:] = [b.drills[-1].model_copy(update={"drill_diameter_nm": 60000})]
+    row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+    plane_r = np.asarray(row.plane_r_matrix_ohm)
+    assert plane_r[0, 0] == pytest.approx(_coupon_resistances(2)[0], rel=1e-12)
+    assert plane_r[1, 1] > plane_r[0, 0]
+    assert 0 < plane_r[0, 1] <= min(plane_r[0, 0], plane_r[1, 1])
+
+
+def _coincident_decaps(top, bottom, *, rotate=False, via_sides=()):
+    # Synthetic (pitch, pad width, pad height) in mm, centered 2 mm east of the IC.
+    sizes = {
+        "1206": (2.6, 1.0, 1.6),
+        "0805": (1.8, 0.8, 1.2),
+        "0402": (0.8, 0.4, 0.5),
+        "0201": (0.5, 0.25, 0.3),
+    }
+    b, k = _decap_coupon([(3, 1)] * 2)
+    drills = {v.drill_id: v for v in b.drills}
+    b.drills.clear()
+    for index, (side, package) in enumerate((("top", top), ("bottom", bottom)), 2):
+        pitch, width, height = sizes[package]
+        angle = 90000 if rotate and side == "bottom" else 0
+        comp = b.components[index].model_copy(update=dict(side=side, part_id=package, rotation_mdeg=angle))
+        b.components[index] = comp
+        for i, pad in enumerate(comp.pads):
+            offset = (i - 0.5) * pitch
+            center = point(3, 1 + offset) if angle else point(3 + offset, 1)
+            # Direct contacts land on their net's plane. A surface launch needs one barrel.
+            layer = (1 if side == "top" else 2) if side in via_sides else pad.net_id
+            comp.pads[i] = pad.model_copy(
+                update=dict(
+                    center=center,
+                    layer_ids=[layer],
+                    rotation_mdeg=angle,
+                    width_nm=round(width * MM),
+                    height_nm=round(height * MM),
+                )
+            )
+            if layer != pad.net_id:
+                b.drills.append(
+                    drills[pad.pad_id].model_copy(update=dict(center=center, drill_diameter_nm=60000))
+                )
+    return pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+
+
+@pytest.mark.parametrize("top,bottom", [("0805", "0402"), ("1206", "0201"), ("0402", "0402")])
+@pytest.mark.parametrize(
+    "via_sides", [(), ("bottom",), ("top", "bottom")], ids=["direct", "one-via", "two-vias"]
+)
+def test_coincident_decaps_with_unequal_spreading(top, bottom, via_sides):
+    row = _coincident_decaps(top, bottom, rotate=top == bottom, via_sides=via_sides)
+    assert row.port_decap_ids == [3, 4]
+    direct = _coincident_decaps(top, bottom, rotate=top == bottom) if via_sides else row
+    for side, cid in zip(("top", "bottom"), row.port_decap_ids):
+        sheet = direct.decap_spreading_resistance_ohm[cid]
+        total = row.decap_spreading_resistance_ohm[cid]
+        assert total > 2 * sheet if side in via_sides else total == sheet
+    for values, estimates, shared in (
+        (row.plane_l_matrix_h, row.decap_spreading_inductance_h, direct.plane_l_matrix_h[0][0]),
+        (row.plane_r_matrix_ohm, row.decap_spreading_resistance_ohm, direct.plane_r_matrix_ohm[0][0]),
+    ):
+        matrix = np.asarray(values)
+        diag = matrix.diagonal()
+        assert diag.tolist() == [estimates[cid] for cid in row.port_decap_ids]
+        assert 0 < diag[0] < diag[1]
+        assert np.array_equal(matrix, matrix.T)
+        assert np.all((0 <= matrix) & (matrix <= np.minimum.outer(diag, diag)))
+        assert matrix[0, 1] == shared
+        eps = diag.min() * 1e-12
+        currents = np.linalg.solve(matrix + eps * np.eye(2), np.ones(2))
+        assert np.all(currents >= 0)
+        equivalent = 1 / currents.sum()
+        if shared < diag.min():
+            # Two private barrels act in parallel above the shared sheet resistance.
+            assert shared < equivalent < diag.min()
+        else:
+            assert equivalent >= diag.min()
+
+
+def test_bunched_decaps_share_plane_but_not_mounting_inductance():
+    b, k = _decap_coupon([(3, 1)] * 10)
+    row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
+    mounting = [row.decap_mounting_inductance_h[cid] for cid in row.port_decap_ids]
+    total = np.asarray(row.plane_l_matrix_h) + np.diag(mounting)
+    equivalent = 1 / np.linalg.solve(total, np.ones(10)).sum()
+    expected = row.decap_spreading_inductance_h[3] + mounting[0] / 10
+    assert equivalent == pytest.approx(expected, rel=1e-12, abs=0)
+    sheet_r, via_r = _coupon_resistances(2)
+    plane_r = np.asarray(row.plane_r_matrix_ohm)
+    equivalent_r = 1 / np.linalg.solve(plane_r, np.ones(10)).sum()
+    assert equivalent_r == pytest.approx(sheet_r + via_r / 10, rel=1e-12, abs=0)
+
+
 @pytest.mark.parametrize("offset", [0.8, 42])
 def test_direct_plane_decap_ignores_unrelated_vcc_via(offset):
     b, k = _decap_coupon()
@@ -1660,6 +1888,9 @@ def test_direct_plane_decap_ignores_unrelated_vcc_via(offset):
     b.drills.append(unrelated)
     row = pdn.extract_pdn_ports(*revised_coupon(b, k), fidelity_mode=TWO)[0]
     assert row.decap_mounting_inductance_h[3] == pytest.approx(0.22e-9, abs=0.01e-9)
+    assert row.port_decap_ids == [3]
+    assert row.plane_l_matrix_h == [[row.decap_spreading_inductance_h[3]]]
+    assert row.plane_r_matrix_ohm == [[row.decap_spreading_resistance_ohm[3]]]
     assert row.decap_mounting_inductance_h == baseline.decap_mounting_inductance_h
     assert row.decap_spreading_resistance_ohm == baseline.decap_spreading_resistance_ohm
 

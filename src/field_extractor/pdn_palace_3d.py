@@ -157,11 +157,70 @@ def _plates(board, metal, nets, pads, layers):
     return cap, loop, resistance
 
 
+def _port_center(pads):
+    """Midpoint of the selected supply and return contacts, in nm."""
+    return np.mean([_point(pad) for pad in pads], axis=0)
+
+
+def _plane_coupling(offsets, ic_radius):
+    """Unit-diagonal logarithmic Gram matrix for paths from the IC to each decap.
+
+    For r_i = |p_i - p_0| and a = 2 * IC radius, the kernel is
+    log((a + r_i + r_j) / (a + d_ij)). It integrates the Schur complement
+    exp(-t d_ij) - exp(-t r_i) exp(-t r_j) of the 2D exponential kernel at
+    p_0 with positive weight exp(-a t) / t. Thus it is PSD, including when
+    opposite paths share nothing (d_ij = r_i + r_j).
+    """
+    xy = np.asarray(offsets)
+    radii = np.linalg.norm(xy, axis=1)
+    distances = np.linalg.norm(xy[:, None] - xy[None, :], axis=2)
+    shared = np.maximum(0, np.add.outer(radii, radii) - distances)
+    gram = np.log1p(shared / (2 * ic_radius + distances))
+    norms = np.sqrt(np.outer(gram.diagonal(), gram.diagonal()))
+    # Centered ports can still have finite pad pitch. They share only with
+    # each other, forming a separate all-ones block at zero radial distance.
+    coupling = np.divide(gram, norms, out=np.zeros_like(gram), where=norms > 0)
+    coupling[distances == 0] = 1.0
+    # Enforce bitwise reciprocity even if vectorized log1p rounds differently.
+    return (coupling + coupling.T) * 0.5
+
+
+def _plane_matrix(coupling, diagonal, *, total_diagonal=None):
+    """Couple only the sheet terms, then restore exact totals including private barrels."""
+    diag = np.asarray(diagonal, dtype=float)
+    coupling = np.asarray(coupling, dtype=float)
+    _check(np.isfinite(coupling).all() and np.isfinite(diag).all(), "Non-finite plane matrix input")
+    _check(np.array_equal(coupling, coupling.T), "Asymmetric plane coupling")
+    _check(bool(np.all((coupling >= 0.0) & (coupling <= 1.0))), "Out-of-range plane coupling")
+    _check(bool(np.all(diag >= 0.0)), "Negative plane spreading diagonal")
+    total = diag
+    if total_diagonal is not None:
+        total = np.asarray(total_diagonal, dtype=float)
+        _check(np.isfinite(total).all(), "Non-finite plane total diagonal")
+        _check(bool(np.all(total >= diag)), "Plane total below spreading diagonal")
+    _check(np.linalg.eigvalsh(coupling)[0] >= -1e-14 * len(diag), "Indefinite plane coupling")
+
+    # min(d_i, d_j) is the Gram matrix of interval indicators on [0, d_i].
+    # Its Schur product with the coupling stays PSD and shares at most the shorter path.
+    matrix = coupling * np.minimum.outer(diag, diag)
+    np.fill_diagonal(matrix, total)
+    _check(np.array_equal(matrix, matrix.T), "Asymmetric plane spreading matrix")
+    _check(
+        np.linalg.eigvalsh(matrix)[0] >= -1e-14 * max(float(np.trace(matrix)), 1e-30),
+        "Indefinite plane spreading matrix",
+    )
+    return matrix.tolist()
+
+
 def _decap_paths(board, port, pads, metal, layers, notes):
     """Radial plane spreading between finite contacts plus local pad and via partial L."""
-    mounting, resistance, spreading = {}, {}, {}
+    mounting, resistance, sheet_resistance, spreading = {}, {}, {}, {}
     nets = (port.supply_net_id, port.return_net_id)
-    if port.decap_component_ids:
+    ids = sorted(port.decap_component_ids)
+    offsets = []
+    if ids:
+        origin = _port_center(pads)
+        ic_radius = min(math.sqrt(polygon(p.polygon).area / math.pi) for p in pads)
         _, paths = _plane_paths(board, metal, nets, layers)
         if paths:
             _, height, targets = max(paths, key=lambda item: item[0])
@@ -182,8 +241,9 @@ def _decap_paths(board, port, pads, metal, layers, notes):
             for foil in targets
         )
         notes.append("Decap estimates use radial plane spreading and pad, fanout and via partial L.")
+        notes.append("Plane R and L use logarithmic coupling between pad-pair midpoints relative to the IC.")
     components = {c.component_id: c for c in board.components}
-    for cid in sorted(port.decap_component_ids):
+    for cid in ids:
         _check(cid in components and cid not in mounting, f"Missing or duplicate decap {cid}")
         comp = components[cid]
         lands = []
@@ -194,6 +254,7 @@ def _decap_paths(board, port, pads, metal, layers, notes):
             _check(choices, f"No decap {cid} pad on net {net}")
             pad = min(choices, key=lambda p: (math.dist(_point(ic), _point(p)), p.pad_id))
             lands.append(pad)
+        offsets.append(_port_center(lands) - origin)
         pitch = math.dist(_point(lands[0]), _point(lands[1]))
         for net, pad, plane in zip(nets, lands, targets):
             target = plane.layer_id
@@ -231,17 +292,29 @@ def _decap_paths(board, port, pads, metal, layers, notes):
         # A finite injection radius regularizes coincident ports.
         distance = math.fsum(math.dist(_point(a), _point(b)) for a, b in zip(lands, pads)) / 2
         radius = min(min(p.width_nm, p.height_nm) for p in lands) / 2
-        ic_radius = min(math.sqrt(polygon(p.polygon).area / math.pi) for p in pads)
         squares = (math.log1p(distance / radius) + math.log1p(distance / ic_radius)) / (2 * math.pi)
         via_l, via_r = _via_pair(board, layers, vias)
         mounting[cid] = via_l + lead_l + _partial(pitch * 1e-9, radius * 1e-9)
         spreading[cid] = mu_0 * height * 1e-9 * squares
-        resistance[cid] = sheet_r * squares + via_r
+        sheet_resistance[cid] = sheet_r * squares
+        resistance[cid] = sheet_resistance[cid] + via_r
         notes.append(
             f"Decap {cid}: mean pad distance {distance:.9g} nm, active drill paths (id, pad layer, plane layer) "
             f"{[(v.drill_id, start, end) for v, start, end in vias]}, spreading R includes barrel resistance."
         )
+    plane_r, plane_l = [], []
+    if ids:
+        coupling = _plane_coupling(offsets, ic_radius)
+        plane_r = _plane_matrix(
+            coupling,
+            [sheet_resistance[cid] for cid in ids],
+            total_diagonal=[resistance[cid] for cid in ids],
+        )
+        plane_l = _plane_matrix(coupling, [spreading[cid] for cid in ids])
     return dict(
+        port_decap_ids=ids,
+        plane_r_matrix_ohm=plane_r,
+        plane_l_matrix_h=plane_l,
         decap_mounting_inductance_h=mounting,
         decap_spreading_resistance_ohm=resistance,
         decap_spreading_inductance_h=spreading,

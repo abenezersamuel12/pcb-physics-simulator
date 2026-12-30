@@ -172,6 +172,9 @@ def pad_footprint(pad):
         face = sh.Point(x, y).buffer(a, quad_segs=12)
     else:
         r = min(a, b) * {"rect": 0, "oval": 1, "roundrect": 0.5}[pad.shape]
+        if pad.shape == "roundrect" and pad.corner_radius_nm is not None:
+            r = pad.corner_radius_nm
+            _require(0 <= r <= min(a, b))
         face = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
         if r:
             face = face.convex_hull.buffer(r, quad_segs=10)
