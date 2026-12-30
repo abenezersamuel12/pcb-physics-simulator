@@ -310,7 +310,7 @@ def _visual_record(path: Path, expected_sha256: str | None):
     return record, digest
 
 
-def _visual_sheet(source, record, digest, target, pins):
+def _visual_sheet(source, record, digest, target, pins, ratings):
     """Bind each package only to its own page citations and measurements."""
     notes = []
     specs = []
@@ -324,7 +324,9 @@ def _visual_sheet(source, record, digest, target, pins):
     elif record["filename_matches_content"] is not True:
         raise ValueError("Expected boolean filename_matches_content")
     if record["is_part_datasheet"] is False:
-        notes.append("Migration guide, not a standalone datasheet")
+        if ratings:
+            raise ValueError("Thermal overrides require one resolved package")
+        notes.append(record.get("component_type") or "Not a standalone part datasheet")
     elif record["is_part_datasheet"] is not True:
         raise ValueError("Expected boolean is_part_datasheet")
     else:
@@ -335,10 +337,13 @@ def _visual_sheet(source, record, digest, target, pins):
             "pages_routed",
             "verdict",
         }
-        for package in record["packages"]:
+        selected = [
+            p for p in record["packages"] if not target or _compact(p["package_name"]) == _compact(target)
+        ]
+        if ratings and len(selected) != 1:
+            raise ValueError("Thermal overrides require one resolved package")
+        for package in selected:
             name = package["package_name"]
-            if target and _compact(name) != _compact(target):
-                continue
             if name in packages:
                 raise ValueError(f"Duplicate visual package {name}")
             citations = package["page_citations"]
@@ -351,14 +356,26 @@ def _visual_sheet(source, record, digest, target, pins):
             if pins and pins != package["pin_count"]:
                 notes.append(f"{name}: conflicting pin count")
                 verdict = Verdict.INCONCLUSIVE
+            fields = {key: package[key] for key in allowed & package.keys()}
+            method = "method_b2_hybrid_vision"
+            if ratings:
+                notes.append(f"{name}: explicit thermal metadata for {sorted(ratings)}")
+            for key, value in ratings.items():
+                if fields.get(key) is None:
+                    fields[key] = value
+                    method = "manual_verified"
+                elif fields[key] != value:
+                    raise AssumptionViolation(
+                        HypothesisId.H02, f"{source.source_path} {name}: conflicting {key}"
+                    )
             specs.append(
                 DatasheetSpec(
                     pdf_provenance=source,
                     total_pages=record["total_pages"],
-                    extraction_method="method_b2_hybrid_vision",
+                    extraction_method=method,
                     pages_routed=pages,
                     verdict=Verdict.FAILED if mismatch else verdict,
-                    **{key: package[key] for key in allowed & package.keys()},
+                    **fields,
                 )
             )
             packages[name] = package["pin_count"]
@@ -412,7 +429,7 @@ def extract_datasheet(
     raw, source = read_source(path, provenance, visual_sha256=record["sha256"] if record else None)
     if record:
         return _visual_sheet(
-            source, record, digest, target_package or package_name, expected_pin_count or pin_count
+            source, record, digest, target_package or package_name, expected_pin_count or pin_count, ratings
         )
     binary = shutil.which("pdftotext")
     if not binary:

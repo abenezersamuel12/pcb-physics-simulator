@@ -320,6 +320,10 @@ def _leakage_only(table, vcc):
     )
 
 
+_TERMINATION_RESISTORS = {"rgnd", "rpower", "rac"}
+_TERMINATION_ELEMENTS = _TERMINATION_RESISTORS | {"power clamp", "gnd clamp"}
+
+
 def _electrical(blocks):
     attrs = {}
     for row in blocks[0][2]:
@@ -366,7 +370,7 @@ def _electrical(blocks):
         clamps["power clamp"] = True
     ron = None
     valid = bool(cap and cap > 1e-18) and all(clamps.values())
-    failed = any(result is False for result in clamps.values())
+    failed = (cap is not None and cap < 0) or any(result is False for result in clamps.values())
     if direction in ("output", "io"):
         down = _load_line(tables.get("pulldown", []), vcc)
         up = _load_line(tables.get("pullup", []), vcc, True)
@@ -383,12 +387,15 @@ def _electrical(blocks):
     elif direction == "terminator":
         # A passive termination can specify Rgnd/Rpower instead of driver curves.
         resistors = [
-            _number(a[0])
+            _number(a[0]) if a and a[0].upper() != "NA" else None
             for k, a, _ in blocks
-            if k in ("rgnd", "rpower", "rac") and a and a[0].upper() != "NA"
+            if k in _TERMINATION_RESISTORS
         ]
-        failed |= any(r <= 0 for r in resistors)
-        valid = (bool(resistors) or (valid and bool(clamps))) and all(clamps.values()) and not failed
+        failed |= any(r is not None and r <= 0 for r in resistors)
+        if resistors:
+            valid = None not in resistors and all(clamps.values())
+        else:
+            valid = valid and bool(clamps)
     else:
         valid = valid and bool(clamps)
     return failed, dict(
@@ -397,7 +404,7 @@ def _electrical(blocks):
         c_comp_f=cap if cap and cap > 0 else None,
         power_clamp_vcc_minus_vpin_verified=clamps.get("power clamp") is True,
         load_line_r_on_ohm=ron,
-        vi_vt_consistency_passed=valid,
+        vi_vt_consistency_passed=valid and not failed,
     )
 
 
@@ -512,6 +519,8 @@ def qualify_ibis(
                 electrical["direction"] == "terminator"
                 and not invalid_mapping
                 and verdict == Verdict.INCONCLUSIVE
+                # Only bare stubs can inherit verification from active pins.
+                and not any(key in _TERMINATION_ELEMENTS for key, _, _ in model_blocks[name])
             ):
                 passive.append(len(endpoints))
             endpoints.append(

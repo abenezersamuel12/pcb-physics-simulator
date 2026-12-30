@@ -298,7 +298,7 @@ def test_live_routing_and_package_columns(bundles):
     assert any("mismatch" in note and "Vishay" in note for note in mismatch.notes)
     guide = next(b for b in sheets if b.part_id.endswith("Migration"))
     assert guide.overall_verdict == Verdict.INCONCLUSIVE and not guide.datasheets
-    assert any("migration guide" in note.lower() and "not a standalone" in note for note in guide.notes)
+    assert "Migration Guide (Not a Standalone Part Datasheet)" in guide.notes
 
 
 def test_package_families_require_a_pin_count():
@@ -1456,6 +1456,65 @@ def test_visual_metadata_pins_pdf_and_sidecar_before_publication(tmp_path, monke
         extract_datasheet(pdf)
 
 
+def test_visual_metadata_explicit_overrides_and_thermal_conflict(tmp_path):
+    root = tmp_path / "raw_models"
+    root.mkdir()
+    pdf = root / "fixture.pdf"
+    pdf.write_bytes(b"visual source")
+    package = dict(
+        package_name="QFN",
+        pin_count=16,
+        page_citations={"thermal": [1]},
+        r_theta_jb_k_per_w=None,
+        tj_max_k=423.15,
+    )
+    record = dict(
+        mpn="Visual",
+        manufacturer="Visual OEM",
+        is_part_datasheet=True,
+        filename_matches_content=True,
+        total_pages=1,
+        sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
+        packages=[package],
+    )
+    sidecar = root / "visual_metadata.json"
+    metadata = dict(schema_version="visual_datasheet_metadata.v1", records={pdf.name: record})
+    sidecar.write_text(json.dumps(metadata))
+    out = tmp_path / "out"
+
+    def build(**overrides):
+        build_verified_parts_library(
+            tmp_path, out_dir=out, parts_metadata={"raw_models/fixture.pdf": overrides}
+        )
+        return get_part_bundle(out, "datasheet_fixture")
+
+    bundle = build(mpn="Ordered", manufacturer="Order OEM", r_theta_jb_k_per_w=3.1, tj_max_k=423.15)
+    assert (bundle.mpn, bundle.manufacturer) == ("Ordered", "Order OEM")
+    (spec,) = bundle.datasheets
+    assert (spec.r_theta_jb_k_per_w, spec.tj_max_k) == (3.1, 423.15)
+    assert spec.extraction_method == "manual_verified"
+    assert build(mpn="Ordered").manufacturer == "Visual OEM"
+    assert build(manufacturer="Order OEM").mpn == "Visual"
+    with pytest.raises(AssumptionViolation, match="H-02.*tj_max_k"):
+        build(tj_max_k=398.15)
+
+    record["packages"].append({**package, "package_name": "SOIC", "tj_max_k": 398.15})
+    sidecar.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="one resolved package"):
+        build(tj_max_k=423.15)
+    (target,) = build(target_package="QFN", tj_max_k=423.15).datasheets
+    assert target.package_name == "QFN" and target.extraction_method == "method_b2_hybrid_vision"
+
+    record.update(is_part_datasheet=False, component_type="Application note")
+    sidecar.write_text(json.dumps(metadata))
+    assert extract_datasheet(pdf).hazards == ["Application note"]
+    with pytest.raises(ValueError, match="one resolved package"):
+        build(tj_max_k=423.15)
+    del record["component_type"]
+    sidecar.write_text(json.dumps(metadata))
+    assert extract_datasheet(pdf).hazards == ["Not a standalone part datasheet"]
+
+
 def test_visual_unlisted_pdf_uses_text_router(tmp_path, monkeypatch):
     path = tmp_path / "synthetic.pdf"
     path.write_bytes(b"unindexed")
@@ -1514,8 +1573,21 @@ C_comp 2p
     assert all(e.verdict == Verdict.INCONCLUSIVE for e in ibis.qualify_ibis(path, mpn="ABC1115DGSR"))
     path.write_text(text.replace("2 data rx", ""))
     assert ibis.qualify_ibis(path, mpn="ABC1115DGSR")[0].verdict == Verdict.INCONCLUSIVE
-    path.write_text(text.replace("[Model] rx", "[Rgnd] -5\n[Model] rx"))
-    assert ibis.qualify_ibis(path, mpn="ABC1115DGSR")[0].verdict == Verdict.FAILED
+    for declaration, expected in [
+        ("[Rgnd] -5", Verdict.FAILED),
+        ("C_comp -2p", Verdict.FAILED),
+        ("C_comp -2p\n[Rgnd] 50", Verdict.FAILED),
+        ("[GND Clamp]\n-1 NA\n0 0", Verdict.INCONCLUSIVE),
+        ("[GND Clamp]\n-1 -1m", Verdict.INCONCLUSIVE),
+        ("[Rgnd] NA", Verdict.INCONCLUSIVE),
+        ("[Rpower] NA\n[Rgnd] 50", Verdict.INCONCLUSIVE),
+        ("[Rac] NA", Verdict.INCONCLUSIVE),
+        ("C_comp 0", Verdict.VERIFIED),
+    ]:
+        path.write_text(text.replace("Model_type Terminator", f"Model_type Terminator\n{declaration}"))
+        passive, active = ibis.qualify_ibis(path, mpn="ABC1115DGSR")
+        assert active.verdict == Verdict.VERIFIED
+        assert passive.verdict == expected, declaration
     path.write_text(text)
     check["ibischk_errors"] = 1
     assert all(e.verdict == Verdict.FAILED for e in ibis.qualify_ibis(path, mpn="ABC1115DGSR"))
@@ -1533,10 +1605,20 @@ def test_ordering_identity_and_murata_fixture(bundles):
     }.items():
         assert parts[mpn].package_name == package
     assert parts["AO3400A"].spice_models[0].subckt_name == "AO3400"
-    if list(RAW.glob("ulgp_components_*/ulgp_sqlite_export.json")):
+    manifest = json.loads((DATA / "manifest.json").read_bytes()) if (DATA / "manifest.json").exists() else {}
+    registered = {item["relpath"] for item in manifest.get("entries", [])}
+    if any(
+        manifest.get("schema_version") != "pcb-data-manifest.v1"
+        or p.relative_to(DATA).as_posix() in registered
+        for p in RAW.glob("ulgp_components_*/ulgp_sqlite_export.json")
+    ):
         assert parts["TL431BQDBZTG4"].manufacturer == "TI"
         assert parts["AO3400A"].manufacturer == "HUASHUO"
         assert parts["SS26-E3/52T"].package_name == "SMA"
+    else:
+        assert not any(
+            note.startswith("Ordering identity from ") for part in parts.values() for note in part.notes
+        )
     choke = parts["DLW21SN900SQ2L"]
     assert choke.manufacturer == "Murata" and choke.category == "cm_choke"
     (model,) = choke.spice_models
@@ -1591,6 +1673,28 @@ def test_ordering_metadata_is_bound_to_model_bytes(tmp_path, monkeypatch):
     export.write_text(json.dumps({"parts": [order]}))
     exact = entry()
     assert (exact.mpn, exact.package_name, exact.manufacturer) == ("Exact-Order", "SOP-8", "Example OEM")
+
+    manifest = dict(
+        schema_version="pcb-data-manifest.v1",
+        entries=[dict(relpath="raw_models/switch.lib", sha256=digest)],
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert entry() == fallback
+    catalog = tmp_path / "parts_library/catalog_manifest.json"
+    with_export = catalog.read_bytes()
+    export.unlink()
+    assert entry() == fallback
+    assert catalog.read_bytes() == with_export
+    export.write_text(json.dumps({"parts": [order]}))
+    manifest["entries"].append(
+        dict(
+            relpath=export.relative_to(tmp_path).as_posix(),
+            sha256=hashlib.sha256(export.read_bytes()).hexdigest(),
+        )
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert entry() == exact
+
     row.update(mpn="Indexed", manufacturer="Indexed OEM", package="SOT-89")
     index.write_text(json.dumps([row]))
     indexed = entry()

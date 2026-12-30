@@ -174,6 +174,30 @@ def stack(log, layers=None):
     return ir.StackupSpec(layers=specs, provenance=ProvenanceTier.BOUNDED_FAMILY_PRIOR)
 
 
+def _validate_regime(mapping: ir.VoltageDomainMap) -> ir.VoltageDomainMap:
+    """Validate declared regimes before inferring one from a complete barrier map."""
+    if mapping.voltage_regime == "SELV_NO_BARRIER":
+        if mapping.galvanic_barriers:
+            raise ValueError("SELV_NO_BARRIER conflicts with galvanic_barriers")
+        # Include zero to bound both absolute voltage and rail-to-rail span.
+        low = high = 0
+        for domain in mapping.domains:
+            if domain.name == "UNRATED" or domain.is_mains_or_hv:
+                raise ValueError(f"SELV_NO_BARRIER requires rated, non-HV domains: {domain.name}")
+            low = min(low, domain.min_voltage_mv, domain.nominal_voltage_mv)
+            high = max(high, domain.max_voltage_mv, domain.nominal_voltage_mv)
+        if high - low > 60_000:
+            raise ValueError("SELV_NO_BARRIER voltage or span exceeds 60000 mV")
+        return mapping
+
+    fully_rated = bool(mapping.galvanic_barriers) and all(d.name != "UNRATED" for d in mapping.domains)
+    if mapping.voltage_regime == "BARRIER_RATED" and not fully_rated:
+        raise ValueError("BARRIER_RATED requires galvanic_barriers and ratings for every net")
+    if mapping.voltage_regime == "UNSPECIFIED" and fully_rated:
+        return mapping.model_copy(update={"voltage_regime": "BARRIER_RATED"})
+    return mapping
+
+
 def build_domains(
     nets: list[ir.NetSpec],
     log: list[ir.PreFlightAuditEntry],
@@ -188,8 +212,6 @@ def build_domains(
     if type(selv_max_voltage_mv) is not int or not 0 < selv_max_voltage_mv <= 60_000:
         raise ValueError("selv_max_voltage_mv must be an integer in 1..60000")
     selv = voltage_regime == "SELV_NO_BARRIER"
-    if selv and galvanic_barriers:
-        raise ValueError("SELV_NO_BARRIER conflicts with galvanic_barriers")
     if explicit_voltage_mv is not None and not isinstance(explicit_voltage_mv, Mapping):
         raise ValueError("explicit_voltage_mv must be a mapping of net names to integer millivolts")
     ratings = dict(explicit_voltage_mv) if explicit_voltage_mv is not None else {}
@@ -198,6 +220,8 @@ def build_domains(
             raise ValueError(f"Expected a non-empty net name, got {name!r}")
         if type(mv) is not int:
             raise ValueError(f"Expected integer millivolts for {name!r}")
+        if selv and abs(mv) > selv_max_voltage_mv:
+            raise ValueError(f"SELV_NO_BARRIER voltage for {name!r} exceeds selv_max_voltage_mv")
     unknown = set(ratings) - {net.name for net in nets}
     if unknown:
         raise ValueError(f"Unknown net names in explicit_voltage_mv: {sorted(unknown)}")
@@ -237,13 +261,10 @@ def build_domains(
                 nominal_voltage_mv=mv,
             )
         )
-    if galvanic_barriers and None not in groups:
-        voltage_regime = "BARRIER_RATED"
-    elif voltage_regime == "BARRIER_RATED":
-        raise ValueError("BARRIER_RATED requires galvanic_barriers and ratings for every net")
-    return ir.VoltageDomainMap(
+    mapping = ir.VoltageDomainMap(
         domains=result, galvanic_barriers=galvanic_barriers or [], voltage_regime=voltage_regime
     )
+    return _validate_regime(mapping)
 
 
 # Preserve the original helper name for existing callers.
@@ -425,11 +446,7 @@ class Assembly:
                 or galvanic_barriers is not None
             ):
                 raise ValueError("Specify only one of voltage_domains or voltage declarations")
-            mapping = voltage_domains
-            if mapping.galvanic_barriers and all(d.name != "UNRATED" for d in mapping.domains):
-                if mapping.voltage_regime == "SELV_NO_BARRIER":
-                    raise ValueError("SELV_NO_BARRIER conflicts with galvanic_barriers")
-                mapping = mapping.model_copy(update={"voltage_regime": "BARRIER_RATED"})
+            mapping = _validate_regime(voltage_domains)
         flags = {
             nid: dict(
                 is_ground=domain.name != "UNRATED"

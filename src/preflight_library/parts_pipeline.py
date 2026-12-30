@@ -93,11 +93,13 @@ def _manifest_sources(path):
     return sources, manifest.get("schema_version") == "pcb-data-manifest.v1"
 
 
-def _ordering_records(root, sources):
+def _ordering_records(root, sources, *, curated):
     """Read only identity fields, keyed by both the ordering ID and the exact model bytes."""
     records = {}
     for path in sorted(root.glob("ulgp_components_*/ulgp_sqlite_export.json")):
         rel = path.relative_to(root.parent).as_posix()
+        if curated and rel not in sources:
+            continue
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if rel in sources and sources[rel]["sha256"] != digest:
@@ -117,7 +119,7 @@ def _ordering_records(root, sources):
 
 def _inputs(root):
     sources, curated = _manifest_sources(root.parent / "manifest.json")
-    orders = _ordering_records(root, sources)
+    orders = _ordering_records(root, sources, curated=curated)
     # A shared raw_models mount may also contain unregistered staging archives.
     # Only visit registered directories for a versioned data manifest. Standalone
     # and partial-index builds retain recursive discovery of loose models.
@@ -347,8 +349,9 @@ def _bundle(kind, field, path, row):
         )
         if not sheet.mpn and not row.get("mpn"):
             notes.append("Filename stem used as search key. Ordering MPN unavailable.")
-        mpn = sheet.mpn or mpn
-        maker = sheet.manufacturer or maker
+        overrides = row.get("_metadata", {})
+        mpn = overrides.get("mpn") or sheet.mpn or mpn
+        maker = overrides.get("manufacturer") or sheet.manufacturer or maker
         specs = sheet.specs
         package = ", ".join(sorted(sheet.packages)) or "unknown"
         notes.extend(sheet.hazards)
