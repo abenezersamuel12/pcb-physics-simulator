@@ -24,7 +24,7 @@ import pytest
 from preflight_library.easyeda_importer import import_easyeda_to_board_ir
 from preflight_library.kicad_gerber_importer import import_kicad_pcb_to_board_ir
 from preflight_library.parts_query import load_catalog, query_parts
-from preflight_library.preflight_audit import Terminals
+from preflight_library.terminals import Terminals
 from schemas.board_ir import (
     BoardIR,
     CopperPrimitive,
@@ -33,10 +33,9 @@ from schemas.board_ir import (
     SensePairSpec,
     dumps_canonical_board_ir,
 )
-from schemas.errors import SkipReason, Verdict
+from schemas.errors import InfraViolationCode, SkipReason, Verdict
 from schemas.interfaces import SimulationRequestConfig
-from supervisor.runner import simulate_board_bytes
-from supervisor.worker_pool import shared_pool
+from supervisor.runner import close_shared_pools, simulate_board_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "pcb-data"
@@ -102,7 +101,7 @@ def _write_receipt(tmp_path: Path, name: str, payload: dict) -> None:
 
 def _build_l2_50_board() -> BoardIR:
     spec = json.loads(EX_10601_SPEC.read_text(encoding="utf-8"))
-    board, _ = import_easyeda_to_board_ir(
+    board = import_easyeda_to_board_ir(
         L2_50_PATH,
         board_id="L2-50",
         explicit_voltage_mv={"GND": 0, "VCC5V": 5000, "VCC_12_4": 12000},
@@ -132,7 +131,7 @@ def _build_l2_50_board() -> BoardIR:
 
 
 def _build_b12_board() -> BoardIR:
-    board, _ = import_easyeda_to_board_ir(
+    board = import_easyeda_to_board_ir(
         B12_PATH,
         board_id="B12-OLED",
         explicit_voltage_mv={"GND": 0, "3.3V": 3300},
@@ -258,7 +257,7 @@ def _parse_padne_readings(path: Path) -> dict[str, list[dict]]:
 
 
 def _build_padne_pure_copper_board(readings: dict[str, list[dict]]) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(
+    board = import_kicad_pcb_to_board_ir(
         PADNE_DIR / "design/test_set_1/test_set_1.kicad_pcb",
         board_id="atx_padne_pure_copper",
         explicit_voltage_mv={"GND": 0},
@@ -311,7 +310,7 @@ def test_c1_intact_l2_50_and_3run_cold_replay(tmp_path: Path):
     for run_idx in range(3):
         # Tear down any warm container so every run is a 100% cold container start.
         if mode == "docker":
-            shared_pool(mode, DOCKER_IMAGE, host).close()
+            close_shared_pools()
         run_render_dir = render_dir if run_idx == 0 else tmp_path / f"l2_50_render_cold_{run_idx}"
         run_render_dir.mkdir(parents=True, exist_ok=True)
         cfg = SimulationRequestConfig(
@@ -328,8 +327,8 @@ def test_c1_intact_l2_50_and_3run_cold_replay(tmp_path: Path):
             first_bundle = bundle
         assert not bundle.infra_events
         assert not bundle.assumption_violations
-        assert bundle.supervisor_token.network_disabled == (mode == "docker")
-        assert bundle.supervisor_token.orphan_processes_detected == 0
+        assert bundle.receipt.network_disabled == (mode == "docker")
+        assert bundle.receipt.orphan_processes_detected == 0
         assert "build:connectivity" in bundle.accounting.verified_ids
         assert "build:insulation" in bundle.accounting.contract_excluded_ids
         assert bundle.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
@@ -509,11 +508,11 @@ def test_c3_ex_10601_severed_rail_vias(tmp_path: Path, severed_rail: str):
 
 
 def test_c4_forced_native_hang_and_outage(tmp_path: Path):
-    """C4: Forced hang and unavailable solver killed cleanly with 0 zombies and explicit IV-OUTAGE."""
+    """C4: Distinguish a clean timeout kill from an unavailable solver."""
     mode, host = _exec_mode()
     raw = dumps_canonical_board_ir(_build_l2_50_board())
 
-    # 1. Forced hang -> external OS kill switch + 0 zombies + IV-OUTAGE
+    # 1. Forced hang -> external OS kill switch + 0 zombies + IV-TIMEOUT
     cfg_hang = SimulationRequestConfig(timeout_s=0.6, fault_injection="hang_dc_2d")
     t0 = time.perf_counter()
     b_hang, _ = simulate_board_bytes(
@@ -521,8 +520,11 @@ def test_c4_forced_native_hang_and_outage(tmp_path: Path):
     )
     hang_wall_s = time.perf_counter() - t0
     assert b_hang.overall_verdict == Verdict.FAILED
-    assert b_hang.supervisor_token.orphan_processes_detected == 0
-    assert any(e.code == "IV-OUTAGE" and e.worker_killed_cleanly and e.zombies_remaining == 0 for e in b_hang.infra_events)
+    assert b_hang.receipt.orphan_processes_detected == 0
+    assert any(
+        e.code == InfraViolationCode.IV_TIMEOUT and e.worker_killed_cleanly and e.zombies_remaining == 0
+        for e in b_hang.infra_events
+    )
     assert b_hang.accounting.skip_reasons["dc:VCC5V"] == SkipReason.INFRA_OUTAGE
     assert b_hang.accounting.skip_reasons["dc:VCC_12_4"] == SkipReason.INFRA_OUTAGE
     assert not b_hang.metrics
@@ -533,7 +535,7 @@ def test_c4_forced_native_hang_and_outage(tmp_path: Path):
         raw, config=cfg_unavail, execution_mode=mode, docker_image=DOCKER_IMAGE, docker_host=host
     )
     assert b_unavail.overall_verdict == Verdict.FAILED
-    assert any(e.code == "IV-OUTAGE" for e in b_unavail.infra_events)
+    assert any(e.code == InfraViolationCode.IV_OUTAGE for e in b_unavail.infra_events)
     assert b_unavail.accounting.skip_reasons["dc:VCC5V"] == SkipReason.INFRA_OUTAGE
     assert not b_unavail.metrics
 
@@ -542,7 +544,7 @@ def test_c4_forced_native_hang_and_outage(tmp_path: Path):
         "c4_hang_and_outage",
         {
             "hang_wall_s": round(hang_wall_s, 3),
-            "hang_zombies": b_hang.supervisor_token.orphan_processes_detected,
+            "hang_zombies": b_hang.receipt.orphan_processes_detected,
             "hang_events": [e.model_dump(mode="json") for e in b_hang.infra_events],
             "unavail_events": [e.model_dump(mode="json") for e in b_unavail.infra_events],
         },

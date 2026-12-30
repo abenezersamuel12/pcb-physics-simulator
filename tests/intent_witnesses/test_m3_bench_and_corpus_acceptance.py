@@ -80,8 +80,7 @@ from schemas.board_ir import (
 from schemas.errors import FidelityMode, SkipReason, Verdict
 from schemas.facts_bundle import dumps_canonical_facts_bundle
 from schemas.interfaces import SimulationRequestConfig
-from supervisor.runner import simulate_board_bytes
-from supervisor.worker_pool import shared_pool
+from supervisor.runner import close_shared_pools, simulate_board_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "pcb-data"
@@ -200,8 +199,18 @@ def _assert_closed_world_accounting(bundle) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _assert_2d_thermal_balance(bundle) -> None:
+    tf = bundle.field_model.thermal_field
+    assert tf.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
+    assert tf.solver_backend in {"thermal_2d_territories", "2d_thermal_territories"}
+    assert tf.energy_balance_residual <= 1e-6
+    assert bundle.physics_metrics.final_coupled_state.energy_balance_residual <= 1e-6
+    devices = bundle.physics_metrics.device_thermals
+    assert devices and all(d.r_theta_jb_k_per_w > 0 for d in devices)
+
+
 def _prepare_an1520(filename: str, *, bare_copper: bool) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(
+    board = import_kicad_pcb_to_board_ir(
         AN1520_DIR / filename,
         board_id=filename.removesuffix(".kicad_pcb"),
         voltage_regime="SELV_NO_BARRIER",
@@ -244,7 +253,7 @@ def _prepare_an1520(filename: str, *, bare_copper: bool) -> BoardIR:
 
 
 def _prepare_lm1117(filename: str) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(
+    board = import_kicad_pcb_to_board_ir(
         LM1117_DIR / filename,
         board_id=filename.removesuffix(".kicad_pcb"),
         voltage_regime="SELV_NO_BARRIER",
@@ -309,8 +318,7 @@ def test_m3_1_real_bench_thermal_an1520_and_lm1117(tmp_path: Path):
         assert "thermal:an1520" in bundle.accounting.verified_ids
         assert bundle.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
         tf = bundle.field_model.thermal_field
-        assert tf.energy_balance_residual <= 1e-6
-        assert bundle.physics_metrics.thermal_token.r_theta_ja_banned is True
+        _assert_2d_thermal_balance(bundle)
         u1_t = next(d for d in bundle.physics_metrics.device_thermals if d.refdes == "U1")
         an1520_sim[key] = round((u1_t.t_junction_k - 298.15) / 2.0, 3)
         an1520_ebal[key] = tf.energy_balance_residual
@@ -340,8 +348,7 @@ def test_m3_1_real_bench_thermal_an1520_and_lm1117(tmp_path: Path):
         _assert_closed_world_accounting(bundle)
         assert "thermal:lm1117" in bundle.accounting.verified_ids
         tf = bundle.field_model.thermal_field
-        assert tf.energy_balance_residual <= 1e-6
-        assert bundle.physics_metrics.thermal_token.r_theta_ja_banned is True
+        _assert_2d_thermal_balance(bundle)
         u1_t = next(d for d in bundle.physics_metrics.device_thermals if d.refdes == "U1")
         lm_sim[key] = round(u1_t.t_junction_k - 298.15, 3)
         lm_ebal[key] = tf.energy_balance_residual
@@ -378,7 +385,7 @@ def test_m3_2_real_bench_rf_vna_gerber2ems_ti_ifa_and_hwu_ring(tmp_path: Path):
     # (a) Real gerber2ems 4L FR-4 VNA examples: stackup.json, aux-origin Excellon, ARTWORK_ONLY honesty
     g2e_summary = {}
     for ex, expected_drills in (("stub_short", 1), ("differential", 31), ("filter", 99)):
-        gb, _ = import_gerber_dir_to_board_ir(
+        gb = import_gerber_dir_to_board_ir(
             GERBER2EMS_DIR / ex / "fab",
             board_id=f"gerber2ems_{ex}",
             voltage_regime="SELV_NO_BARRIER",
@@ -405,7 +412,7 @@ def test_m3_2_real_bench_rf_vna_gerber2ems_ti_ifa_and_hwu_ring(tmp_path: Path):
             assert b_stub.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
 
     # (b) Real hwu-ring KiCad PCB (1.51 mm FR-4 er=4.5, 3 mm microstrip, L_ring=100 mm) vs lab VNA .s2p harmonics
-    ring_raw, _ = import_kicad_pcb_to_board_ir(
+    ring_raw = import_kicad_pcb_to_board_ir(
         HWU_RING_DIR / "Resonator_Design/Ring_Resonator_with_solder_mask.kicad_pcb",
         board_id="hwu_ring_resonator",
         voltage_regime="SELV_NO_BARRIER",
@@ -453,6 +460,8 @@ def test_m3_2_real_bench_rf_vna_gerber2ems_ti_ifa_and_hwu_ring(tmp_path: Path):
     assert not b_ring.infra_events and not b_ring.assumption_violations
     assert "si:hwu_ring_feed_3mm" in b_ring.accounting.verified_ids
     (si_line,) = b_ring.field_model.si_lines
+    assert b_ring.receipt.requested_fidelity_mode == FidelityMode.TWO_D_ONLY
+    assert si_line.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
     assert si_line.verdict == Verdict.VERIFIED
     assert si_line.z0_ohm is not None and 42.0 <= si_line.z0_ohm <= 58.0
     assert si_line.l_h_per_m is not None and si_line.c_f_per_m is not None
@@ -472,7 +481,7 @@ def test_m3_2_real_bench_rf_vna_gerber2ems_ti_ifa_and_hwu_ring(tmp_path: Path):
     assert f1_err_pct < 12.0 and f2_err_pct < 12.0
 
     # (c) Real kicad2ant TI SWRA117D 2.4 GHz Inverted-F PCB Antenna KiCad board end-to-end B2+B3 compile
-    ifa_board, _ = import_kicad_pcb_to_board_ir(
+    ifa_board = import_kicad_pcb_to_board_ir(
         TI_IFA_PATH,
         board_id="ti_swra117d_ifa",
         voltage_regime="SELV_NO_BARRIER",
@@ -772,6 +781,41 @@ def _multi_rail_superposition_coupon(*, opposing: bool) -> BoardIR:
     )
 
 
+def _assert_pure_dc_limits(cfg: SimulationRequestConfig, mode: str, host: str | None) -> None:
+    """Hold geometry and current fixed while varying only the rail limits and source."""
+    base = _multi_rail_superposition_coupon(opposing=False)
+    rail = base.contract.dc_rails[0]
+    key = f"dc:{rail.rail_id}"
+    for source_mv, limit_mv, expected in (
+        (5_000, None, Verdict.VERIFIED),  # Powered control
+        (5_000, 1, Verdict.FAILED),       # IR budget alone
+        (1, None, Verdict.FAILED),        # Collapse without an explicit budget
+        (0, None, Verdict.VERIFIED),      # Kelvin resistance measurement
+    ):
+        request = rail.model_copy(update={"source_voltage_mv": source_mv, "max_ir_drop_mv": limit_mv})
+        contract = base.contract.model_copy(update={"dc_rails": [request], "thermal": None})
+        board = base.model_copy(update={"contract": contract, "thermal_boundary": None})
+        bundle, telemetry = _sim(board, cfg, mode, host)
+        assert not bundle.infra_events and not bundle.assumption_violations
+        _assert_closed_world_accounting(bundle)
+        assert bundle.sealed_token.bundle_sha256 == telemetry.facts_bundle_sha256
+        assert bundle.receipt.requested_fidelity_mode == FidelityMode.TWO_D_ONLY
+        assert bundle.field_model.thermal_field is None
+        (result,) = bundle.field_model.dc_rails
+        assert result.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
+        assert result.rail_id == rail.rail_id
+        assert result.voltage_drop_v > 0
+        if limit_mv is not None:
+            assert limit_mv / 1000 < result.voltage_drop_v < abs(source_mv) / 1000
+        elif source_mv and expected == Verdict.FAILED:
+            assert result.voltage_drop_v > abs(source_mv) / 1000
+        assert result.verdict == bundle.overall_verdict == expected
+        if expected == Verdict.FAILED:
+            assert bundle.accounting.failed_ids == [key]
+        else:
+            assert key in bundle.accounting.verified_ids
+
+
 def _pdn_4decap_coupon(*, bunched: bool, mixed_packages: bool = False) -> BoardIR:
     """12x12 mm 2L PDN coupon with 4 real Murata MLCC decaps (bunched vs distributed) testing C5 M x M coupling."""
     stackup = StackupSpec(
@@ -922,6 +966,8 @@ def test_m3_3_adr010_physics_invariants_and_c5_pdn_anti_cheat(tmp_path: Path):
     mode, host = _exec_mode()
     cfg_2d = SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=180.0)
 
+    _assert_pure_dc_limits(cfg_2d, mode, host)
+
     # --- Q-1: Voltage regime split ---
     b_unrated, _ = _sim(_hv_barrier_coupon(gap_mm=5.0, regime="UNSPECIFIED", unrated=True), cfg_2d, mode, host)
     assert b_unrated.overall_verdict == Verdict.FAILED and b_unrated.assumption_violations
@@ -963,7 +1009,9 @@ def test_m3_3_adr010_physics_invariants_and_c5_pdn_anti_cheat(tmp_path: Path):
         assert b.overall_verdict == Verdict.VERIFIED
         assert b.receipt.error_bar_gating.enabled_by_default is False
         assert b.receipt.error_bar_gating.gating_rule == "delta > 2 * e_total"
+        assert b.receipt.requested_fidelity_mode == FidelityMode.TWO_D_ONLY
         for rail in b.field_model.dc_rails:
+            assert rail.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
             assert rail.resistance_error_bounds is not None and rail.resistance_error_bounds.e_total > 0
             assert rail.resistance_error_bounds.e_numerical >= 0
     assert b_aligned.field_model.multi_rail_cross_term_power_w > 0.0
@@ -1063,7 +1111,7 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
     for prefix in stratified:
         matches = [zp for zp in zips if zp.name.startswith(f"{prefix}-")]
         assert len(matches) == 1, f"Expected 1 zip for {prefix}, got {matches}"
-        b, _ = import_easyeda_to_board_ir(matches[0], board_id=prefix, voltage_regime="SELV_NO_BARRIER")
+        b = import_easyeda_to_board_ir(matches[0], board_id=prefix, voltage_regime="SELV_NO_BARRIER")
         raw = dumps_canonical_board_ir(b)
         preflight_stats[prefix] = {
             "bytes": len(raw),
@@ -1074,7 +1122,7 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
         }
 
     # Verify real 24.28 MB L6-151 exceeds the retired 16 MiB wire cap and canonicalizes cleanly
-    b_l6_151, _ = import_easyeda_to_board_ir(L6_151_ZIP, board_id="L6-151", voltage_regime="SELV_NO_BARRIER")
+    b_l6_151 = import_easyeda_to_board_ir(L6_151_ZIP, board_id="L6-151", voltage_regime="SELV_NO_BARRIER")
     raw_l6_151 = dumps_canonical_board_ir(b_l6_151)
     assert len(raw_l6_151) > 16 * 1024 * 1024
     assert len(b_l6_151.copper) >= 75_000 and len(b_l6_151.drills) >= 1_500 and len(b_l6_151.outline.milled_slots) >= 30
@@ -1106,13 +1154,13 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
     q4_wall_s = time.perf_counter() - t_q4
     assert not res_24m.infra_events and not res_24m.assumption_violations
     assert res_24m.overall_verdict == Verdict.VERIFIED
-    assert res_24m.supervisor_token.orphan_processes_detected == 0
+    assert res_24m.receipt.orphan_processes_detected == 0
     _assert_closed_world_accounting(res_24m)
 
     # 2. Real dense 6-layer L6-150 (1,716 vias) and 4-layer DDR FPGA L4-120 (6,269 prims) end-to-end in Docker :m3
     dense_runs = {}
     for label, zpath in (("L6-150", L6_150_ZIP), ("L4-120", L4_120_ZIP)):
-        b_dense, _ = import_easyeda_to_board_ir(zpath, board_id=label, voltage_regime="SELV_NO_BARRIER")
+        b_dense = import_easyeda_to_board_ir(zpath, board_id=label, voltage_regime="SELV_NO_BARRIER")
         raw_dense = dumps_canonical_board_ir(b_dense)
         t0 = time.perf_counter()
         res_dense, _ = simulate_board_bytes(
@@ -1124,7 +1172,7 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
         )
         wall_s = time.perf_counter() - t0
         assert not res_dense.infra_events and not res_dense.assumption_violations
-        assert res_dense.supervisor_token.orphan_processes_detected == 0
+        assert res_dense.receipt.orphan_processes_detected == 0
         _assert_closed_world_accounting(res_dense)
         assert res_dense.build_facts is not None
         assert res_dense.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
@@ -1231,14 +1279,14 @@ def test_m3_5_zero_guesswork_visual_parts_moat_and_cold_replay(tmp_path: Path):
     first = None
     for _ in range(3):
         if mode == "docker":
-            shared_pool(mode, DOCKER_IMAGE, host).close()
+            close_shared_pools()
         b, tel = simulate_board_bytes(raw, config=cfg, execution_mode=mode, docker_image=DOCKER_IMAGE, docker_host=host)
         if first is None:
             first = b
         assert not b.infra_events and not b.assumption_violations
         assert b.overall_verdict == Verdict.VERIFIED
-        assert b.supervisor_token.network_disabled == (mode == "docker")
-        assert b.supervisor_token.orphan_processes_detected == 0
+        assert b.receipt.network_disabled == (mode == "docker")
+        assert b.receipt.orphan_processes_detected == 0
         dumps.append(dumps_canonical_facts_bundle(b))
         shas.append(tel.facts_bundle_sha256)
 

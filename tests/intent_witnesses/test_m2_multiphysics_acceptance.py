@@ -39,7 +39,7 @@ from preflight_library.kicad_gerber_importer import (
     import_kicad_pcb_to_board_ir,
 )
 from preflight_library.parts_query import load_catalog, query_parts
-from preflight_library.preflight_audit import Terminals
+from preflight_library.terminals import Terminals
 from schemas.board_ir import (
     BoardIR,
     BoardOutline,
@@ -70,8 +70,7 @@ from schemas.board_ir import (
 from schemas.errors import FidelityMode, SkipReason, Verdict
 from schemas.facts_bundle import dumps_canonical_facts_bundle
 from schemas.interfaces import SimulationRequestConfig
-from supervisor.runner import simulate_board_bytes
-from supervisor.worker_pool import shared_pool
+from supervisor.runner import close_shared_pools, simulate_board_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "pcb-data"
@@ -167,6 +166,28 @@ def _sim(board: BoardIR, cfg: SimulationRequestConfig, mode: str, host: str | No
     )
 
 
+def _assert_2d_fidelity(bundle) -> None:
+    assert bundle.receipt.requested_fidelity_mode == FidelityMode.TWO_D_ONLY
+    rows = [*bundle.field_model.dc_rails, *bundle.field_model.si_lines]
+    assert rows and all(row.executed_fidelity_mode == FidelityMode.TWO_D_ONLY for row in rows)
+
+
+def _assert_thermal_balance(bundle, mode: FidelityMode = FidelityMode.TWO_D_ONLY) -> None:
+    thermal_field = bundle.field_model.thermal_field
+    assert thermal_field.executed_fidelity_mode == mode
+    # The native extractors report method names, while versioned backends name the solver.
+    if mode == FidelityMode.TWO_D_ONLY:
+        assert thermal_field.solver_backend in {"thermal_2d_territories", "2d_thermal_territories"}
+    elif thermal_field.solver_backend.startswith("Elmer"):
+        assert thermal_field.solver_backend == "Elmer 9.0"
+    else:
+        assert thermal_field.solver_backend == "elmer_3d_conformal"
+    assert thermal_field.energy_balance_residual <= 1e-6
+    assert bundle.physics_metrics.final_coupled_state.energy_balance_residual <= 1e-6
+    devices = bundle.physics_metrics.device_thermals
+    assert devices and all(d.r_theta_jb_k_per_w > 0 for d in devices)
+
+
 def _parse_padne_readings(path: Path) -> dict[str, list[dict]]:
     text = path.read_text(encoding="utf-8")
     ports_by_tp = {
@@ -216,7 +237,7 @@ def _parse_padne_readings(path: Path) -> dict[str, list[dict]]:
 
 
 def _build_padne_board(readings: dict[str, list[dict]], fab_cal: FabProcessCalibration | None = None) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(
+    board = import_kicad_pcb_to_board_ir(
         PADNE_DIR / "design/test_set_1/test_set_1.kicad_pcb",
         board_id="padne_v1_m2",
         explicit_voltage_mv={"GND": 0},
@@ -268,6 +289,7 @@ def test_m2_1_atx_padne_adr009_calibration(tmp_path: Path):
     b_nom, _ = _sim(nom_board, cfg, mode, host)
     assert not b_nom.infra_events and not b_nom.assumption_violations
     assert b_nom.field_model is not None and len(b_nom.field_model.dc_rails) == 14
+    _assert_2d_fidelity(b_nom)
     nom_v = {
         (rail.rail_id, sv.label): abs(sv.voltage_diff_v)
         for rail in b_nom.field_model.dc_rails
@@ -296,6 +318,7 @@ def test_m2_1_atx_padne_adr009_calibration(tmp_path: Path):
         b_cal, _ = _sim(cal_board, cfg, mode, host)
         assert not b_cal.infra_events and not b_cal.assumption_violations
         assert b_cal.field_model is not None
+        _assert_2d_fidelity(b_cal)
         cal_v = {
             (rail.rail_id, sv.label): abs(sv.voltage_diff_v)
             for rail in b_cal.field_model.dc_rails
@@ -336,6 +359,7 @@ def test_m2_1_atx_padne_adr009_calibration(tmp_path: Path):
     oe_board = _build_padne_board(readings, fab_cal=FabProcessCalibration(trace_overetch_per_edge_nm=15_000))
     b_oe, _ = _sim(oe_board, cfg, mode, host)
     assert not b_oe.infra_events and not b_oe.assumption_violations
+    _assert_2d_fidelity(b_oe)
     oe_v = {
         (rail.rail_id, sv.label): abs(sv.voltage_diff_v)
         for rail in b_oe.field_model.dc_rails
@@ -353,7 +377,7 @@ def test_m2_1_atx_padne_adr009_calibration(tmp_path: Path):
 
 
 def _prepare_an50019(filename: str, bc: ThermalBoundarySpec) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(
+    board = import_kicad_pcb_to_board_ir(
         AN50019_DIR / filename,
         board_id=filename.removesuffix(".kicad_pcb"),
         voltage_regime="SELV_NO_BARRIER",
@@ -443,10 +467,7 @@ def test_m2_2_kitherm_an50019_thermal_and_boundaries(tmp_path: Path):
             assert not b.infra_events and not b.assumption_violations
             assert "thermal:an50019" in b.accounting.verified_ids
             assert b.field_model and b.field_model.thermal_field
-            tf = b.field_model.thermal_field
-            assert tf.energy_balance_residual <= 1e-6
-            assert b.physics_metrics and b.physics_metrics.thermal_token
-            assert b.physics_metrics.thermal_token.r_theta_ja_banned is True
+            _assert_thermal_balance(b)
             q1_res = next(d for d in b.physics_metrics.device_thermals if d.refdes == "Q1")
             bucket[label] = round(q1_res.t_junction_k - 298.15, 3)
 
@@ -462,7 +483,7 @@ def test_m2_2_kitherm_an50019_thermal_and_boundaries(tmp_path: Path):
     for b in (b_fan, b_bare, b_tr):
         assert not b.infra_events and not b.assumption_violations
         assert "thermal:an50019" in b.accounting.verified_ids
-        assert b.field_model.thermal_field.energy_balance_residual <= 1e-6
+        _assert_thermal_balance(b)
 
     rth_fan = next(d for d in b_fan.physics_metrics.device_thermals if d.refdes == "Q1").t_junction_k - 298.15
     rth_bare = next(d for d in b_bare.physics_metrics.device_thermals if d.refdes == "Q1").t_junction_k - 298.15
@@ -679,6 +700,7 @@ def test_m2_3_live_elmer_3d_electrothermal_picard_and_runaway(tmp_path: Path):
     )
     b_cold, _ = _sim(cold_board, SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=180.0), mode, host)
     assert b_cold.overall_verdict == Verdict.VERIFIED
+    _assert_2d_fidelity(b_cold)
     r_cold = b_cold.field_model.dc_rails[0].loop_resistance_ohm
 
     # (b) Closed-loop B4<->B5 electrothermal Picard convergence (2D)
@@ -696,7 +718,9 @@ def test_m2_3_live_elmer_3d_electrothermal_picard_and_runaway(tmp_path: Path):
     )
     assert not b_picard.infra_events and not b_picard.assumption_violations
     assert b_picard.overall_verdict == Verdict.VERIFIED
+    _assert_2d_fidelity(b_picard)
     assert b_picard.physics_metrics and b_picard.physics_metrics.final_coupled_state
+    _assert_thermal_balance(b_picard)
     st = b_picard.physics_metrics.final_coupled_state
     assert st.converged is True and st.iteration_idx >= 2
     r_hot = b_picard.field_model.dc_rails[0].loop_resistance_ohm
@@ -718,9 +742,7 @@ def test_m2_3_live_elmer_3d_electrothermal_picard_and_runaway(tmp_path: Path):
     )
     assert not b_elmer.infra_events and not b_elmer.assumption_violations
     assert b_elmer.overall_verdict == Verdict.VERIFIED
-    assert b_elmer.field_model.thermal_field.solver_backend == "elmer_3d_conformal"
-    assert b_elmer.field_model.thermal_field.energy_balance_residual <= 1e-6
-    assert b_elmer.field_model.field_3d_token is not None
+    _assert_thermal_balance(b_elmer, FidelityMode.FULL_3D)
 
     # (d) Thermal runaway detection (CV-THERMAL-RUNAWAY)
     runaway_board = _coupled_electrothermal_coupon(dissipation_uw=2_000_000, power_tcr_ppm=20_000, include_dc=False)
@@ -760,7 +782,7 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
     mode, host = _exec_mode()
 
     # Real gerber2ems/differential Gerber+Excellon import verification
-    g_board, _ = import_gerber_dir_to_board_ir(
+    g_board = import_gerber_dir_to_board_ir(
         GERBER2EMS_DIR / "differential/fab",
         board_id="gerber2ems_diff",
         voltage_regime="SELV_NO_BARRIER",
@@ -849,6 +871,7 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
     assert "si:ro4350b_diff_100" in b.accounting.verified_ids
     assert "build:connectivity" in b.accounting.held_ids
     assert "build:insulation" in b.accounting.contract_excluded_ids
+    _assert_2d_fidelity(b)
     by_id = {s.route_id: s for s in b.field_model.si_lines}
     cb = by_id["ro4350b_cbcpw_50"]
     df = by_id["ro4350b_diff_100"]
@@ -880,6 +903,7 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
         host,
     )
     assert not b_thin.infra_events and not b_thin.assumption_violations
+    _assert_2d_fidelity(b_thin)
     assert not b_thin.accounting.failed_ids
     assert b_thin.overall_verdict == Verdict.INCONCLUSIVE
     assert "si:ro4350b_cbcpw_50" in b_thin.accounting.verified_ids
@@ -1083,7 +1107,7 @@ def test_m2_5_live_palace_3d_pdn_and_skrf_murata_cut_decap(tmp_path: Path):
     assert p_att.solver_backend == "Palace 0.20"
     assert p_att.convergence_delta_pct < 1.0
     assert p_att.l_loop_h > 0 and p_att.c_diff_f > 0 and p_att.r_dc_ohm > 0
-    assert b_att.field_model.field_3d_token is not None
+    assert p_att.executed_fidelity_mode == FidelityMode.FULL_3D
     (z_att,) = b_att.physics_metrics.pdn_impedances
     assert z_att.verdict == Verdict.VERIFIED
     assert z_att.attached_decap_ids == [2] and z_att.detached_decap_ids == []
@@ -1094,6 +1118,7 @@ def test_m2_5_live_palace_3d_pdn_and_skrf_murata_cut_decap(tmp_path: Path):
     b_cut, _ = _sim(board_cut, cfg_3d, mode, host)
     assert not b_cut.infra_events and not b_cut.assumption_violations
     assert "pi:VDD_PDN" in b_cut.accounting.verified_ids
+    assert b_cut.field_model.pdn_ports[0].convergence_delta_pct <= 1.0
     (z_cut,) = b_cut.physics_metrics.pdn_impedances
     assert z_cut.verdict == Verdict.VERIFIED
     assert z_cut.attached_decap_ids == [] and z_cut.detached_decap_ids == [2]
@@ -1318,7 +1343,7 @@ def test_m2_6_live_openems_3d_rf_shunt_and_gerber2ems_stub_short(tmp_path: Path)
     mode, host = _exec_mode()
 
     # Real gerber2ems/stub_short aux-origin Excellon registration check
-    stub_board, _ = import_gerber_dir_to_board_ir(
+    stub_board = import_gerber_dir_to_board_ir(
         GERBER2EMS_DIR / "stub_short/fab",
         board_id="gerber2ems_stub_short",
         voltage_regime="SELV_NO_BARRIER",
@@ -1350,7 +1375,7 @@ def test_m2_6_live_openems_3d_rf_shunt_and_gerber2ems_stub_short(tmp_path: Path)
         assert r.kurokawa_max_sv is not None and r.kurokawa_max_sv <= 1.02
         assert r.f_res_ghz is not None and 2.0 <= r.f_res_ghz <= 12.0
         assert r.directivity_dbi is not None and math.isfinite(r.directivity_dbi)
-        assert b.field_model.field_3d_token is not None
+        assert r.solver_backend.startswith("openEMS")
 
     r_p = b_patch.field_model.rf_ports[0]
     r_s = b_shunt.field_model.rf_ports[0]
@@ -1470,17 +1495,18 @@ def test_m2_8_cold_byte_identical_multiphysics_replay_and_l6_150_dense_via(tmp_p
     first = None
     for _ in range(3):
         if mode == "docker":
-            shared_pool(mode, DOCKER_IMAGE, host).close()
+            close_shared_pools()
         b, tel = simulate_board_bytes(raw, config=cfg, execution_mode=mode, docker_image=DOCKER_IMAGE, docker_host=host)
         if first is None:
             first = b
         assert not b.infra_events and not b.assumption_violations
         assert b.overall_verdict == Verdict.VERIFIED
-        assert b.supervisor_token.network_disabled == (mode == "docker")
-        assert b.supervisor_token.orphan_processes_detected == 0
+        assert b.receipt.network_disabled == (mode == "docker")
+        assert b.receipt.orphan_processes_detected == 0
         assert "dc:VDD_BAR" in b.accounting.verified_ids
         assert "thermal:coupled_et" in b.accounting.verified_ids
         assert "si:bar_si" in b.accounting.verified_ids
+        _assert_2d_fidelity(b)
         dumps.append(dumps_canonical_facts_bundle(b))
         shas.append(tel.facts_bundle_sha256)
 
@@ -1488,7 +1514,7 @@ def test_m2_8_cold_byte_identical_multiphysics_replay_and_l6_150_dense_via(tmp_p
     assert shas[0] == shas[1] == shas[2]
 
     # Real dense-via L4-110 (2,379 vias / 2,396 drills) offline import + Docker B2/B3 verification (1,200s cap)
-    l4_board, _ = import_easyeda_to_board_ir(L4_110_ZIP, board_id="L4-110", voltage_regime="SELV_NO_BARRIER")
+    l4_board = import_easyeda_to_board_ir(L4_110_ZIP, board_id="L4-110", voltage_regime="SELV_NO_BARRIER")
     vias_count = sum(d.kind == "via" for d in l4_board.drills)
     assert vias_count >= 2_300
     t0 = time.perf_counter()

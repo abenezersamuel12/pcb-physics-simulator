@@ -67,7 +67,6 @@ from schemas.part_bundle import (
     TouchstoneSpec,
 )
 from schemas.interfaces import SimulationRequestConfig
-from schemas.tokens import CoupledThermalResult, SupervisedExecutionReceipt, ThinWaistEnvelope
 
 
 def _minimal_board() -> BoardIR:
@@ -202,7 +201,6 @@ def test_accounting_ledger_and_seal_determinism() -> None:
     )
     bundle = FactsBundle(
         board_id="minimal_board",
-        envelope=ThinWaistEnvelope(trace_id="trace-1", causal_assumptions=[HypothesisId.H04, HypothesisId.H07]),
         overall_verdict=Verdict.FAILED,
         accounting=ledger,
         receipt=DeterministicReceipt(
@@ -212,8 +210,9 @@ def test_accounting_ledger_and_seal_determinism() -> None:
             board_ir_sha256="a" * 64,
             config_sha256="b" * 64,
             fidelity_mode=FidelityMode.TWO_D_ONLY,
+            network_disabled=True,
+            orphan_processes_detected=0,
         ),
-        supervisor_token=SupervisedExecutionReceipt(network_disabled=True, orphan_processes_detected=0),
     )
     s1, b1, h1 = seal_facts_bundle(bundle)
     s2, b2, h2 = seal_facts_bundle(bundle)
@@ -321,7 +320,6 @@ def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
     pm = PhysicsMetrics(
         board_id="minimal_board",
         board_ir_sha256="a" * 64,
-        thermal_token=CoupledThermalResult(energy_balance_residual=1e-8),
         device_thermals=[
             DeviceThermalResult(
                 component_id=1, refdes="U1", part_id="demo_ic", power_w=1.5, t_board_pad_k=320.0, t_junction_k=325.25,

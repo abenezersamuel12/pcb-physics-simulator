@@ -25,9 +25,9 @@ from common_primitives.pads import disc_points, pad_polygon_nm, pad_shapely_nm, 
 from geometry_compiler import lowerer
 from operating_sim import pdn_skrf
 from schemas import board_ir as ir
-from schemas.build_facts import BuildFacts
-from schemas.canonical_board import CanonicalBoard
-from schemas.coupled_state import PhysicsMetric
+from schemas.build_facts import BuildFacts, ViolationRecord
+from schemas.canonical_board import CanonicalBoard, SolverGeometryViews
+from schemas.coupled_state import OperatingPointResult, PhysicsMetric, PhysicsMetrics
 from schemas.errors import (
     AssumptionViolation,
     CandidateViolation,
@@ -356,17 +356,31 @@ def test_leaf_import_guard(monkeypatch, tmp_path):
     assert any("Circular import" in e for e in ci_checks.check_acyclic_imports())
 
 
-def test_transition_defaults_and_legacy_fidelity():
+def test_retired_schema_fields_are_absent():
     for model, fields in [
         (CanonicalBoard, ("input_token", "metal_token")),
+        (SolverGeometryViews, ("thermal_view_ready", "rf_roi_view_ready")),
         (BuildFacts, ("build_token",)),
-        (FieldModel, ("field_token", "requested_fidelity_mode")),
+        (ViolationRecord, ("location_x_nm", "location_y_nm")),
+        (FieldModel, ("field_token", "dc_token", "field_3d_token")),
+        (PhysicsMetrics, ("thermal_token",)),
+        (OperatingPointResult, ("bipolar_supported",)),
+        (FactsBundle, ("envelope", "supervisor_token")),
+        (ir.PadSpec, ("die_length_nm",)),
+        (ir.SiRouteContract, ("driver_terminal", "receiver_terminal", "data_rate_mbps", "rise_time_ps")),
+    ]:
+        assert set(fields).isdisjoint(model.model_fields)
+
+
+def test_optional_diagnostics_and_fidelity_defaults():
+    for model, fields in [
         (ExtractionDiagnostics, ("gmsh_random_seed", "gmsh_num_threads")),
         (DcRailExtraction, ("copper_loss_error_bounds", "max_via_current_density_error_bounds")),
-        (FactsBundle, ("envelope", "supervisor_token")),
     ]:
         for name in fields:
             assert model.model_fields[name].default is None
+    for model in (FieldModel, DeterministicReceipt):
+        assert model.model_fields["requested_fidelity_mode"].default is FidelityMode.TWO_D_ONLY
     for model in (
         DcRailExtraction,
         ThermalFieldExtraction,
@@ -375,7 +389,8 @@ def test_transition_defaults_and_legacy_fidelity():
         RfExtraction,
         PhysicsMetric,
     ):
-        assert model.model_fields["executed_fidelity_mode"].default is None
+        expected = FidelityMode.TWO_D_PLUS_3D_ROI if model is RfExtraction else FidelityMode.TWO_D_ONLY
+        assert model.model_fields["executed_fidelity_mode"].default is expected
         assert "fidelity_mode" in model.model_fields
 
 
@@ -410,7 +425,9 @@ def test_field_model_roundtrip_separates_request_from_execution():
         ),
     )
     decoded = FieldModel.model_validate_json(model.model_dump_json())
-    assert decoded == model and decoded.field_token is None
+    assert decoded == model
+    with pytest.raises(ValidationError, match="executed_fidelity_mode"):
+        DcRailExtraction.model_validate({**rail.model_dump(), "executed_fidelity_mode": None})
     assert decoded.diagnostics.gmsh_random_seed is decoded.diagnostics.gmsh_num_threads is None
     assert decoded.requested_fidelity_mode is FidelityMode.FULL_3D
     assert decoded.dc_rails[0].executed_fidelity_mode is FidelityMode.TWO_D_ONLY
@@ -428,10 +445,12 @@ def test_receipt_and_bundle_without_tokens():
         fidelity_mode="2d_only",
     )
     receipt = DeterministicReceipt(**legacy)
-    assert receipt.requested_fidelity_mode is None
+    assert receipt.requested_fidelity_mode is FidelityMode.TWO_D_ONLY
+    with pytest.raises(ValidationError, match="requested_fidelity_mode"):
+        DeterministicReceipt(**legacy, requested_fidelity_mode=None)
     assert receipt.network_disabled is False and receipt.orphan_processes_detected == 0
     bundle = FactsBundle(board_id="sample", overall_verdict="INCONCLUSIVE", accounting={}, receipt=receipt)
-    assert bundle.envelope is bundle.supervisor_token is None
+    assert bundle.receipt == receipt and bundle.sealed_token is None
     updated = DeterministicReceipt(
         **legacy, requested_fidelity_mode="full_3d", network_disabled=True, orphan_processes_detected=2
     )

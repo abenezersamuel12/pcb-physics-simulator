@@ -1,21 +1,21 @@
-"""Passive structural Protocols & invocation configs frozen for Wave 1 builders (ADR-008).
-
-Zero logic, zero imports from `src/`. Guarantees exact signature parity across
-parallel disjoint GPT-6.3 Astra worktrees.
-"""
+"""Passive protocols mirroring public subsystem entrypoints and their invocation config."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import Field
 
+from schemas import board_ir as ir
 from schemas.board_ir import (
     MAX_BOARD_IR_BYTES,
     BoardIR,
     SchematicAndTerminalContract,
+    StackupSpec,
     VoltageDomainMap,
+    VoltageRegime,
 )
 from schemas.build_facts import BuildFacts
 from schemas.canonical_board import CanonicalBoard
@@ -24,12 +24,7 @@ from schemas.errors import FidelityMode
 from schemas.facts_bundle import FactsBundle, RuntimeTelemetry
 from schemas.field_model import FieldModel
 from schemas.part_bundle import PartBundle, PartCatalogEntry, PartCatalogManifest
-from schemas.tokens import (
-    PreFlightBoardToken,
-    StrictBoardIRToken,
-    StrictFidelityMode,
-    StrictSchemaModel,
-)
+from schemas.tokens import StrictFidelityMode, StrictSchemaModel
 
 
 class SimulationRequestConfig(StrictSchemaModel):
@@ -62,16 +57,29 @@ class GeometryCompilerProtocol(Protocol):
         max_primitives: int = 250_000,
         max_vias: int = 20_000,
         require_canonical_bytes: bool = False,
-    ) -> tuple[BoardIR, StrictBoardIRToken]: ...
+    ) -> BoardIR: ...
 
     def compile_board(
         self,
         board: BoardIR,
-        token: StrictBoardIRToken,
         *,
         via_polygon_sides: int = 12,
         render_out_dir: str | None = None,
+        require_dc_witness: bool = True,
     ) -> CanonicalBoard: ...
+
+    def compile_board_bytes(
+        self,
+        raw: bytes | str,
+        *,
+        max_bytes: int = MAX_BOARD_IR_BYTES,
+        max_primitives: int = 250_000,
+        max_vias: int = 20_000,
+        via_polygon_sides: int = 12,
+        render_out_dir: str | None = None,
+        require_canonical_bytes: bool = False,
+        require_dc_witness: bool = True,
+    ) -> tuple[BoardIR, CanonicalBoard]: ...
 
 
 class BuildabilityCheckerProtocol(Protocol):
@@ -116,9 +124,46 @@ class ImporterProtocol(Protocol):
         path: str | Path,
         *,
         voltage_domains: VoltageDomainMap | None = None,
+        explicit_voltage_mv: Mapping[str, int] | None = None,
+        voltage_regime: VoltageRegime = "UNSPECIFIED",
+        selv_max_voltage_mv: int = 5_000,
+        galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
         contract: SchematicAndTerminalContract | None = None,
         board_id: str | None = None,
-    ) -> tuple[BoardIR, PreFlightBoardToken]: ...
+        fab_process_calibration: ir.FabProcessCalibration | None = None,
+        thermal_boundary: ir.ThermalBoundarySpec | None = None,
+        library_zip: str | Path | None = None,
+    ) -> BoardIR: ...
+
+    def import_kicad_pcb_to_board_ir(
+        self,
+        path: str | Path,
+        *,
+        voltage_domains: VoltageDomainMap | None = None,
+        explicit_voltage_mv: Mapping[str, int] | None = None,
+        voltage_regime: VoltageRegime = "UNSPECIFIED",
+        selv_max_voltage_mv: int = 5_000,
+        galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
+        contract: SchematicAndTerminalContract | None = None,
+        board_id: str | None = None,
+        fab_process_calibration: ir.FabProcessCalibration | None = None,
+        thermal_boundary: ir.ThermalBoundarySpec | None = None,
+    ) -> BoardIR: ...
+
+    def import_gerber_dir_to_board_ir(
+        self,
+        gerber_dir: str | Path,
+        *,
+        stackup: StackupSpec | None = None,
+        voltage_domains: VoltageDomainMap | None = None,
+        explicit_voltage_mv: Mapping[str, int] | None = None,
+        voltage_regime: VoltageRegime = "UNSPECIFIED",
+        selv_max_voltage_mv: int = 5_000,
+        galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
+        board_id: str | None = None,
+        fab_process_calibration: ir.FabProcessCalibration | None = None,
+        thermal_boundary: ir.ThermalBoundarySpec | None = None,
+    ) -> BoardIR: ...
 
 
 class PartsCatalogProtocol(Protocol):
@@ -127,6 +172,7 @@ class PartsCatalogProtocol(Protocol):
         pcb_data_dir: str | Path,
         *,
         out_dir: str | Path | None = None,
+        parts_metadata: dict | None = None,
     ) -> PartCatalogManifest: ...
 
     def query_parts(
@@ -136,6 +182,12 @@ class PartsCatalogProtocol(Protocol):
         mpn: str | None = None,
         category: str | None = None,
         verdict: str | None = None,
+        provenance: str | None = None,
+        has_spice: bool | None = None,
+        has_ibis: bool | None = None,
+        has_touchstone: bool | None = None,
+        has_datasheet: bool | None = None,
+        search: str | None = None,
     ) -> list[PartCatalogEntry]: ...
 
 
@@ -148,4 +200,7 @@ class SupervisorProtocol(Protocol):
         execution_mode: Literal["inprocess", "subprocess", "docker"] = "subprocess",
         docker_image: str = "blank-slate-pcb-sim:m1",
         docker_host: str | None = None,
+        pipeline_fn: Callable | None = None,
     ) -> tuple[FactsBundle, RuntimeTelemetry]: ...
+
+    def close_shared_pools(self) -> None: ...

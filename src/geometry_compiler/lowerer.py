@@ -16,7 +16,7 @@ from common_primitives.outline import (
     point,
     xy,
 )
-from common_primitives.pads import _offsets, disc_points, pad_polygon_nm as pad_polygon
+from common_primitives.pads import disc_points, pad_polygon_nm as pad_polygon, unit_circle_offsets
 from schemas.board_ir import ArcSegmentNm, BoardIR, TerminalGroupSpec
 from schemas.canonical_board import (
     ExactFabView,
@@ -37,6 +37,9 @@ from .clipper2_bridge import (
     compile_cache,
     polygon_area_nm2,
 )
+
+# topology_witness uses the same snapped offsets for concentric barrels.
+_offsets = unit_circle_offsets
 
 PLATED = {"via", "pth_pad", "slot_pth"}
 _MAX_GEOM_CACHE_RINGS = 64
@@ -94,7 +97,7 @@ def circle_xy(center, radius, sides=FAB_CIRCLE_SIDES):
     if radius < 1:
         invalid("Disc radius below 1 nm")
     _check_precision([center], ceil(radius))
-    offsets = _offsets(radius, sides)
+    offsets = unit_circle_offsets(radius, sides)
     x, y = xy(center)
     return tuple((x + dx, y + dy) for dx, dy in offsets)
 
