@@ -11,13 +11,8 @@ import numpy as np
 import pytest
 import skrf
 
-from operating_sim.pdn_skrf import (
-    _basis_score,
-    _solve_coupled_modes,
-    _two_port_error,
-    _two_prod,
-    bilinear_s_to_y,
-)
+from common_primitives.bilinear import _basis_score, _solve_coupled_modes, _two_prod, two_port_bilinear_error
+from operating_sim.pdn_skrf import bilinear_s_to_y
 from schemas.errors import AssumptionViolation, HypothesisId
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -92,7 +87,7 @@ def test_inverse_exposes_error_in_old_rotated_solution():
     y = np.array([[19999998343.19272, -1], [-1, 0]], complex) / 50
     exact = _exact_real_error(y, 50, s)
     assert exact > 1e-10
-    assert _two_port_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-12, abs=0)
+    assert two_port_bilinear_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-12, abs=0)
 
 
 def test_passive_short_exposes_rounding_at_50_ohms():
@@ -102,7 +97,7 @@ def test_passive_short_exposes_rounding_at_50_ohms():
     y = (np.ones((2, 2)) - s / r) / 50
     exact = _exact_real_error(y, 50, s)
     assert exact > 5e-6
-    assert _two_port_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-12, abs=0)
+    assert two_port_bilinear_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-12, abs=0)
     with pytest.raises(AssumptionViolation, match="round-trip") as exc:
         bilinear_s_to_y(s)
     assert exc.value.hypothesis_id == HypothesisId.H02
@@ -143,7 +138,7 @@ def test_asymmetric_low_esr_detects_old_rounding_loss():
     y = np.array([[999.9999998890413, -1000.0000000636661], [-999.9999999472496, 1000.0000001218743]])
     exact = _exact_real_error(y, 50, s)
     assert exact > 1e-12
-    assert _two_port_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-10, abs=0)
+    assert two_port_bilinear_error(y, [50, 50], s) == pytest.approx(exact, rel=1e-10, abs=0)
 
 
 def test_singular_coupled_mode():
@@ -228,7 +223,7 @@ def test_exact_milliohm_series_element_unequal_references():
     cross = 2000 * np.sqrt(3750.0)
     s = np.array([[25001, cross], [cross, -24999]]) / 125001
     with np.errstate(all="raise"):
-        assert _two_port_error(y, [50.0, 75.0], s) < 1e-15
+        assert two_port_bilinear_error(y, [50.0, 75.0], s) < 1e-15
 
 
 def test_off_diagonal_preserves_root_rounding_error():
@@ -238,7 +233,7 @@ def test_off_diagonal_preserves_root_rounding_error():
     with localcontext() as ctx:
         ctx.prec = 60
         exact = abs(Decimal(float(s[0, 1])) + 2 * Decimal(3750).sqrt())
-    assert _two_port_error(y, [50, 75], s) == pytest.approx(float(exact), rel=1e-14, abs=0)
+    assert two_port_bilinear_error(y, [50, 75], s) == pytest.approx(float(exact), rel=1e-14, abs=0)
 
 
 def test_floating_series_element_unequal_references():
@@ -294,7 +289,7 @@ def test_reference_precision(z0):
 def test_large_finite_inverse_and_split():
     with np.errstate(all="raise"):
         hi, lo = _two_prod(np.finfo(float).max, 0.75)
-        err = _two_port_error(1.2e150 * np.eye(2), [1, 1], (-1 + 1e-5) * np.eye(2))
+        err = two_port_bilinear_error(1.2e150 * np.eye(2), [1, 1], (-1 + 1e-5) * np.eye(2))
     assert Fraction(hi) + Fraction(lo) == Fraction(np.finfo(float).max) * Fraction(3, 4)
     assert err == pytest.approx(1e-5, rel=1e-10)
 
@@ -315,7 +310,7 @@ def test_unrepresentable_admittance(s, z0):
 
 def test_singular_inverse_denominator():
     with np.errstate(all="raise"), pytest.raises(AssumptionViolation, match="Singular") as exc:
-        _two_port_error(-np.eye(2), [1, 1], np.zeros((2, 2)))
+        two_port_bilinear_error(-np.eye(2), [1, 1], np.zeros((2, 2)))
     assert exc.value.hypothesis_id == HypothesisId.H02
 
 
