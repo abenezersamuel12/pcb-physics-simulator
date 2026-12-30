@@ -817,22 +817,34 @@ def prepare_preflight_packet(
     )
 
 
-def _stub_artwork(fab: Path, board: BoardIR, ids: dict[str, int]) -> list[ir.CopperPrimitive]:
+def _stub_artwork(
+    fab: Path, board: BoardIR, top: int, plane: int
+) -> tuple[dict[str, int], list[ir.CopperPrimitive]]:
     """Use importer source IDs to bind every shape of each X2 object, including R4's two pads."""
     nets = {}
+    declared = set()
     for path in sorted(fab.glob("*Cu.gbr")):
         raw = path.read_text(encoding="utf-8-sig")
         labels = set(re.findall(r"%TO\.N,([^*]+)\*%", raw))
-        if not labels or not labels <= ids.keys():
-            raise ValueError(f"Unexpected stub_short X2 nets on {path.name}")
+        declared.update(labels)
+        if not labels:
+            raise ValueError(f"Missing X2 nets on {path.name}")
         for i, obj in enumerate(gn.GerberFile.from_string(raw).objects):
             # Gerbonara regions can lose attributes. Only single-net artwork is unambiguous.
             if len(labels) == 1:
                 label = next(iter(labels))
             else:
+                if len(obj.attrs.get(".N", ())) != 1:
+                    raise ValueError(f"Ambiguous X2 net on {path.name}#{i}")
                 (label,) = obj.attrs[".N"]
-            nets[f"{path.name}#{i}"] = ids[label]
-    return [p.model_copy(update={"net_id": nets[p.source_id]}) for p in board.copper]
+            nets[f"{path.name}#{i}"] = label
+
+    returns = {nets[p.source_id] for p in board.copper if p.layer_id == plane}
+    feeds = {nets[p.source_id] for p in board.copper if p.layer_id == top and p.kind == "track"} - returns
+    if len(returns) != 1 or len(feeds) != 1 or declared != returns | feeds:
+        raise ValueError("Expected one In1.Cu return and one distinct F.Cu signal net")
+    ids = {next(iter(feeds)): 1, next(iter(returns)): 2}
+    return ids, [p.model_copy(update={"net_id": ids[nets[p.source_id]]}) for p in board.copper]
 
 
 def bind_gerber_stub_short_contract(gerber_dir: str | Path) -> BoardIR:
@@ -841,10 +853,9 @@ def bind_gerber_stub_short_contract(gerber_dir: str | Path) -> BoardIR:
     if (fab / "fab").is_dir():
         fab = fab / "fab"
     board = import_gerber_dir_to_board_ir(fab)
-    ids = {"Net-(J10-Pad1)": 1, "GND": 2}
-    copper = _stub_artwork(fab, board, ids)
     layers = {layer.name: layer.layer_id for layer in board.stackup.layers}
     top, plane = layers["F.Cu"], layers["In1.Cu"]
+    ids, copper = _stub_artwork(fab, board, top, plane)
     tracks = [
         p
         for p in copper
@@ -866,7 +877,10 @@ def bind_gerber_stub_short_contract(gerber_dir: str | Path) -> BoardIR:
     # KiCad placement coordinates use the auxiliary origin at the lower-left Edge.Cuts corner.
     x0 = min(p.x_nm for p in board.outline.outer_ring)
     y0 = min(p.y_nm for p in board.outline.outer_ring)
-    positions = fab / "si-simulation-test-board-top-pos.csv"
+    placements = list(fab.glob("*-top-pos.csv"))
+    if len(placements) != 1:
+        raise ValueError("Expected exactly one *-top-pos.csv placement file")
+    (positions,) = placements
     rows = _csv(positions.read_bytes())
     components, terminals = [], []
     for cid, ref in enumerate(("SP1", "SP2"), 1):
@@ -905,7 +919,7 @@ def bind_gerber_stub_short_contract(gerber_dir: str | Path) -> BoardIR:
             terminals.append(
                 ir.TerminalGroupSpec(
                     terminal_group_id=tid,
-                    name=ref if net == 1 else ref + "_GND",
+                    name=ref if net == 1 else ref + "_RETURN",
                     component_id=cid,
                     logical_pin_group_id=tid,
                     net_id=net,
