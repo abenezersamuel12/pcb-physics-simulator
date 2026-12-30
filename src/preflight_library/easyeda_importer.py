@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from decimal import Decimal
 from io import BytesIO, StringIO
-from math import atan2, degrees, dist, radians, tan
+from math import atan2, degrees, dist, isclose, radians, tan
 from pathlib import Path
 from zipfile import ZipFile, is_zipfile
 
@@ -118,7 +118,7 @@ def _legacy(r):
     if t == "LAYER":
         return dict(layerId=r[1], layerType=r[2], use=bool(r[4] & 1))
     if t == "LAYER_PHYS":
-        return dict(layerId=r[1], thickness=r[3], permittivity=r[4], lossTangent=r[5])
+        return dict(layerId=r[1], material=r[2], thickness=r[3], permittivity=r[4], lossTangent=r[5])
     if t == "ATTR":
         return dict(parentId=r[3], key=r[7], value=r[8])
     if t == "COMPONENT":
@@ -345,7 +345,7 @@ def _layers(rows, log):
             f"Incomplete {len(ids)}L stack. Assumed 35 um for missing copper and distributed missing FR-4 thickness against 1.6 mm nominal total",
         )
         layers = complete_layers(layers)
-    return stack(log, layers), ids
+    return stack(log, layers, correct_templates=True), ids
 
 
 def _pad(a, b, sid, net, origin, angle, mirror, layer):
@@ -418,14 +418,32 @@ def _prohibitions(values):
     return [name for name, keys in aliases.items() if keys & flags]
 
 
-def _slot(a, ring, sid, cid):
+def _check_repair(a, code, label, poly, repaired):
+    # A bowtie can have zero signed area and two nonempty lobes. Only discard lines/points.
+    if poly.area == 0 and repaired.area == 0:
+        audit(a.log, code, f"Dropped collapsed {label} with zero area")
+        return False
+    if poly.area <= 0 or not isclose(repaired.area, poly.area, rel_tol=1e-6):
+        fail(f"Ambiguous {label} repair changes area from {poly.area} to {repaired.area} nm²")
+    return True
+
+
+def _slot(a, ring, sid, cid, edge):
+    if ring and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        audit(a.log, "SLOT_REPAIR", f"Dropped collapsed milled slot {sid} with zero area")
+        return
     poly = Polygon(list(map(xy, ring)))
     if not poly.is_valid:
         fixed = make_valid(poly, method="structure", keep_collapsed=False)
+        if not _check_repair(a, "SLOT_REPAIR", f"milled slot {sid}", poly, fixed):
+            return
         if not isinstance(fixed, Polygon) or fixed.is_empty or fixed.interiors:
             fail(f"Ambiguous milled slot {sid}")
         ring = [point(*v) for v in fixed.exterior.coords[:-1]]
         repaired = Polygon(list(map(xy, ring)))
+        _check_repair(a, "SLOT_REPAIR", f"milled slot {sid}", poly, repaired)
         audit(
             a.log,
             "SLOT_REPAIR",
@@ -434,23 +452,38 @@ def _slot(a, ring, sid, cid):
         poly = repaired
     if not poly.is_valid or not poly.area:
         fail(f"Invalid milled slot {sid}")
+    if not edge.covers(poly):
+        clipped = poly.intersection(edge, grid_size=1)
+        if not clipped.area:
+            fail(f"Milled slot {sid} outside board interior")
+        if not isinstance(clipped, Polygon) or clipped.interiors or not clipped.is_valid:
+            fail(f"Ambiguous clipped milled slot {sid}")
+        audit(a.log, "SLOT_CLIPPED", f"{sid} clipped to board, area {poly.area} to {clipped.area} nm²")
+        poly = clipped
+        ring = [point(*v) for v in poly.exterior.coords[:-1]]
+    center = point(*poly.centroid.coords[0])
+    if not edge.contains(Point(*xy(center))):
+        fail(f"Milled slot {sid} centroid outside board interior")
     # GEOS may set floating point flags for parallel hull edges.
     with np.errstate(divide="ignore", invalid="ignore"):
         corners = list(poly.minimum_rotated_rectangle.exterior.coords)
     width = round(min(dist(p, q) for p, q in zip(corners, corners[1:])))
     a.slot(ring, width)
-    a.drill(
-        "slot_npth", point(*poly.centroid.coords[0]), width, 0, 0, sid, component_id=cid, slot_outline=ring
-    )
+    a.drill("slot_npth", center, width, 0, 0, sid, component_id=cid, slot_outline=ring)
 
 
 def _fill(a, t, sid, rings, layer, net, cid):
+    if len(rings) == 1 and len(rings[0]) < 3:
+        audit(a.log, "SELF_INTERSECTION", f"Dropped collapsed {t} {sid} with zero area")
+        return
     poly = Polygon(list(map(xy, rings[0])), [list(map(xy, r)) for r in rings[1:]])
     pieces = [rings]
     if not poly.is_valid:
-        # GEOS linework keeps both lobes of a bow tie. Collapsed lines have no area.
         decoded = make_valid(poly)
+        if not _check_repair(a, "SELF_INTERSECTION", f"{t} {sid}", poly, decoded):
+            return
         valid = set_precision(decoded, 1)
+        _check_repair(a, "SELF_INTERSECTION", f"{t} {sid}", poly, valid)
         if not valid.equals(decoded):
             audit(
                 a.log,
@@ -490,7 +523,29 @@ def _fill(a, t, sid, rings, layer, net, cid):
         )
 
 
-def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=None):
+def _keepout_ring(a, ring, sid):
+    if len(ring) < 3:
+        fail(f"Degenerate keepout {sid}")
+    poly = Polygon(list(map(xy, ring)))
+    if poly.is_valid:
+        return ring
+    # A twice-traced overlap is still prohibited. Require one shell containing
+    # every even-odd face, with the excess area accounted for by double coverage.
+    shell = make_valid(poly, method="structure", keep_collapsed=False)
+    faces = make_valid(poly)
+    if (
+        not isinstance(shell, Polygon)
+        or shell.is_empty
+        or shell.interiors
+        or not shell.covers(faces)
+        or not isclose(poly.area, 2 * shell.area - faces.area, rel_tol=1e-9)
+    ):
+        fail(f"Ambiguous keepout {sid}")
+    audit(a.log, "SELF_INTERSECTION", f"Kept overlapping keepout {sid} as one shell, area {shell.area} nm²")
+    return [point(*v) for v in shell.exterior.coords[:-1]]
+
+
+def _draw(a, t, sid, b, layers, edge, origin=point(0, 0), angle=0, mirror=False, cid=None):
     lid = b["layerId"]
     net = a.net(b.get("netName"))
     if mirror and lid in (1, 2):
@@ -507,7 +562,7 @@ def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=N
                     fail(f"Open footprint slot without width {sid}")
                 route = LineString(list(map(xy, ring))).buffer(b["width"] * MIL / 2)
                 ring = [point(*p) for p in route.exterior.coords[:-1]]
-            _slot(a, ring, sid, cid)
+            _slot(a, ring, sid, cid, edge)
         return
     if lid not in layers and not (lid == 12 and t == "REGION"):
         return
@@ -549,7 +604,7 @@ def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=N
                     kind="mechanical_keepout" if prohibited == ["footprints"] else "copper_keepout",
                     prohibited_primitives=prohibited,
                     layer_ids=a.layers if lid == 12 else [layer],
-                    polygon=ring,
+                    polygon=_keepout_ring(a, ring, sid),
                     owner_component_id=cid,
                 )
             )
@@ -822,18 +877,31 @@ def _board_masks(rows, layers):
     return {layer: STRtree(shapes) for layer, shapes in openings.items()}
 
 
-def _mask_open(obj, defaults):
-    for layer, field, key in (
-        (1, "topSolderExpansion", "padTopExpan"),
-        (2, "bottomSolderExpansion", "padBotExpan"),
+def _mask_open(obj, defaults, mirror=False):
+    lid = obj["layerId"]
+    if mirror and lid in (1, 2):
+        lid = 3 - lid
+    for layer, expansion, default in (
+        (1, obj.get("topSolderExpansion"), defaults.get("padTopExpan")),
+        (
+            2,
+            obj.get("bottomSolderExpansion", obj.get("botSolderExpansion")),
+            defaults.get("padBotExpan", defaults.get("padBottomExpan")),
+        ),
     ):
-        if obj["layerId"] not in (layer, 12):
+        if lid not in (layer, 12):
             continue
-        expansion = obj.get(field)
         if expansion is None:
-            expansion = defaults.get(key)
+            expansion = default
+        if expansion is None:
+            continue
         spec = obj["defaultPad"]
-        if expansion is not None and 2 * expansion > -min(spec.get("width", 1), spec.get("height", 1)):
+        if spec["padType"] == "POLYGON":
+            x, y, u, v = Polygon(list(map(xy, _paths(spec)[0]))).bounds
+            short_side = min(u - x, v - y) / MIL
+        else:
+            short_side = min(spec["width"], spec["height"])
+        if 2 * expansion > -short_side:
             return True
     return False
 
@@ -904,6 +972,7 @@ def _import_board(
                     )
                 )
     edge = outline(board, log) if board else _profile(edges, rows, log)
+    interior = Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
     draw = {"LINE", "ARC", "TEARDROP", "FILL", "POLY", "REGION"}
     for t, s, b, _ in rows:
         if t == "VIA":
@@ -916,7 +985,7 @@ def _import_board(
                 s,
             )
         elif t in draw:
-            _draw(a, t, s, b, layers)
+            _draw(a, t, s, b, layers, interior)
         elif t in ("COMPONENT", "PAD"):
             loose = t == "PAD"
             origin = point(0, 0) if loose else point(b["x"] * MIL, b["y"] * MIL)
@@ -975,7 +1044,7 @@ def _import_board(
                 source = s if loose else f"{s}/{pid}"
                 # Pro logs can address either the local ID or its instance-prefixed form.
                 binding = (s, s + pid) if (s, s + pid) in fp_nets else (s, pid)
-                if lid in (5, 6) and kind in draw:
+                if lid in (5, 6) and kind in draw and kind != "REGION":
                     mask = True
                 if kind == "VIA":
                     key = (s, pid, pid)
@@ -985,7 +1054,7 @@ def _import_board(
                     center = place(origin, obj["centerX"] * MIL, obj["centerY"] * MIL, angle, mirror)
                     vias.append((center, obj, name, source))
                 elif kind == "PAD":
-                    mask |= _mask_open(obj, solder)
+                    mask |= _mask_open(obj, solder, mirror)
                     num = str(obj["num"])
                     key = (s, num, pid) if (s, num, pid) in pins else (s, num, "")
                     alternatives = pin_keys[s, num]
@@ -1005,12 +1074,16 @@ def _import_board(
                     pads.append(_pad(a, obj, source, a.net(name), origin, angle, mirror, lids))
                 elif kind == "POLY" and lid in (48, 49):
                     ring = _paths(obj)[0]
-                    if len(ring) > len(body) and ring[0] == ring[-1]:
-                        body = [place(origin, *xy(p), angle, mirror) for p in ring]
+                    if ring[0] == ring[-1]:
+                        ring = ring[:-1]
+                        if len(ring) < 3 or not Polygon(list(map(xy, ring))).area:
+                            audit(log, "DEGENERATE_COURTYARD", f"Ignored zero-area courtyard {source}")
+                        elif len(ring) > len(body):
+                            body = [place(origin, *xy(p), angle, mirror) for p in ring]
                 elif kind in draw:
                     if binding in fp_nets:
                         obj = dict(obj, netName=fp_nets[binding])
-                    _draw(a, kind, source, obj, layers, origin, angle, mirror, cid)
+                    _draw(a, kind, source, obj, layers, interior, origin, angle, mirror, cid)
             for center, obj, name, source in vias:
                 net = a.net(name)
                 if not net:
@@ -1113,10 +1186,12 @@ def export_board_ir_to_easyeda(board: BoardIR) -> str:
             points.append(points[0])
         return [*pos(points[0]), "L", *(v for p in points[1:] for v in pos(p))]
 
-    for i, poly in enumerate(
-        [board.outline.outer_ring, *board.outline.cutouts, *(s.polygon for s in board.outline.milled_slots)]
-    ):
+    for i, poly in enumerate([board.outline.outer_ring, *board.outline.cutouts]):
         rows.append(["POLY", f"edge{i}", 0, "", 11, 1, ring(poly), 0])
+    milled = set()
+    for slot in board.outline.milled_slots:
+        rows.append(["FILL", f"mill{slot.slot_id}", 0, "", 12, 0, 0, [ring(slot.polygon)], 0])
+        milled.add(tuple(map(xy, slot.polygon)))
     for c in board.copper:
         head = [f"cu{c.primitive_id}", 0, nets[c.net_id], layers[c.layer_id]]
         if c.polygon:
@@ -1148,7 +1223,14 @@ def export_board_ir_to_easyeda(board: BoardIR) -> str:
             spec = (
                 ["POLYGON", ring(p.polygon)]
                 if p.polygon
-                else [shape, p.width_nm / MIL, p.height_nm / MIL, 25 if p.shape == "roundrect" else 0]
+                else [
+                    shape,
+                    p.width_nm / MIL,
+                    p.height_nm / MIL,
+                    200 * (p.corner_radius_nm or 0) / min(p.width_nm, p.height_nm)
+                    if p.shape == "roundrect"
+                    else 0,
+                ]
             )
             hole = None
             offset = point(0, 0)
@@ -1233,6 +1315,8 @@ def export_board_ir_to_easyeda(board: BoardIR) -> str:
                 ]
             )
         elif "npth" in d.kind:
+            if d.slot_outline and tuple(map(xy, d.slot_outline)) in milled:
+                continue
             path = (
                 ring(d.slot_outline)
                 if d.slot_outline

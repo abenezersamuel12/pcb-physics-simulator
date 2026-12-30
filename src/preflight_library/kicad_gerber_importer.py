@@ -13,7 +13,7 @@ from math import dist, isclose
 from pathlib import Path
 
 import gerbonara as gn
-from shapely import LineString, MultiPolygon, Point, Polygon, STRtree, box, polygonize, unary_union
+from shapely import LineString, MultiPolygon, Point, Polygon, STRtree, box, get_parts, polygonize, unary_union
 from shapely.affinity import rotate
 
 import schemas.board_ir as ir
@@ -300,9 +300,12 @@ def _infer_nets(a, infer):
 def _kstack(root, log):
     names = [v[1] for v in _get(root, "layers") if v[1].endswith(".Cu")] or ["F.Cu", "B.Cu"]
     specs = []
+    materials = {}
     for layer_spec in _all(_get(_get(root, "setup"), "stackup"), "layer"):
         if layer_spec[1] in names or _value(layer_spec, "type") in ("core", "prepreg"):
             cu = layer_spec[1] in names
+            if not cu:
+                materials[layer_spec[1]] = _value(layer_spec, "material")
             specs.append(
                 (
                     layer_spec[1],
@@ -328,7 +331,7 @@ def _kstack(root, log):
             specs = complete_layers(specs, thickness)
         else:
             specs = defaults
-    return stack(log, specs)
+    return stack(log, specs, correct_templates=False, materials=materials)
 
 
 def _enabled(node, key):
@@ -349,7 +352,7 @@ def _prune_rings(a, prune):
         for pad in c.pads:
             if pad.pad_id not in prune:
                 continue
-            ends = {pad.layer_ids[0], pad.layer_ids[-1]}
+            ends = {min(pad.layer_ids), max(pad.layer_ids)}
             shape = pad_shape(pad)
             keep = []
             for layer in pad.layer_ids:
@@ -377,7 +380,7 @@ def _body_outline(lines, bottom):
             paths = lines.get(f"{face}.{kind}")
             if not paths:
                 continue
-            loops = polygonize(paths)
+            loops = polygonize(get_parts(unary_union(paths)))
             if not loops.is_empty:
                 shell = max(loops.geoms, key=lambda p: p.area)
                 return [point(*v) for v in shell.exterior.coords[:-1]]
@@ -683,7 +686,7 @@ def _artwork(path):
         with ZipFile(BytesIO(archive.read(nested[0]))) as z:
             files = {n: z.read(n) for n in sorted(z.namelist())}
             for n in archive.namelist():
-                if _sidecar(n):
+                if Path(n).name.lower() == "stackup.json":
                     files[n] = archive.read(n)
             return files
 
@@ -696,9 +699,9 @@ def _sidecar(name):
 
 
 def _role(name, raw):
-    n = name.lower()
+    n = Path(name).name.lower()
     head = raw[:8192]
-    if _sidecar(name):
+    if _sidecar(name) or n.endswith(".gme"):
         return None
     if raw.lstrip().startswith(b"M48") or re.search(rb"(?im)^;\s*TYPE=(?:NON_)?PLATED", head):
         return "drill"
@@ -716,12 +719,18 @@ def _role(name, raw):
         return None
     if n.endswith((".drl", ".xln", ".exc")):
         return "drill"
-    if n.endswith((".gko", ".gm1", ".gml", ".gme")) or "edge_cuts" in n or "edge.cuts" in n:
+    if n.endswith((".gko", ".gm1", ".gml")) or "edge_cuts" in n or "edge.cuts" in n:
         return "edge"
     if n.endswith(".gtl") or re.search(r"f[._-]cu\.g(?:br|er)$", n):
         return 0
     if n.endswith(".gbl") or re.search(r"b[._-]cu\.g(?:br|er)$", n):
         return 1000
+    if re.search(
+        r"silk|mask|paste|assy|assembly|fab|mech|doc|user|drill|dwg|overlay|legend|keepout|courtyard", n
+    ):
+        return None
+    if re.search(r"(?:^|[._-])l[14]\.g(?:br|er)$", n):
+        return None
     inner = re.search(r"(?:\.g[pl]?|(?:^|[./_-])(?:in|l))(\d+)(?:[._-]cu)?(?:\.g(?:br|er))?$", n)
     return int(inner[1]) if inner else None
 
@@ -734,11 +743,14 @@ def _fab_stack(files, inner, log):
         fail("Ambiguous stackup.json sidecars")
     name, raw = specs[0]
     rows = []
+    materials = {}
     for item in json.loads(raw)["layers"]:
         kind = item["type"].lower()
         if kind not in ("copper", "core", "prepreg", "dielectric"):
             continue
         cu = kind == "copper"
+        if not cu:
+            materials[item["name"]] = item.get("material")
         er = item.get("epsilon", item.get("epsilon_r"))
         loss = item.get("lossTangent", item.get("loss_tangent"))
         rows.append(
@@ -772,74 +784,7 @@ def _fab_stack(files, inner, log):
             f"{name} partial stack. Retained supplied layers, completed missing values with 35 um copper and 1.6 mm nominal total",
         )
         rows = complete_layers(rows)
-    return stack(log, rows, correct_templates=False)
-
-
-def _net_points(name, raw, layers):
-    if name.lower().endswith(".json"):
-        data = json.loads(raw)
-        unit = data["lengthUnit"].lower()
-        scale = {"mil": 25400, "mm": MM, "inch": 25400000, "in": 25400000}.get(unit)
-        if not scale:
-            fail(f"Unknown probe units {unit}")
-        pins = data["pins"]
-        for values in pins["rows"]:
-            pin = dict(zip(pins["fields"], values, strict=True))
-            side = pin["LAYER"]
-            targets = {"T": layers[:1], "B": layers[-1:]}.get(side, layers)
-            if pin.get("HOLE_SIZE"):
-                targets = layers
-            yield pin["NET_NAME"], round(pin["PIN_X"] * scale), round(pin["PIN_Y"] * scale), targets
-    else:
-        from gerbonara.ipc356 import Netlist
-
-        for rec in Netlist.from_string(raw.decode("utf-8-sig"), filename=name).test_records:
-            if rec.x is None or rec.y is None:
-                fail(f"Missing IPC-D-356 coordinates in {name}")
-            index = rec.access_layer
-            targets = layers[index - 1 : index] if index else layers
-            yield rec.net_name, _nm(gn.MM(rec.x, rec.unit)), _nm(gn.MM(rec.y, rec.unit)), targets
-
-
-def _artwork_nets(a, files):
-    sources = [(n, r) for n, r, _ in files if _sidecar(n) and Path(n).name.lower() != "stackup.json"]
-    if not sources:
-        audit(a.log, "ARTWORK_ONLY", "No netlist supplied. Objects retain net_id 0")
-        return
-    shapes = [_metal_shape(o) for o in a.copper]
-    tree = STRtree(shapes)
-    drills = STRtree([Point(*xy(d.center)) for d in a.drills])
-    contacts = defaultdict(set)
-    bores = defaultdict(set)
-    for name, raw in sources:
-        matched = total = 0
-        for net, x, y, targets in _net_points(name, raw, a.layers):
-            if not net or net == "N/C":
-                continue
-            total += 1
-            nid = a.net(net)
-            pt = Point(x, y)
-            found = False
-            for i in tree.query(pt, predicate="intersects"):
-                if a.copper[i].layer_id in targets:
-                    contacts[i].add(nid)
-                    found = True
-            for j in drills.query(pt, predicate="dwithin", distance=REGISTRATION_NM):
-                if a.drills[j].plating_thickness_nm:
-                    bores[j].add(nid)
-                    found = True
-            matched += found
-        audit(
-            a.log,
-            "PROBE_NETLIST",
-            f"{name}: {matched}/{total} named test points matched, {total - matched} unresolved",
-        )
-    for objects, hits in ((a.copper, contacts), (a.drills, bores)):
-        for index, nets in hits.items():
-            if len(nets) > 1:
-                audit(a.log, "AMBIGUOUS_PROBE", f"{objects[index].source_id} touches net IDs {sorted(nets)}")
-            else:
-                objects[index] = objects[index].model_copy(update={"net_id": next(iter(nets))})
+    return stack(log, rows, correct_templates=False, materials=materials)
 
 
 def _stroke(pr):
@@ -897,19 +842,31 @@ def _drill_boundary(edge):
     return Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
 
 
+def _on_board(boundary, center, plated_radius=0):
+    # Only a plated bore can straddle the outer contour. Tangency removes no material.
+    return boundary.contains(center) or (
+        plated_radius > 0
+        and not Polygon(boundary.exterior).contains(center)
+        and boundary.exterior.distance(center) < plated_radius
+    )
+
+
 def _aux_origin(holes, flash_tree, boundary, log):
     """Try the outline minimum once, using all drill centers including slots and NPTH."""
     x0, y0 = map(round, boundary.bounds[:2])
     if not holes or (x0, y0) == (0, 0):
         return None
-    outside = sum(boundary.distance(Point(x, y)) > d / 2 for x, y, d, *_ in holes)
+    outside = sum(
+        not _on_board(boundary, Point(x, y), d / 2 if plated and not slot else 0)
+        for x, y, d, slot, plated in holes
+    )
     if outside * 5 <= 4 * len(holes):
         return None
 
     hits = 0
-    for x, y, d, *_ in holes:
+    for x, y, d, slot, plated in holes:
         shifted = Point(x + x0, y + y0)
-        if boundary.distance(shifted) > d / 2:
+        if not _on_board(boundary, shifted, d / 2 if plated and not slot else 0):
             return None
         if len(flash_tree.query(shifted, predicate="dwithin", distance=REGISTRATION_NM)):
             hits += 1
@@ -930,7 +887,7 @@ def _alignment(centers, flashes, edge, log, *, require_flash=True, radii=None):
 
     def inside(delta):
         x, y = delta
-        return all(area.distance(Point(u + x, v + y)) <= (radii or {}).get((u, v), 0) for u, v in centers)
+        return all(_on_board(area, Point(u + x, v + y), (radii or {}).get((u, v), 0)) for u, v in centers)
 
     if not centers:
         return (0, 0)
@@ -968,16 +925,7 @@ def _alignment(centers, flashes, edge, log, *, require_flash=True, radii=None):
             f"Applied {delta} nm offset matching {hits}/{len(sample)} sampled drill centers",
         )
         return delta
-    # Edge-plated holes can have clipped lands instead of concentric flashes.
-    # Only waive a missing match if the bore itself reaches the profile.
-    registered = zero
-    if radii and require_flash and zero < 0.75 * len(sample):
-        registered += sum(
-            area.exterior.distance(Point(x, y)) <= radii[x, y]
-            and not len(index.query(Point(x, y), predicate="dwithin", distance=REGISTRATION_NM))
-            for x, y in sample
-        )
-    if not inside((0, 0)) or (require_flash and registered < 0.75 * len(sample)):
+    if not inside((0, 0)) or (require_flash and zero < 0.75 * len(sample)):
         fail(f"Excellon registration unresolved ({zero}/{len(sample)} flash matches)")
     return (0, 0)
 
@@ -1011,8 +959,8 @@ def import_gerber_dir_to_board_ir(
             "ASSUMED_STACKUP",
             f"Artwork indicates {len(names)} copper layers. Assumed 1.6 mm FR-4, 35 um copper and 25 um plating",
         )
-        stackup = stack(log, nominal_layers(names))
-    a = Assembly(stackup if stackup is not None else stack(log), log)
+        stackup = stack(log, nominal_layers(names), correct_templates=False)
+    a = Assembly(stackup if stackup is not None else stack(log, correct_templates=False), log)
     if len(inner) > len(a.layers) - 2:
         fail("Stackup missing inner copper")
     film_layers = {0: a.layers[0], 1000: a.layers[-1], **dict(zip(inner, a.layers[1:-1]))}
@@ -1022,7 +970,7 @@ def import_gerber_dir_to_board_ir(
     holes = {}
     repeats = 0
     seen = set()
-    priority = {".gko": 0, ".gme": 2, ".gm1": 3}
+    priority = {".gko": 0, ".gm1": 2}
     files.sort(key=lambda item: priority.get(Path(item[0]).suffix.lower(), 1) if item[2] == "edge" else 1)
     for name, raw, role in files:
         if role is None or (role == "edge" and edges):
@@ -1064,7 +1012,12 @@ def import_gerber_dir_to_board_ir(
                 holes[key] = (f"{name}#{i}", tag)
             continue
         f = gn.GerberFile.from_string(raw.decode("utf-8-sig"))
-        items = [(f"{name}#{i}", p) for i, obj in enumerate(f.objects) for p in obj.to_primitives(unit=gn.MM)]
+        items = [
+            (f"{name}#{i}", p)
+            for i, obj in enumerate(f.objects)
+            if role != "edge" or not isinstance(obj, Flash)
+            for p in obj.to_primitives(unit=gn.MM)
+        ]
         if role == "edge":
             for _, pr in items:
                 if isinstance(pr, (gp.Line, gp.Arc)):
@@ -1079,13 +1032,16 @@ def import_gerber_dir_to_board_ir(
             continue
         layer = film_layers[role]
         seen.add(layer)
+        film = _compose(items) if any(not p.polarity_dark for _, p in items) else None
         for o in f.objects:
             if isinstance(o, Flash) and o.polarity_dark:
                 (x, y), (u, v) = o.bounding_box(unit=gn.MM)
                 key = layer, _nm((x + u) / 2), _nm((y + v) / 2)
+                if film is not None and not film.covers(Point(key[1:])):
+                    continue
                 flashes[key] = max(flashes.get(key, 0), _nm(min(u - x, v - y)))
-        if any(not p.polarity_dark for _, p in items):
-            _regions(a, layer, name, _compose(items))
+        if film is not None:
+            _regions(a, layer, name, film)
         else:
             for sid, pr in items:
                 if isinstance(pr, (gp.Line, gp.Arc)) and pr.width > 0:
@@ -1118,8 +1074,9 @@ def import_gerber_dir_to_board_ir(
     centers_by_layer = [(x, y) for _, x, y in flashes]
     flash_tree = STRtree([Point(p) for p in centers_by_layer])
     radii = {}
-    for x, y, d, *_ in holes:
-        radii[x, y] = min(radii.get((x, y), d / 2), d / 2)
+    for x, y, d, slot, plated in holes:
+        if plated and not slot:
+            radii[x, y] = min(radii.get((x, y), d / 2), d / 2)
     boundary = _drill_boundary(edge)
     offset = _aux_origin(holes, flash_tree, boundary, log)
     if offset is None:
@@ -1138,7 +1095,8 @@ def import_gerber_dir_to_board_ir(
     diameters = list(flashes.values())
     for (x, y, d, slot, plated), (sid, via) in holes.items():
         center = point(x + dx, y + dy)
-        if boundary.distance(Point(*xy(center))) > d / 2:
+        location = Point(*xy(center))
+        if not _on_board(boundary, location, d / 2 if plated and not slot else 0):
             raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Drill {sid} outside board")
         kind = (
             ("slot_pth" if plated else "slot_npth")
@@ -1149,14 +1107,19 @@ def import_gerber_dir_to_board_ir(
         )
         ring = []
         if slot:
-            poly = LineString(slot).buffer(d / 2, quad_segs=12)
-            ring = [point(u + dx, v + dy) for u, v in poly.exterior.coords[:-1]]
+            route = LineString([(u + dx, v + dy) for u, v in slot])
+            if not boundary.contains_properly(route):
+                raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Slot {sid} outside board")
+            poly = route.buffer(d / 2, quad_segs=12)
+            ring = [point(u, v) for u, v in poly.exterior.coords[:-1]]
         diameter = 0
         if plated:
-            matches = flash_tree.query_nearest(Point(*xy(center)), max_distance=REGISTRATION_NM)
+            matches = flash_tree.query_nearest(location, max_distance=REGISTRATION_NM)
             diameter = max((diameters[j] for j in matches), default=0)
-            if kind == "via" and not diameter and boundary.exterior.distance(Point(*xy(center))) > d / 2:
+            if kind == "via" and not diameter:
                 fail(f"Plated via {sid} has no matching flash within {REGISTRATION_NM} nm")
+            if not diameter and boundary.exterior.distance(location) <= d / 2:
+                raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"No edge flash for {sid}")
             if not diameter:
                 audit(
                     log,
@@ -1164,7 +1127,7 @@ def import_gerber_dir_to_board_ir(
                     f"{sid} has no matching flash. Retained drill without inferred annulus",
                 )
         a.drill(kind, center, d, diameter, 0, sid, slot_outline=ring)
-    _artwork_nets(a, files)
+    audit(log, "ARTWORK_ONLY", "Raw Gerber copper and drills retain net_id 0. Probe sidecars ignored.")
     return a.finish(
         board_id or path.stem,
         "gerber",

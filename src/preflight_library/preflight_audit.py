@@ -21,6 +21,8 @@ MM = 1_000_000
 SNAP = 50_000
 FIXES = {
     "SELF_INTERSECTION",
+    "SLOT_REPAIR",
+    "SLOT_CLIPPED",
     "S133",
     "S154",
     "DUMMY_SMD_DRILL",
@@ -140,8 +142,15 @@ def nominal_layers(names, thickness=1_600_000):
     return complete_layers(rows, thickness)
 
 
-def stack(log, layers=None, *, correct_templates=True):
+def _fr4_default(material, er):
+    return (er is None or 3_800_000 <= er <= 5_000_000) and bool(
+        re.fullmatch(r"(?:fr[- ]?4|default|core|prepreg|dielectric)(?: \d+)?", material.strip(), re.I)
+    )
+
+
+def stack(log, layers=None, *, correct_templates=True, materials=None):
     """Top to bottom (name, copper?, thickness nm, Er ppm, loss ppm)."""
+    materials = materials or {}
     if layers:
         layers = list(layers)
         total = sum(layer_spec[2] for layer_spec in layers)
@@ -155,15 +164,19 @@ def stack(log, layers=None, *, correct_templates=True):
         elif (
             correct_templates
             and len(layers) == 3
+            and [row[1] for row in layers] == [True, False, True]
             and (abs(total - 320000) <= 2000 or abs(layers[1][2] - 320000) <= 2000)
         ):
-            name, _, _, er, loss = layers[1]
-            layers[1] = (name, False, 1_600_000 - layers[0][2] - layers[2][2], er, loss)
-            audit(
-                log,
-                "S133",
-                f"Adjusted template core to 1.6 mm total from {total} nm, retained copper and material",
-            )
+            name, _, thickness, er, loss = layers[1]
+            core = 1_600_000 - layers[0][2] - layers[2][2]
+            material = materials.get(name) or name
+            if thickness > 0 and core > 0 and _fr4_default(material, er) and loss in (None, 20_000):
+                layers[1] = (name, False, core, er, loss)
+                audit(
+                    log,
+                    "S133",
+                    f"Adjusted template core to 1.6 mm total from {total} nm, retained copper and material",
+                )
     else:
         audit(log, "ASSUMED_STACKUP", "No complete stackup. Assumed 1.6 mm FR-4, 35 um Cu and 25 um plating")
     if not layers:
@@ -175,7 +188,8 @@ def stack(log, layers=None, *, correct_templates=True):
     z = sum(layer_spec[2] for layer_spec in layers)
     specs = []
     for i, (name, cu, t, er, loss) in enumerate(layers, 1):
-        if not cu and (er is None or loss is None):
+        material = materials.get(name) or name
+        if not cu and (er is None or loss is None) and _fr4_default(material, er):
             defaults = []
             if er is None:
                 er = 4_400_000
@@ -184,6 +198,8 @@ def stack(log, layers=None, *, correct_templates=True):
                 loss = 20_000
                 defaults.append("tan_delta=0.02")
             audit(log, "ASSUMED_DIELECTRIC", f"{name}: assumed {', '.join(defaults)}", i)
+        elif not cu and loss is None:
+            audit(log, "UNKNOWN_LOSS_TANGENT", f"{material}: er_ppm={er}, tan_delta_ppm left unset", i)
         z -= t
         specs.append(
             ir.LayerSpec(
@@ -298,7 +314,10 @@ domains = build_domains
 
 def thermal_label(*values):
     return any(
-        re.search(r"(?i)(?:^|[^a-z])(?:ep(?:ad)?|exposed[ _-]*pad|thermal(?:[ _-]*pad)?)(?:$|[^a-z])", str(v))
+        re.search(
+            r"(?i)(?:^|[^a-z])(?:pad_prop_heatsink|ep(?:ad)?|exposed[ _-]*pad|thermal(?:[ _-]*pad)?)(?:$|[^a-z])",
+            str(v),
+        )
         for v in values
     )
 
@@ -343,10 +362,14 @@ def certify(board):
         _check_polygon("cutout", ring)
     for slot in edge.milled_slots:
         _check_polygon(f"slot {slot.slot_id}", slot.polygon)
+    for ko in board.keepouts:
+        _check_polygon(f"keepout {ko.keepout_id}", ko.polygon)
     for obj in board.copper:
         if obj.polygon or obj.kind in ("fill", "pour", "region"):
             _check_polygon(obj.source_id, obj.polygon, obj.holes)
     for comp in board.components:
+        if comp.body_outline:
+            _check_polygon(f"body_outline {comp.refdes}", comp.body_outline)
         for pad in comp.pads:
             if pad.polygon or pad.shape == "polygon":
                 _check_polygon(pad.source_id, pad.polygon)
