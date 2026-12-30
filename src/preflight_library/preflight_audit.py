@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from math import atan2, ceil, cos, dist, radians, sin, tau
 from typing import Literal
 
-from shapely import LineString, Polygon, get_parts, polygonize_full, unary_union
+from shapely import LineString, Polygon, Point, box, get_parts, polygonize_full, unary_union
+from shapely.affinity import rotate
 
 import schemas.board_ir as ir
 from schemas.errors import AssumptionViolation, HypothesisId, ProvenanceTier
@@ -18,6 +20,9 @@ VoltageRegime = Literal["BARRIER_RATED", "SELV_NO_BARRIER", "UNSPECIFIED"]
 MM = 1_000_000
 SNAP = 50_000
 FIXES = {
+    "SELF_INTERSECTION",
+    "SLOT_REPAIR",
+    "SLOT_CLIPPED",
     "S133",
     "S154",
     "DUMMY_SMD_DRILL",
@@ -132,33 +137,69 @@ def nominal_layers(names, thickness=1_600_000):
     rows = []
     for i, name in enumerate(names):
         if i:
-            rows.append((f"FR-4 {i}", False, 0, 4400000, 20000))
+            rows.append((f"FR-4 {i}", False, 0, None, None))
         rows.append((name, True, 35000, None, None))
     return complete_layers(rows, thickness)
 
 
-def stack(log, layers=None):
+def _fr4_default(material, er):
+    return (er is None or 3_800_000 <= er <= 5_000_000) and bool(
+        re.fullmatch(r"(?:fr[- ]?4|default|core|prepreg|dielectric)(?: \d+)?", material.strip(), re.I)
+    )
+
+
+def stack(log, layers=None, *, correct_templates=True, materials=None):
     """Top to bottom (name, copper?, thickness nm, Er ppm, loss ppm)."""
+    materials = materials or {}
     if layers:
         layers = list(layers)
         total = sum(layer_spec[2] for layer_spec in layers)
-        if 20_000 <= total <= 80_000 and all(layer_spec[2] < 4000 for layer_spec in layers if layer_spec[1]):
+        if (
+            correct_templates
+            and 20_000 <= total <= 80_000
+            and all(layer_spec[2] < 4000 for layer_spec in layers if layer_spec[1])
+        ):
             layers = [(n, c, round(t * 1000 / 25.4), e, d) for n, c, t, e, d in layers]
             audit(log, "S154", f"Converted mm misread as mil, original {total} nm")
-        elif len(layers) == 3 and (abs(total - 320000) <= 2000 or abs(layers[1][2] - 320000) <= 2000):
-            audit(log, "S133", f"Replaced 0.32 mm template ({total} nm total) with 1.6 mm FR-4")
-            layers = None
+        elif (
+            correct_templates
+            and len(layers) == 3
+            and [row[1] for row in layers] == [True, False, True]
+            and (abs(total - 320000) <= 2000 or abs(layers[1][2] - 320000) <= 2000)
+        ):
+            name, _, thickness, er, loss = layers[1]
+            core = 1_600_000 - layers[0][2] - layers[2][2]
+            material = materials.get(name) or name
+            if thickness > 0 and core > 0 and _fr4_default(material, er) and loss in (None, 20_000):
+                layers[1] = (name, False, core, er, loss)
+                audit(
+                    log,
+                    "S133",
+                    f"Adjusted template core to 1.6 mm total from {total} nm, retained copper and material",
+                )
     else:
         audit(log, "ASSUMED_STACKUP", "No complete stackup. Assumed 1.6 mm FR-4, 35 um Cu and 25 um plating")
     if not layers:
         layers = [
             ("F.Cu", True, 35000, None, None),
-            ("FR-4", False, 1530000, 4400000, 20000),
+            ("FR-4", False, 1530000, None, None),
             ("B.Cu", True, 35000, None, None),
         ]
     z = sum(layer_spec[2] for layer_spec in layers)
     specs = []
     for i, (name, cu, t, er, loss) in enumerate(layers, 1):
+        material = materials.get(name) or name
+        if not cu and (er is None or loss is None) and _fr4_default(material, er):
+            defaults = []
+            if er is None:
+                er = 4_400_000
+                defaults.append("er=4.4")
+            if loss is None:
+                loss = 20_000
+                defaults.append("tan_delta=0.02")
+            audit(log, "ASSUMED_DIELECTRIC", f"{name}: assumed {', '.join(defaults)}", i)
+        elif not cu and loss is None:
+            audit(log, "UNKNOWN_LOSS_TANGENT", f"{material}: er_ppm={er}, tan_delta_ppm left unset", i)
         z -= t
         specs.append(
             ir.LayerSpec(
@@ -271,7 +312,70 @@ def build_domains(
 domains = build_domains
 
 
+def thermal_label(*values):
+    return any(
+        re.search(
+            r"(?i)(?:^|[^a-z])(?:pad_prop_heatsink|ep(?:ad)?|exposed[ _-]*pad|thermal(?:[ _-]*pad)?)(?:$|[^a-z])",
+            str(v),
+        )
+        for v in values
+    )
+
+
+def pad_shape(pad):
+    if pad.polygon:
+        return Polygon(list(map(xy, pad.polygon)))
+    x, y = xy(pad.center)
+    w, h = pad.width_nm / 2, pad.height_nm / 2
+    if pad.shape == "circle":
+        return Point(x, y).buffer(w)
+    r = min(w, h) if pad.shape == "oval" else min(w, h, pad.corner_radius_nm or 0)
+    shape = box(x - w + r, y - h + r, x + w - r, y + h - r)
+    if r:
+        shape = shape.buffer(r)
+    return rotate(shape, pad.rotation_mdeg / 1000, origin=(x, y))
+
+
+def pad_contract(components):
+    groups = dict.fromkeys(
+        (p.net_id, c.component_id, p.logical_pin_group_id) for c in components for p in c.pads if p.net_id
+    )
+    return ir.SchematicAndTerminalContract(
+        expected_net_pins=[
+            ir.NetPinLink(net_id=n, component_id=c, logical_pin_group_id=g) for n, c, g in groups
+        ]
+    )
+
+
+def _check_polygon(label, ring, holes=()):
+    if len(ring) < 3 or any(len(h) < 3 for h in holes):
+        fail(f"Degenerate polygon: {label}")
+    poly = Polygon(list(map(xy, ring)), [list(map(xy, h)) for h in holes])
+    if not poly.is_valid or not poly.area:
+        fail(f"Invalid polygon: {label}")
+
+
 def certify(board):
+    edge = board.outline
+    _check_polygon("board outline", edge.outer_ring)
+    for ring in edge.cutouts:
+        _check_polygon("cutout", ring)
+    for slot in edge.milled_slots:
+        _check_polygon(f"slot {slot.slot_id}", slot.polygon)
+    for ko in board.keepouts:
+        _check_polygon(f"keepout {ko.keepout_id}", ko.polygon)
+    for obj in board.copper:
+        if obj.polygon or obj.kind in ("fill", "pour", "region"):
+            _check_polygon(obj.source_id, obj.polygon, obj.holes)
+    for comp in board.components:
+        if comp.body_outline:
+            _check_polygon(f"body_outline {comp.refdes}", comp.body_outline)
+        for pad in comp.pads:
+            if pad.polygon or pad.shape == "polygon":
+                _check_polygon(pad.source_id, pad.polygon)
+    for drill in board.drills:
+        if drill.slot_outline:
+            _check_polygon(drill.source_id, drill.slot_outline)
     raw = ir.dumps_canonical_board_ir(board)
     _, sha = ir.loads_strict_board_ir(raw, require_canonical_bytes=True)
     fixes = sum(e.category == "out_of_magnitude_fixed" for e in board.preflight_audit)
@@ -295,6 +399,7 @@ class Assembly:
         self.components = []
         self.copper = []
         self.keepouts = []
+        self.slots = []
         self.groups = {}
         self.pad_count = 0
 
@@ -341,6 +446,9 @@ class Assembly:
         )
         return did
 
+    def slot(self, polygon, width):
+        self.slots.append(ir.MilledSlotSpec(slot_id=len(self.slots) + 1, polygon=polygon, width_nm=width))
+
     def pad(
         self,
         num,
@@ -357,6 +465,9 @@ class Assembly:
         slot=None,
         polygon=None,
         drill_center=None,
+        *,
+        radius=None,
+        thermal=False,
     ):
         cid = len(self.components) + 1
         self.pad_count += 1
@@ -395,9 +506,11 @@ class Assembly:
             source_id=sid,
             drill_id=did,
             polygon=polygon or [],
+            corner_radius_nm=radius,
+            is_thermal_pad=thermal,
         )
 
-    def component(self, ref, part, center, angle, bottom, pads, sid, body=None):
+    def component(self, ref, part, center, angle, bottom, pads, sid, body=None, mask=False):
         self.components.append(
             ir.ComponentInstance(
                 component_id=len(self.components) + 1,
@@ -407,7 +520,11 @@ class Assembly:
                 center=center,
                 rotation_mdeg=round(angle * 1000) % 360000,
                 pads=pads,
-                is_tht=any(p.drill_id for p in pads),
+                is_tht=any(
+                    p.drill_id and self.drills[p.drill_id - 1].kind in ("pth_pad", "slot_pth") for p in pads
+                ),
+                has_soldermask_opening=mask,
+                thermal_pad_group_id=next((p.logical_pin_group_id for p in pads if p.is_thermal_pad), None),
                 source_id=sid,
                 body_outline=body or [],
             )
@@ -464,7 +581,7 @@ class Assembly:
                 board_id=bid,
                 source_format=fmt,
                 stackup=self.stackup,
-                outline=edge,
+                outline=edge.model_copy(update={"milled_slots": [*edge.milled_slots, *self.slots]}),
                 nets=nets,
                 voltage_domains=mapping,
                 via_templates=list(self.templates.values()),
@@ -472,7 +589,7 @@ class Assembly:
                 drills=self.drills,
                 components=self.components,
                 keepouts=self.keepouts,
-                contract=contract or ir.SchematicAndTerminalContract(),
+                contract=contract if contract is not None else pad_contract(self.components),
                 preflight_audit=self.log,
                 fab_process_calibration=fab_process_calibration,
                 thermal_boundary=thermal_boundary,

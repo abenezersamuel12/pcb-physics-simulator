@@ -7,12 +7,13 @@ import re
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Mapping
+from decimal import Decimal
 from itertools import groupby
 from math import dist, isclose
 from pathlib import Path
 
 import gerbonara as gn
-from shapely import LineString, MultiPolygon, Point, Polygon, STRtree, box, unary_union
+from shapely import LineString, MultiPolygon, Point, Polygon, STRtree, box, get_parts, polygonize, unary_union
 from shapely.affinity import rotate
 
 import schemas.board_ir as ir
@@ -30,6 +31,8 @@ from .preflight_audit import (
     fail,
     nominal_layers,
     outline,
+    pad_shape,
+    thermal_label,
     place,
     point,
     slot_ring,
@@ -162,12 +165,15 @@ def _polygon_metal(a, kind, layer, net, sid, poly, cid=None):
 def _graphic(node, sid, a, layers, net, paths, arcs, infer, comp=None):
     layer = _value(node, "layer")
     edge = layer == "Edge.Cuts"
-    if not edge and layer not in layers:
+    body = comp is not None and layer in ("F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab")
+    if not edge and not body and layer not in layers:
         return
     kind = node[0][3:]
     if kind not in {"line", "rect", "circle", "arc", "poly"}:
         if edge:
             fail(f"Unsupported edge {node[0]}")
+        if body:
+            return
         audit(a.log, "GRAPHIC_EXCLUDED", f"{sid} {node[0]} on {layer} excluded from copper geometry")
         return
 
@@ -197,6 +203,8 @@ def _graphic(node, sid, a, layers, net, paths, arcs, infer, comp=None):
             arcs.append(ir.ArcSegmentNm(start=start, mid=mid, end=end))
     else:
         pts = [world("start"), world("end")]
+    if body:
+        return LineString(list(map(xy, pts)))
     if edge:
         paths.append(pts)
         return
@@ -234,19 +242,11 @@ def _graphic(node, sid, a, layers, net, paths, arcs, infer, comp=None):
         infer.update(range(before, len(a.copper)))
 
 
-def _pad_shape(pad):
-    if pad.polygon:
-        return Polygon(list(map(xy, pad.polygon)))
-    x, y = xy(pad.center)
-    w, h = pad.width_nm / 2, pad.height_nm / 2
-    if pad.shape == "circle":
-        return Point(x, y).buffer(w)
-    if pad.shape == "oval":
-        r = min(w, h)
-        shape = LineString([(x - w + r, y - h + r), (x + w - r, y + h - r)]).buffer(r)
-    else:
-        shape = box(x - w, y - h, x + w, y + h)
-    return rotate(shape, pad.rotation_mdeg / 1000, origin=(x, y))
+def _metal_shape(o):
+    if o.polygon:
+        return Polygon(list(map(xy, o.polygon)), [list(map(xy, h)) for h in o.holes])
+    path = _three(o.start, o.mid, o.end) if o.mid else [o.start, o.end]
+    return LineString(list(map(xy, path))).buffer(o.width_nm / 2)
 
 
 def _infer_nets(a, infer):
@@ -257,17 +257,13 @@ def _infer_nets(a, infer):
     for i, o in enumerate(a.copper):
         if not o.net_id and i not in infer:
             continue
-        if o.polygon:
-            geom = Polygon(list(map(xy, o.polygon)), [list(map(xy, h)) for h in o.holes])
-        else:
-            path = _three(o.start, o.mid, o.end) if o.mid else [o.start, o.end]
-            geom = LineString(list(map(xy, path))).buffer(o.width_nm / 2)
+        geom = _metal_shape(o)
         by_layer[o.layer_id].append((geom, i, o.net_id))
     for c in a.components:
         for pad in c.pads:
             if pad.net_id:
                 for layer in pad.layer_ids:
-                    by_layer[layer].append((_pad_shape(pad), None, pad.net_id))
+                    by_layer[layer].append((pad_shape(pad), None, pad.net_id))
     for d in a.drills:
         if d.kind == "via" and d.net_id:
             for layer in a.layers[a.layers.index(d.start_layer_id) : a.layers.index(d.end_layer_id) + 1]:
@@ -304,16 +300,23 @@ def _infer_nets(a, infer):
 def _kstack(root, log):
     names = [v[1] for v in _get(root, "layers") if v[1].endswith(".Cu")] or ["F.Cu", "B.Cu"]
     specs = []
+    materials = {}
     for layer_spec in _all(_get(_get(root, "setup"), "stackup"), "layer"):
         if layer_spec[1] in names or _value(layer_spec, "type") in ("core", "prepreg"):
             cu = layer_spec[1] in names
+            if not cu:
+                materials[layer_spec[1]] = _value(layer_spec, "material")
             specs.append(
                 (
                     layer_spec[1],
                     cu,
                     _nm(_value(layer_spec, "thickness", 0)),
-                    None if cu else _nm(_value(layer_spec, "epsilon_r", 4.4)),
-                    None if cu else _nm(_value(layer_spec, "loss_tangent", 0.02)),
+                    _nm(_value(layer_spec, "epsilon_r"))
+                    if not cu and _get(layer_spec, "epsilon_r")
+                    else None,
+                    _nm(_value(layer_spec, "loss_tangent"))
+                    if not cu and _get(layer_spec, "loss_tangent")
+                    else None,
                 )
             )
     if not specs or any(row[2] <= 0 for row in specs):
@@ -328,10 +331,63 @@ def _kstack(root, log):
             specs = complete_layers(specs, thickness)
         else:
             specs = defaults
-    return stack(log, specs)
+    return stack(log, specs, correct_templates=False, materials=materials)
 
 
-def _footprint(node, a, layers, net, sid):
+def _enabled(node, key):
+    flag = next(_all(node, key), None)
+    return flag is not None and (len(flag) == 1 or flag[1] in ("yes", "true", "1"))
+
+
+def _prune_rings(a, prune):
+    if not prune:
+        return
+    # Evaluate after routes and saved zone fills, regardless of file order.
+    copper = defaultdict(list)
+    for o in a.copper:
+        if o.net_id:
+            copper[o.layer_id, o.net_id].append(_metal_shape(o))
+    trees = {key: STRtree(shapes) for key, shapes in copper.items()}
+    for c in a.components:
+        for pad in c.pads:
+            if pad.pad_id not in prune:
+                continue
+            ends = {min(pad.layer_ids), max(pad.layer_ids)}
+            shape = pad_shape(pad)
+            keep = []
+            for layer in pad.layer_ids:
+                tree = trees.get((layer, pad.net_id))
+                if (layer in ends and prune[pad.pad_id]) or (
+                    tree is not None and len(tree.query(shape, predicate="intersects"))
+                ):
+                    keep.append(layer)
+            if not keep:
+                # PadSpec requires at least one layer, even for isolated barrels.
+                audit(
+                    a.log,
+                    "UNRESOLVED_PAD_LAYERS",
+                    f"{pad.source_id} no saved contact, retaining end layers",
+                    pad.pad_id,
+                )
+                keep = sorted(ends)
+            pad.layer_ids[:] = keep
+
+
+def _body_outline(lines, bottom):
+    side = "B" if bottom else "F"
+    for kind in ("CrtYd", "Fab"):
+        for face in (side, "F" if bottom else "B"):
+            paths = lines.get(f"{face}.{kind}")
+            if not paths:
+                continue
+            loops = polygonize(get_parts(unary_union(paths)))
+            if not loops.is_empty:
+                shell = max(loops.geoms, key=lambda p: p.area)
+                return [point(*v) for v in shell.exterior.coords[:-1]]
+    return []
+
+
+def _footprint(node, a, layers, net, sid, prune):
     at = _get(node, "at")
     origin = _at(at)
     angle = float(at[2]) if len(at) > 2 else 0
@@ -339,6 +395,7 @@ def _footprint(node, a, layers, net, sid):
     props = {p[1]: p[2] for p in _all(node, "property")}
     ref = props.get("Reference") or next((r[2] for r in _all(node, "fp_text") if r[1] == "reference"), sid)
     pads = []
+    mask = False
     for i, p in enumerate(_all(node, "pad")):
         loc = _get(p, "at")
         # KiCad stores bottom footprints already reflected and pad angles absolute.
@@ -346,6 +403,7 @@ def _footprint(node, a, layers, net, sid):
         rot = float(loc[2]) if len(loc) > 2 else 0
         w, h = map(_nm, _get(p, "size"))
         ls = _get(p, "layers")
+        mask |= p[2] != "np_thru_hole" and bool({"F.Mask", "B.Mask", "*.Mask"}.intersection(ls))
         lids = a.layers if "*.Cu" in ls else [layers[n] for n in ls if n in layers]
         dr = _get(p, "drill")
         if not lids and not dr:
@@ -365,10 +423,12 @@ def _footprint(node, a, layers, net, sid):
             else:
                 dw = dh = _nm(dr[0])
         pad_sid = _value(p, "uuid", _value(p, "tstamp", f"{sid}/{i}"))
-        if not lids:
+        if not lids or p[2] == "np_thru_hole":
             if p[2] != "np_thru_hole":
                 fail(f"Plated pad without copper {ref}.{p[1]}")
             slot = slot_ring(center, dw, dh, rot)
+            if slot:
+                a.slot(slot, min(dw, dh))
             a.drill(
                 "slot_npth" if slot else "npth",
                 center,
@@ -384,6 +444,17 @@ def _footprint(node, a, layers, net, sid):
         copper = place(center, *xy(_at(offset)), rot) if offset else center
         shape = p[3]
         poly = []
+        radius = None
+        if shape == "roundrect" and _get(p, "roundrect_rratio"):
+            radius = round(min(w, h) * Decimal(_value(p, "roundrect_rratio")))
+        if shape == "trapezoid":
+            dx, dy = map(_nm, _get(p, "rect_delta") or [0, 0])
+            # KiCad uses the opposite axis for each taper and a downward Y axis.
+            poly = [
+                place(copper, sx * (w + sy * dy) / 2, -sy * (h - sx * dx) / 2, rot)
+                for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+            ]
+            shape = "polygon"
         if shape == "custom":
             primitives = _get(p, "primitives")
             anchor = _value(_get(p, "options"), "anchor", "circle")
@@ -425,11 +496,47 @@ def _footprint(node, a, layers, net, sid):
                 slot_ring(center, dw, dh, rot),
                 poly,
                 center,
+                radius=radius,
+                thermal=thermal_label(p[1], _value(p, "pinfunction"), _value(p, "property")),
             )
         )
-    a.component(
-        ref, props.get("Manufacturer Part") or props.get("MPN") or node[1], origin, angle, bottom, pads, sid
+        if len(lids) > 1 and _enabled(p, "remove_unused_layers"):
+            prune[pads[-1].pad_id] = _enabled(p, "keep_end_layers")
+    props.setdefault("Value", next((r[2] for r in _all(node, "fp_text") if r[1] == "value"), ""))
+    part = next(
+        (
+            props[k]
+            for k in ("Manufacturer Part", "MPN", "LCSC", "LCSC Part", "Value", "Datasheet")
+            if props.get(k) and props[k] != "~"
+        ),
+        node[1],
     )
+    a.component(ref, part, origin, angle, bottom, pads, sid, mask=mask)
+
+
+def _keepout(a, zone, layers, sid, owner=None):
+    flags = _get(zone, "keepout")
+    prohibited = [
+        key
+        for key in ("tracks", "vias", "pads", "copperpour", "footprints")
+        if _value(flags, key) == "not_allowed"
+    ]
+    ls = _get(zone, "layers") or [_value(zone, "layer")]
+    lids = a.layers if "*.Cu" in ls else [layers[n] for n in ls if n in layers]
+    if not lids or not prohibited:
+        return
+    for poly in _all(zone, "polygon"):
+        a.keepouts.append(
+            ir.KeepoutRegion(
+                keepout_id=len(a.keepouts) + 1,
+                name=sid,
+                owner_component_id=owner,
+                kind="mechanical_keepout" if prohibited == ["footprints"] else "copper_keepout",
+                layer_ids=lids,
+                polygon=_points(poly),
+                prohibited_primitives=prohibited,
+            )
+        )
 
 
 def import_kicad_pcb_to_board_ir(
@@ -491,6 +598,7 @@ def import_kicad_pcb_to_board_ir(
     paths = []
     arcs = []
     infer = set()
+    prune = {}
     for i, n in enumerate(root[1:]):
         if not isinstance(n, list):
             continue
@@ -499,12 +607,18 @@ def import_kicad_pcb_to_board_ir(
         if n[0].startswith("gr_"):
             _graphic(n, sid, a, layers, net, paths, arcs, infer)
         elif n[0] == "footprint":
-            _footprint(n, a, layers, net, sid)
+            _footprint(n, a, layers, net, sid, prune)
+            body = defaultdict(list)
             comp = a.components[-1]
             for j, item in enumerate(n):
                 if isinstance(item, list) and item[0].startswith("fp_"):
                     child = _value(item, "uuid", _value(item, "tstamp", str(j)))
-                    _graphic(item, f"{sid}/{child}", a, layers, net, paths, arcs, infer, comp)
+                    line = _graphic(item, f"{sid}/{child}", a, layers, net, paths, arcs, infer, comp)
+                    if line is not None:
+                        body[_value(item, "layer")].append(line)
+                elif isinstance(item, list) and item[0] == "zone" and _get(item, "keepout"):
+                    _keepout(a, item, layers, _value(item, "uuid", f"{sid}/{j}"), comp.component_id)
+            comp.body_outline.extend(_body_outline(body, comp.side == "bottom"))
         elif n[0] in ("segment", "arc"):
             a.metal(
                 "arc" if n[0] == "arc" else "track",
@@ -530,19 +644,9 @@ def import_kicad_pcb_to_board_ir(
             ls = _get(n, "layers") or [layer]
             lids = a.layers if "*.Cu" in ls else [layers[lid] for lid in ls if lid in layers]
             fills = list(_all(n, "filled_polygon"))
-            if _get(n, "keepout"):
-                if not lids:
-                    continue
-                for poly in _all(n, "polygon"):
-                    a.keepouts.append(
-                        ir.KeepoutRegion(
-                            keepout_id=len(a.keepouts) + 1,
-                            name=sid,
-                            kind="copper_keepout",
-                            layer_ids=lids,
-                            polygon=_points(poly),
-                        )
-                    )
+            if next(_all(n, "keepout"), None):
+                _keepout(a, n, layers, sid)
+                continue
             elif lids and not fills:
                 audit(log, "UNFILLED_ZONE", f"No saved copper in {sid}")
             for fill in fills:
@@ -551,6 +655,7 @@ def import_kicad_pcb_to_board_ir(
                     continue
                 _polygon_metal(a, "pour", layers[target], net(n), sid, Polygon(list(map(xy, _points(fill)))))
     _infer_nets(a, infer)
+    _prune_rings(a, prune)
     return a.finish(
         board_id or path.stem,
         "kicad",
@@ -579,31 +684,107 @@ def _artwork(path):
         if len(nested) > 1:
             fail("Ambiguous Gerber archives")
         with ZipFile(BytesIO(archive.read(nested[0]))) as z:
-            return {n: z.read(n) for n in sorted(z.namelist())}
+            files = {n: z.read(n) for n in sorted(z.namelist())}
+            for n in archive.namelist():
+                if Path(n).name.lower() == "stackup.json":
+                    files[n] = archive.read(n)
+            return files
+
+
+def _sidecar(name):
+    n = Path(name).name.lower()
+    return n in ("stackup.json", "flyingprobetesting.json") or n.endswith(
+        (".ipc", ".d356", ".356", ".ipc356", ".ipc-d-356", ".ipc-d-356a", ".ipc356a")
+    )
 
 
 def _role(name, raw):
-    n = name.lower()
-    if n.endswith((".drl", ".xln", ".exc")) or raw.lstrip().startswith(b"M48"):
+    n = Path(name).name.lower()
+    head = raw[:8192]
+    if _sidecar(name) or n.endswith(".gme"):
+        return None
+    if raw.lstrip().startswith(b"M48") or re.search(rb"(?im)^;\s*TYPE=(?:NON_)?PLATED", head):
         return "drill"
-    if (
-        n.endswith((".gko", ".gm1", ".gml"))
-        or "edge_cuts" in n
-        or "edge.cuts" in n
-        or b"FileFunction,Profile" in raw[:4096]
-    ):
+    function = re.search(rb"(?i)TF\.FileFunction,([^*\r\n%]+)", head)
+    if function:
+        fields = function[1].lower().split(b",")
+        if fields[0] == b"profile":
+            return "edge"
+        if fields[0] in (b"plated", b"nonplated"):
+            return "drill"
+        if fields[0] == b"copper":
+            return {b"top": 0, b"bot": 1000}.get(
+                fields[2] if len(fields) > 2 else None, int(fields[1][1:]) - 1
+            )
+        return None
+    if n.endswith((".drl", ".xln", ".exc")):
+        return "drill"
+    if n.endswith((".gko", ".gm1", ".gml")) or "edge_cuts" in n or "edge.cuts" in n:
         return "edge"
     if n.endswith(".gtl") or re.search(r"f[._-]cu\.g(?:br|er)$", n):
         return 0
     if n.endswith(".gbl") or re.search(r"b[._-]cu\.g(?:br|er)$", n):
         return 1000
-    inner = re.search(r"(?:\.g|(?:^|[./_-])in)(\d+)(?:[._-]cu)?(?:\.g(?:br|er))?$", n)
-    if inner:
-        return int(inner[1])
-    layer = re.search(rb"FileFunction,Copper,L(\d+),(Top|Bot|Inr)", raw[:4096])
-    if layer:
-        return {b"Top": 0, b"Bot": 1000}.get(layer[2], int(layer[1]) - 1)
-    return None
+    if re.search(
+        r"silk|mask|paste|assy|assembly|fab|mech|doc|user|drill|dwg|overlay|legend|keepout|courtyard", n
+    ):
+        return None
+    if re.search(r"(?:^|[._-])l[14]\.g(?:br|er)$", n):
+        return None
+    inner = re.search(r"(?:\.g[pl]?|(?:^|[./_-])(?:in|l))(\d+)(?:[._-]cu)?(?:\.g(?:br|er))?$", n)
+    return int(inner[1]) if inner else None
+
+
+def _fab_stack(files, inner, log):
+    specs = [(n, r) for n, r, _ in files if Path(n).name.lower() == "stackup.json"]
+    if not specs:
+        return None
+    if len(specs) > 1:
+        fail("Ambiguous stackup.json sidecars")
+    name, raw = specs[0]
+    rows = []
+    materials = {}
+    for item in json.loads(raw)["layers"]:
+        kind = item["type"].lower()
+        if kind not in ("copper", "core", "prepreg", "dielectric"):
+            continue
+        cu = kind == "copper"
+        if not cu:
+            materials[item["name"]] = item.get("material")
+        er = item.get("epsilon", item.get("epsilon_r"))
+        loss = item.get("lossTangent", item.get("loss_tangent"))
+        rows.append(
+            (
+                item["name"],
+                cu,
+                _nm(item.get("thickness") or 0),
+                _nm(er) if not cu and er else None,
+                _nm(loss) if not cu and loss is not None else None,
+            )
+        )
+    if not rows or not rows[0][1] or not rows[-1][1] or len(rows) < 3:
+        fail(f"Incomplete stackup in {name}")
+    audit(log, "STACKUP_JSON", f"Imported {len(rows)} physical layers from {name} (mm)")
+    count = sum(row[1] for row in rows)
+    if count < 2 + len(inner):
+        if rows[-1][0] == "B.Cu":
+            fail(f"{name} lacks inner layers present in artwork")
+        # Some exports describe only the top copper and the first reference plane.
+        for i in range(count, 2 + len(inner)):
+            rows.extend(
+                [
+                    (f"FR-4 {i}", False, 0, None, None),
+                    ("B.Cu" if i == len(inner) + 1 else f"In{i}.Cu", True, 0, None, None),
+                ]
+            )
+    if any(not row[2] for row in rows):
+        audit(
+            log,
+            "ASSUMED_STACKUP",
+            f"{name} partial stack. Retained supplied layers, completed missing values with 35 um copper and 1.6 mm nominal total",
+        )
+        rows = complete_layers(rows)
+    return stack(log, rows, correct_templates=False, materials=materials)
 
 
 def _stroke(pr):
@@ -661,19 +842,31 @@ def _drill_boundary(edge):
     return Polygon(list(map(xy, edge.outer_ring)), [list(map(xy, h)) for h in edge.cutouts])
 
 
+def _on_board(boundary, center, plated_radius=0):
+    # Only a plated bore can straddle the outer contour. Tangency removes no material.
+    return boundary.contains(center) or (
+        plated_radius > 0
+        and not Polygon(boundary.exterior).contains(center)
+        and boundary.exterior.distance(center) < plated_radius
+    )
+
+
 def _aux_origin(holes, flash_tree, boundary, log):
     """Try the outline minimum once, using all drill centers including slots and NPTH."""
     x0, y0 = map(round, boundary.bounds[:2])
     if not holes or (x0, y0) == (0, 0):
         return None
-    outside = sum(not boundary.covers(Point(x, y)) for x, y, *_ in holes)
+    outside = sum(
+        not _on_board(boundary, Point(x, y), d / 2 if plated and not slot else 0)
+        for x, y, d, slot, plated in holes
+    )
     if outside * 5 <= 4 * len(holes):
         return None
 
     hits = 0
-    for x, y, *_ in holes:
+    for x, y, d, slot, plated in holes:
         shifted = Point(x + x0, y + y0)
-        if not boundary.covers(shifted):
+        if not _on_board(boundary, shifted, d / 2 if plated and not slot else 0):
             return None
         if len(flash_tree.query(shifted, predicate="dwithin", distance=REGISTRATION_NM)):
             hits += 1
@@ -687,14 +880,14 @@ def _aux_origin(holes, flash_tree, boundary, log):
     return x0, y0
 
 
-def _alignment(centers, flashes, edge, log, *, require_flash=True):
+def _alignment(centers, flashes, edge, log, *, require_flash=True, radii=None):
     """Vote on translation against copper flashes, then verify every drill."""
 
     area = _drill_boundary(edge)
 
     def inside(delta):
         x, y = delta
-        return all(area.covers(Point(u + x, v + y)) for u, v in centers)
+        return all(_on_board(area, Point(u + x, v + y), (radii or {}).get((u, v), 0)) for u, v in centers)
 
     if not centers:
         return (0, 0)
@@ -757,6 +950,8 @@ def import_gerber_dir_to_board_ir(
     log = []
     files = [(name, raw, _role(name, raw)) for name, raw in _artwork(path).items()]
     inner = sorted({role for _, _, role in files if isinstance(role, int) and 0 < role < 1000})
+    if stackup is None:
+        stackup = _fab_stack(files, inner, log)
     if stackup is None and inner:
         names = ["F.Cu", *(f"In{i}.Cu" for i in inner), "B.Cu"]
         audit(
@@ -764,8 +959,8 @@ def import_gerber_dir_to_board_ir(
             "ASSUMED_STACKUP",
             f"Artwork indicates {len(names)} copper layers. Assumed 1.6 mm FR-4, 35 um copper and 25 um plating",
         )
-        stackup = stack(log, nominal_layers(names))
-    a = Assembly(stackup if stackup is not None else stack(log), log)
+        stackup = stack(log, nominal_layers(names), correct_templates=False)
+    a = Assembly(stackup if stackup is not None else stack(log, correct_templates=False), log)
     if len(inner) > len(a.layers) - 2:
         fail("Stackup missing inner copper")
     film_layers = {0: a.layers[0], 1000: a.layers[-1], **dict(zip(inner, a.layers[1:-1]))}
@@ -775,8 +970,10 @@ def import_gerber_dir_to_board_ir(
     holes = {}
     repeats = 0
     seen = set()
+    priority = {".gko": 0, ".gm1": 2}
+    files.sort(key=lambda item: priority.get(Path(item[0]).suffix.lower(), 1) if item[2] == "edge" else 1)
     for name, raw, role in files:
-        if role is None:
+        if role is None or (role == "edge" and edges):
             continue
         if role == "drill":
             with warnings.catch_warnings(record=True) as notices:
@@ -792,6 +989,7 @@ def import_gerber_dir_to_board_ir(
                 )
             if not f.objects and re.search(rb"(?m)^X[-+0-9]", raw):
                 fail(f"Unparsed drills in {name}")
+            types = set(re.findall(rb"(?m)^;\s*TYPE=(PLATED|NON_PLATED)", raw.upper()))
             for i, obj in enumerate(f.objects):
                 (pr,) = obj.to_primitives(unit=gn.MM)
                 if isinstance(pr, gp.Circle):
@@ -802,7 +1000,7 @@ def import_gerber_dir_to_board_ir(
                     x, y = map(round, LineString(list(map(xy, line))).centroid.coords[0])
                     dia = _nm(pr.width)
                     slot = tuple(map(xy, line))
-                plated = obj.aperture.plated
+                plated = (b"PLATED" in types) if len(types) == 1 else obj.aperture.plated
                 if plated is None:
                     plated = "npth" not in name.lower()
                 key = x, y, dia, slot, plated
@@ -814,7 +1012,12 @@ def import_gerber_dir_to_board_ir(
                 holes[key] = (f"{name}#{i}", tag)
             continue
         f = gn.GerberFile.from_string(raw.decode("utf-8-sig"))
-        items = [(f"{name}#{i}", p) for i, obj in enumerate(f.objects) for p in obj.to_primitives(unit=gn.MM)]
+        items = [
+            (f"{name}#{i}", p)
+            for i, obj in enumerate(f.objects)
+            if role != "edge" or not isinstance(obj, Flash)
+            for p in obj.to_primitives(unit=gn.MM)
+        ]
         if role == "edge":
             for _, pr in items:
                 if isinstance(pr, (gp.Line, gp.Arc)):
@@ -822,17 +1025,23 @@ def import_gerber_dir_to_board_ir(
                     edges.append(pts)
                     if len(pts) > 2:
                         arcs.append(ir.ArcSegmentNm(start=pts[0], mid=pts[len(pts) // 2], end=pts[-1]))
-                else:
+                elif isinstance(pr, gp.ArcPoly):
                     edges.append([point(*p) for p in _shape(pr).exterior.coords])
+            if not edges:
+                audit(log, "EMPTY_PROFILE", f"{name} contains no profile draws")
             continue
         layer = film_layers[role]
         seen.add(layer)
+        film = _compose(items) if any(not p.polarity_dark for _, p in items) else None
         for o in f.objects:
             if isinstance(o, Flash) and o.polarity_dark:
                 (x, y), (u, v) = o.bounding_box(unit=gn.MM)
-                flashes[_nm((x + u) / 2), _nm((y + v) / 2)] = _nm(min(u - x, v - y))
-        if any(not p.polarity_dark for _, p in items):
-            _regions(a, layer, name, _compose(items))
+                key = layer, _nm((x + u) / 2), _nm((y + v) / 2)
+                if film is not None and not film.covers(Point(key[1:])):
+                    continue
+                flashes[key] = max(flashes.get(key, 0), _nm(min(u - x, v - y)))
+        if film is not None:
+            _regions(a, layer, name, film)
         else:
             for sid, pr in items:
                 if isinstance(pr, (gp.Line, gp.Arc)) and pr.width > 0:
@@ -862,19 +1071,32 @@ def import_gerber_dir_to_board_ir(
         audit(log, "NO_DRILLS", "No Excellon hits supplied")
     plated_centers = [(x, y) for x, y, _, slot, pl in holes if pl and not slot]
     centers = plated_centers or [(x, y) for x, y, *_ in holes]
-    flash_tree = STRtree([Point(p) for p in flashes])
+    centers_by_layer = [(x, y) for _, x, y in flashes]
+    flash_tree = STRtree([Point(p) for p in centers_by_layer])
+    radii = {}
+    for x, y, d, slot, plated in holes:
+        if plated and not slot:
+            radii[x, y] = min(radii.get((x, y), d / 2), d / 2)
     boundary = _drill_boundary(edge)
     offset = _aux_origin(holes, flash_tree, boundary, log)
     if offset is None:
         try:
-            offset = _alignment(centers, flashes, edge, log, require_flash=bool(plated_centers))
+            offset = _alignment(
+                centers,
+                sorted(set(centers_by_layer)),
+                edge,
+                log,
+                require_flash=bool(plated_centers),
+                radii=radii,
+            )
         except AssumptionViolation as exc:
             raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, exc.message) from exc
     dx, dy = offset
     diameters = list(flashes.values())
     for (x, y, d, slot, plated), (sid, via) in holes.items():
         center = point(x + dx, y + dy)
-        if not boundary.covers(Point(*xy(center))):
+        location = Point(*xy(center))
+        if not _on_board(boundary, location, d / 2 if plated and not slot else 0):
             raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Drill {sid} outside board")
         kind = (
             ("slot_pth" if plated else "slot_npth")
@@ -885,14 +1107,19 @@ def import_gerber_dir_to_board_ir(
         )
         ring = []
         if slot:
-            poly = LineString(slot).buffer(d / 2, quad_segs=12)
-            ring = [point(u + dx, v + dy) for u, v in poly.exterior.coords[:-1]]
+            route = LineString([(u + dx, v + dy) for u, v in slot])
+            if not boundary.contains_properly(route):
+                raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"Slot {sid} outside board")
+            poly = route.buffer(d / 2, quad_segs=12)
+            ring = [point(u, v) for u, v in poly.exterior.coords[:-1]]
         diameter = 0
         if plated:
-            matches = flash_tree.query_nearest(Point(*xy(center)), max_distance=REGISTRATION_NM)
+            matches = flash_tree.query_nearest(location, max_distance=REGISTRATION_NM)
             diameter = max((diameters[j] for j in matches), default=0)
             if kind == "via" and not diameter:
                 fail(f"Plated via {sid} has no matching flash within {REGISTRATION_NM} nm")
+            if not diameter and boundary.exterior.distance(location) <= d / 2:
+                raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, f"No edge flash for {sid}")
             if not diameter:
                 audit(
                     log,
@@ -900,7 +1127,7 @@ def import_gerber_dir_to_board_ir(
                     f"{sid} has no matching flash. Retained drill without inferred annulus",
                 )
         a.drill(kind, center, d, diameter, 0, sid, slot_outline=ring)
-    audit(log, "ARTWORK_ONLY", "No authoritative netlist in Gerber. Objects retain net_id 0")
+    audit(log, "ARTWORK_ONLY", "Raw Gerber copper and drills retain net_id 0. Probe sidecars ignored.")
     return a.finish(
         board_id or path.stem,
         "gerber",
