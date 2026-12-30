@@ -1396,22 +1396,22 @@ def test_single_foil_thickness_and_temperature():
     row = variant(args, coupled_state=state(args[0], temperature_field_k={"layer:1": 398.15}))
     (via,) = row.via_currents
     assert via.current_a == 0
-    assert via.barrel_resistance_ohm == pytest.approx(1.393 * RHO * 17.5e-6 / (math.pi * 25e-6 * 375e-6))
+    assert via.barrel_resistance_ohm == pytest.approx(1.41265 * RHO * 17.5e-6 / (math.pi * 25e-6 * 375e-6))
     conserved(row)
 
 
 @pytest.mark.parametrize(
     ("field", "factor"),
     [
-        ({"layer:1": 398.15, "board:mean": 298.15}, 1.393),
-        ({"board:mean": 398.15, "copper:mean": 298.15}, 1.393),
-        ({"copper:mean": 398.15, "sensor": 298.15}, 1.393),
-        ({"a": 398.15, "b": 298.15}, 1.1965),
+        ({"layer:1": 398.15, "board:mean": 298.15}, 1.41265),
+        ({"board:mean": 398.15, "copper:mean": 298.15}, 1.41265),
+        ({"copper:mean": 398.15, "sensor": 298.15}, 1.41265),
+        ({"a": 398.15, "b": 298.15}, 1.21615),
     ],
 )
 def test_copper_temperature_precedence(field, factor):
     args = fixture("bar")
-    ref = variant(args, coupled_state=state(args[0], temperature_field_k={"board:mean": 298.15}))
+    ref = variant(args, coupled_state=state(args[0], temperature_field_k={"board:mean": 293.15}))
     row = variant(args, coupled_state=state(args[0], temperature_field_k=field))
     assert row.loop_resistance_ohm / ref.loop_resistance_ohm == pytest.approx(factor, rel=1e-9)
     assert row.sense_voltages[0].voltage_diff_v == pytest.approx(
@@ -1427,7 +1427,7 @@ def test_barrel_uses_spanned_layer_mean():
     field = {"board:mean": 298.15, "layer:1": 398.15}
     row = variant(args, coupled_state=state(args[0], temperature_field_k=field))
     assert row.via_currents[0].barrel_resistance_ohm == pytest.approx(
-        ref.via_currents[0].barrel_resistance_ohm * 1.1965, rel=1e-12
+        ref.via_currents[0].barrel_resistance_ohm * 1.21615, rel=1e-12
     )
     conserved(row)
 
@@ -1644,6 +1644,9 @@ def test_shared_return_strip(reverse):
     cells = model.multi_rail_superposed_heat_map
     keys = [(c.layer_id, c.x_nm, c.y_nm) for c in cells]
     assert keys == sorted(set(keys))
+    for row in model.dc_rails:
+        expected = row.supply_resistance_ohm + (0 if reverse else 2 * row.return_resistance_ohm)
+        assert model.superposed_rail_voltage_drops_v[row.rail_id] == pytest.approx(5 * expected)
     ground = math.fsum(c.power_w for c in cells if c.layer_id == 2)
     assert ground == pytest.approx(0 if reverse else 4 * single, rel=1e-4, abs=1e-14)
     assert model.multi_rail_cross_term_power_w == pytest.approx((-2 if reverse else 2) * single, rel=1e-4)
@@ -1780,10 +1783,13 @@ def test_shared_barrel_signed_currents(sign):
     b = a.model_copy(update=dict(rail_id="second", load_current_ua=2_000_000, source_voltage_mv=sign * 5000))
     prior = state(args[0], temperature_field_k={"layer:1": 298.15, "layer:2": 398.15})
     model = extract_fields(*with_rails(args, [a, b]), coupled_state=prior)
-    resistance = RHO * 1.1965 * 0.0016 / (math.pi * 20e-6 * 380e-6)
+    resistance = RHO * 1.21615 * 0.0016 / (math.pi * 20e-6 * 380e-6)
     for row, amps in zip(model.dc_rails, [1, 2 * sign], strict=True):
         conserved(row)
         assert row.via_currents[0].current_a == pytest.approx(amps, rel=1e-7)
+    (via,) = model.superposed_via_currents
+    assert via.current_a == pytest.approx(1 + 2 * sign)
+    assert via.power_w == pytest.approx((1 + 2 * sign) ** 2 * resistance)
     ends = [c for c in model.multi_rail_superposed_heat_map if (c.x_nm, c.y_nm) == (41 * MM, 300_000)]
     assert [c.layer_id for c in ends] == [1, 2]
     for cell in ends:
@@ -1842,3 +1848,59 @@ def test_three_rails_reversing_supply_and_return_roles():
     for row in model.dc_rails:
         conserved(row)
         assert row.mesh_element_count == model.diagnostics.total_mesh_elements
+
+
+def test_explicit_return_partition_precedes_component_identity():
+    b, c, _ = fixture("return")
+    rail = b.contract.dc_rails[0].model_copy(
+        update=dict(return_source_terminals=[4], return_load_terminals=[3])
+    )
+    drive, ground = dc_2d._ports(rail, c)[0][2]
+    assert (drive[0].pad_id, ground[0].pad_id) == (3, 4)
+    with pytest.raises(AssumptionViolation, match="partition"):
+        dc_2d._ports(rail.model_copy(update=dict(return_load_terminals=[4])), c)
+
+
+def test_simultaneous_via_limit():
+    args = fixture("bridge")
+    a = args[0].contract.dc_rails[0].model_copy(update=dict(max_via_current_density_ma_per_mm2=50000))
+    b = a.model_copy(update=dict(rail_id="second"))
+    assert extract_fields(*with_rails(args, [a])).overall_verdict == Verdict.VERIFIED
+    model = extract_fields(*with_rails(args, [a, b]))
+    assert model.superposed_via_currents[0].current_density_a_per_mm2 > 50
+    assert model.diagnostics.failed_rails == 2 and model.overall_verdict == Verdict.FAILED
+    reverse = b.model_copy(update=dict(source_voltage_mv=-5000))
+    assert extract_fields(*with_rails(args, [a, reverse])).overall_verdict == Verdict.VERIFIED
+
+
+def test_spatial_resistivity_and_junction_guard():
+    from schemas.field_model import SpatialTempCell
+
+    args = fixture("bar")
+    b = args[0]
+    samples = [
+        SpatialTempCell(layer_id=1, x_nm=x * MM, y_nm=2 * MM, temp_k=t) for x, t in [(3, 393.15), (9, 293.15)]
+    ]
+    prior = state(b, temperature_field_k={"board:mean": 293.15}, spatial_temp_map_k=samples)
+    row = variant(args, coupled_state=prior, convergence_tol=0.01)
+    assert row.loop_resistance_ohm == pytest.approx(SQUARE * 2.5 * 1.1965, rel=0.01)
+    heat = row.spatial_joule_heat_map
+    assert sum(c.power_w for c in heat if c.x_nm < 6 * MM) > 1.3 * sum(
+        c.power_w for c in heat if c.x_nm >= 6 * MM
+    )
+    with pytest.raises(AssumptionViolation, match="H-11.*junction"):
+        variant(args, coupled_state=state(b, temperature_field_k={b.components[0].refdes: 410.0}))
+
+
+def test_stackup_plating_and_custom_tcr():
+    args = fixture("bridge")
+    reference = variant(args)
+    b, c, _ = args
+    stack = b.stackup.model_copy(
+        update=dict(copper_rho_ref_temp_mk=310000, copper_tcr_ppm_per_k=2000, via_plating_rho_pohm_m=34480)
+    )
+    args = (b.model_copy(update=dict(stackup=stack)), c.model_copy(update=dict(stackup=stack)), args[2])
+    hot = variant(args, coupled_state=state(b, temperature_field_k={"board:mean": 360.0}))
+    assert hot.via_currents[0].barrel_resistance_ohm == pytest.approx(
+        2.2 * reference.via_currents[0].barrel_resistance_ohm
+    )

@@ -18,7 +18,9 @@ from field_extractor.roi_crop import (
     domain,
     polygon,
     sheets,
-    terminal,
+    terminal_group,
+    contact_pairs,
+    loss_tangent,
     sheet_stack,
     validate_landings,
 )
@@ -120,6 +122,42 @@ def _gap(pair, z, metal):
     _check(False, "No clear axis-aligned terminal gap")
 
 
+def _shield_gap(groups, z, metal):
+    """For off-axis SMA pins, terminate on actual copper connected to the shield lands."""
+    feed, shield = groups
+    candidates = []
+    for pad in feed:
+        lid = pad.layer_ids[0]
+        signal = metal[lid, pad.net_id]
+        land = signal.intersection(polygon(pad.polygon))
+        for ret in shield:
+            if ret.layer_ids[0] != lid:
+                continue
+            for island in sh.get_parts(metal[lid, ret.net_id]):
+                if not island.intersection(polygon(ret.polygon)).area:
+                    continue
+                # Scan a line through the feed land along each Yee axis.
+                for axis in (0, 1):
+                    center = land.centroid.coords[0][1 - axis]
+
+                    def xy(u):
+                        return (u, center) if axis == 0 else (center, u)
+
+                    low, high = sh.union_all([land, island]).bounds[axis::2]
+                    line = sh.LineString([xy(low), xy(high)])
+                    a, b = line.intersection(land), line.intersection(island)
+                    if a.is_empty or b.is_empty:
+                        continue
+                    gap = sh.shortest_line(a, b)
+                    if gap.length and not any(
+                        g.intersection(gap).length for (layer, _), g in metal.items() if layer == lid
+                    ):
+                        lo, hi = sorted(gap.coords)
+                        candidates.append((gap.length, axis, [*lo, z[lid]], [*hi, z[lid]]))
+    _check(candidates, "No clear feed gap to shield copper")
+    return min(candidates)[1:]
+
+
 class Scene(NamedTuple):
     crop: CropBoxNm
     mask: sh.Geometry
@@ -135,18 +173,22 @@ class Scene(NamedTuple):
 def _scene(board, canonical, p, mode, allowed):
     pairs = [
         (
-            terminal(canonical, p.feed_terminal, p.feed_net_id),
-            terminal(canonical, p.return_terminal, p.return_net_id),
+            terminal_group(board, canonical, p.feed_terminal, p.feed_net_id),
+            terminal_group(board, canonical, p.return_terminal, p.return_net_id),
         )
     ]
     if p.kind in ("through", "resonator"):
         pairs.append(
-            (terminal(canonical, p.port2_feed_terminal), terminal(canonical, p.port2_return_terminal))
+            (
+                terminal_group(board, canonical, p.port2_feed_terminal),
+                terminal_group(board, canonical, p.port2_return_terminal),
+            )
         )
     check_geometry(board, canonical)
     graph = canonical.topology
     conductors = sheets(canonical)
-    for a, b in pairs:
+    pads = [pad for pair in pairs for group in pair for pad in group]
+    for a, b in (ab for pair in pairs for ab in contact_pairs(pair)):
         nets = {a.net_id, b.net_id}
         short = (
             a.net_id == b.net_id
@@ -171,13 +213,26 @@ def _scene(board, canonical, p, mode, allowed):
             raise CandidateViolation("CV-SHORT", "Unintended RF port short")
     _check(p.freq_start_hz < p.freq_stop_hz, "Invalid RF band")
     wave = c * 1e9 / p.freq_stop_hz
-    crop, mask = domain(
-        board, [t for pair in pairs for t in pair], mode, "RF " + p.port_id, math.ceil(wave / 4)
-    )
+    crop, mask = domain(board, pads, mode, "RF " + p.port_id, math.ceil(wave / 4))
     metal = {k: sh.normalize(g.intersection(mask)) for k, g in conductors.items() if g.intersects(mask)}
-    validate_landings(board, canonical, [pad for pair in pairs for pad in pair], conductors)
+    validate_landings(board, canonical, pads, conductors)
     z, dielectrics = sheet_stack(board)
-    gaps = [_gap(pair, z, metal) for pair in pairs]
+    # One lumped excitation per logical port. All shield pads and barrels
+    # remain in the scene, including those off the excitation axis.
+    gaps = []
+    for pair in pairs:
+        candidates = contact_pairs(pair)
+        for contacts in candidates:
+            try:
+                gap = _gap(contacts, z, metal)
+            except AssumptionViolation:
+                if contacts != candidates[-1]:
+                    continue
+                if len(pair[1]) == 1:
+                    raise
+                gap = _shield_gap(pair, z, metal)
+            gaps.append(gap)
+            break
     _check(dielectrics and all(layer.er_ppm for layer in dielectrics), "Missing RF dielectric")
     maximum = wave / (15 * math.sqrt(max(layer.er_ppm for layer in dielectrics) * 1e-6))
     via_points = []
@@ -328,7 +383,7 @@ def _write_xml(p, canonical, scene, axes, drive, far_frequency=None):
     for layer in dielectrics:
         mat = sub(props, "Material", Name=f"core{layer.layer_id}")
         er = layer.er_ppm * 1e-6
-        kappa = 2 * math.pi * center * epsilon_0 * er * (layer.tan_delta_ppm or 0) * 1e-6
+        kappa = 2 * math.pi * center * epsilon_0 * er * loss_tangent(layer)
         sub(mat, "Property", Epsilon=str(er), Kappa=str(kappa))
         add_poly(sub(mat, "Primitives"), mask, layer.z_bottom_nm, layer.thickness_nm)
 
@@ -543,8 +598,10 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
         f"Raw openEMS artifacts: {root}",
         "PEC sheets, band-center dielectric conductivity. Error terms estimated.",
     ]
+    uncertainty = 0.02
     if any(layer.tan_delta_ppm is None for layer in scene.dielectrics):
-        notes.append("Missing dielectric loss modeled as zero.")
+        notes.append("Missing tan_delta_ppm. Assuming 0.02 dielectric loss tangent.")
+        uncertainty = 0.04
     if k in (0, len(f) - 1):
         notes.append("S11 minimum at band edge. Resonance not bracketed.")
     return RfExtraction(
@@ -565,9 +622,9 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
         rf_error_bounds=ErrorDecomposition(
             e_numerical=shift,
             e_model=0.03,
-            e_input=0.02,
+            e_input=uncertainty,
             e_dimensional=0.02,
-            e_total=math.hypot(shift, 0.03, 0.02, 0.02),
+            e_total=math.hypot(shift, 0.03, uncertainty, 0.02),
             unit="|S|",
         ),
     )

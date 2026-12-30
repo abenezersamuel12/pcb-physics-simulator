@@ -17,7 +17,8 @@ from field_extractor.roi_crop import (
     domain,
     polygon,
     sheets,
-    terminal,
+    terminal_group,
+    contact_pairs,
     sheet_stack,
     validate_landings,
 )
@@ -51,7 +52,7 @@ def _budget(n):
         raise CandidateViolation("CV-COMPLEXITY", f"{n} OCC vertices exceed 6000")
 
 
-def _plates(board, metal, nets, pads, layers):
+def _plane_paths(board, metal, nets, layers):
     """Adjacent parallel plates, accounting for dielectric layers in series."""
     ordered = sorted(layers.values(), key=lambda layer: layer.z_bottom_nm)
     cap = 0.0
@@ -79,6 +80,39 @@ def _plates(board, metal, nets, pads, layers):
             _check(thickness == b - a and electrical > 0, "Incomplete dielectric stack")
             cap += epsilon_0 * area * 1e-9 / electrical
             paths.append((area, b - a, lower, upper))
+    return cap, paths
+
+
+def _partial(length, radius):
+    return mu_0 / (2 * math.pi) * (length * math.asinh(length / radius) - math.hypot(length, radius) + radius)
+
+
+def _via_pair(board, layers, vias):
+    """External partial inductances with opposing parallel barrel currents."""
+    lengths = [
+        abs(layers[v.end_layer_id].z_bottom_nm - layers[v.start_layer_id].z_bottom_nm) * 1e-9 for v in vias
+    ]
+    radii = [v.drill_diameter_nm * 0.5e-9 for v in vias]
+    inductance = sum(map(_partial, lengths, radii))
+    if len(vias) == 2:
+        a, b = [v.center for v in vias]
+        spacing = math.hypot(a.x_nm - b.x_nm, a.y_nm - b.y_nm) * 1e-9
+        _check(spacing > sum(radii), "Overlapping PDN vias")
+        spans = [sorted(layers[i].z_bottom_nm for i in (v.start_layer_id, v.end_layer_id)) for v in vias]
+        overlap = max(0, min(s[1] for s in spans) - max(s[0] for s in spans))
+        inductance -= 2 * _partial(overlap * 1e-9, spacing)
+    rho = (board.stackup.via_plating_rho_pohm_m or board.stackup.default_copper_rho_pohm_m) * 1e-12
+    calibration = board.fab_process_calibration
+    plating = calibration.via_plating_thickness_nm if calibration else None
+    resistance = 0.0
+    for length, r, v in zip(lengths, radii, vias):
+        inner = max(0.0, r - (plating or v.plating_thickness_nm) * 1e-9)
+        resistance += rho * length / (math.pi * (r * r - inner * inner))
+    return inductance, resistance
+
+
+def _plates(board, metal, nets, pads, layers):
+    cap, paths = _plane_paths(board, metal, nets, layers)
     _check(paths, "No adjacent supply/return overlap for parallel plate model")
     area, h, lower, upper = max(paths, key=lambda item: item[0])
     p, q = [pad.center for pad in pads]
@@ -95,8 +129,13 @@ def _plates(board, metal, nets, pads, layers):
     )
     loop = mu_0 * h * 1e-9 * squares
     vias = []
+    decaps = {cid for port in board.contract.pdn_ports for cid in port.decap_component_ids}
     for net, pad in zip(nets, pads):
-        candidates = [v for v in board.drills if v.net_id == net and v.plating_thickness_nm > 0]
+        candidates = [
+            v
+            for v in board.drills
+            if v.net_id == net and v.plating_thickness_nm > 0 and v.component_id not in decaps
+        ]
         if candidates:
             vias.append(
                 min(
@@ -108,24 +147,98 @@ def _plates(board, metal, nets, pads, layers):
                 )
             )
     if len(vias) == 2:
-        lengths = [
-            abs(layers[v.end_layer_id].z_bottom_nm - layers[v.start_layer_id].z_bottom_nm) * 1e-9
-            for v in vias
-        ]
-        radii = [v.drill_diameter_nm * 0.5e-9 for v in vias]
-        a, b = [v.center for v in vias]
-        spacing = math.hypot(a.x_nm - b.x_nm, a.y_nm - b.y_nm) * 1e-9
-        _check(spacing > sum(radii), "Overlapping PDN vias")
-
-        def partial(length, r):
-            return mu_0 / (2 * math.pi) * (length * math.asinh(length / r) - math.hypot(length, r) + r)
-
-        loop += sum(map(partial, lengths, radii)) - 2 * partial(min(lengths), spacing)
-        for length, r, v in zip(lengths, radii, vias):
-            resistance += (
-                rho * length / (math.pi * (r * r - max(0.0, r - v.plating_thickness_nm * 1e-9) ** 2))
-            )
+        via_l, via_r = _via_pair(board, layers, vias)
+        loop += via_l
+        resistance += via_r
     return cap, loop, resistance
+
+
+def _decap_paths(board, port, pads, metal, layers, notes):
+    """Radial plane spreading between finite contacts plus local pad and via partial L."""
+    mounting, resistance, spreading = {}, {}, {}
+    nets = (port.supply_net_id, port.return_net_id)
+    if port.decap_component_ids:
+        _, paths = _plane_paths(board, metal, nets, layers)
+        if paths:
+            _, height, lower, upper = max(paths, key=lambda item: item[0])
+        else:
+            lower, upper = [layers[p.layer_ids[0]] for p in pads]
+            height = math.dist(_point(pads[0]), _point(pads[1]))
+            _check(height > 0, "No plane separation or coplanar port pitch")
+            notes.append("No overlapping PDN planes. Spreading estimate uses coplanar port pitch.")
+        scale = (
+            board.fab_process_calibration.copper_thickness_scale_ppm * 1e-6
+            if board.fab_process_calibration
+            else 1
+        )
+        sheet_r = sum(
+            (foil.copper_rho_pohm_m or board.stackup.default_copper_rho_pohm_m)
+            * 1e-12
+            / (foil.thickness_nm * 1e-9 * scale)
+            for foil in (lower, upper)
+        )
+        notes.append("Decap estimates use radial plane spreading and pad, fanout and via partial L.")
+    components = {c.component_id: c for c in board.components}
+    for cid in sorted(port.decap_component_ids):
+        _check(cid in components and cid not in mounting, f"Missing or duplicate decap {cid}")
+        comp = components[cid]
+        lands = []
+        vias = []
+        lead_l = 0.0
+        for net, ic in zip(nets, pads):
+            choices = [p for p in comp.pads if p.net_id == net and not p.is_nc]
+            _check(choices, f"No decap {cid} pad on net {net}")
+            pad = min(choices, key=lambda p: (math.dist(_point(ic), _point(p)), p.pad_id))
+            lands.append(pad)
+            candidates = [
+                v
+                for v in board.drills
+                if v.net_id == net
+                and v.plating_thickness_nm
+                and v.kind in ("via", "pth_pad")
+                and v.component_id in (None, cid)
+                and {v.start_layer_id, v.end_layer_id}.intersection(pad.layer_ids)
+            ]
+            if candidates:
+                vias.append(
+                    min(
+                        candidates,
+                        key=lambda v: (
+                            v.drill_id != pad.drill_id,
+                            math.dist(_point(v), _point(pad)),
+                            v.drill_id,
+                        ),
+                    )
+                )
+                # External partial L of the lateral pad-to-via fanout. A
+                # via-in-pad has no additional exposed lead length.
+                radius = min(pad.width_nm, pad.height_nm) / 2
+                lead = max(0.0, math.dist(_point(pad), _point(vias[-1])) - radius)
+                lead_l += _partial(lead * 1e-9, radius * 1e-9)
+        # Each end contributes one radial sheet integral dr/(2*pi*r).
+        # A finite injection radius regularizes coincident ports.
+        distance = math.fsum(math.dist(_point(a), _point(b)) for a, b in zip(lands, pads)) / 2
+        radius = min(min(p.width_nm, p.height_nm) for p in lands) / 2
+        ic_radius = min(math.sqrt(polygon(p.polygon).area / math.pi) for p in pads)
+        squares = (math.log1p(distance / radius) + math.log1p(distance / ic_radius)) / (2 * math.pi)
+        via_l, via_r = _via_pair(board, layers, vias)
+        pitch = math.dist(_point(lands[0]), _point(lands[1]))
+        mounting[cid] = via_l + lead_l + _partial(pitch * 1e-9, radius * 1e-9)
+        spreading[cid] = mu_0 * height * 1e-9 * squares
+        resistance[cid] = sheet_r * squares + via_r
+        notes.append(
+            f"Decap {cid}: mean pad distance {distance:.9g} nm, nearest plated drills "
+            f"{[v.drill_id for v in vias]}, spreading R includes barrel resistance."
+        )
+    return dict(
+        decap_mounting_inductance_h=mounting,
+        decap_spreading_resistance_ohm=resistance,
+        decap_spreading_inductance_h=spreading,
+    )
+
+
+def _point(item):
+    return item.center.x_nm, item.center.y_nm
 
 
 def _vertical_clear(line, za, zb, z, metal):
@@ -551,7 +664,7 @@ def _matrix(folder, key, n):
 
 def _run(binary, folder, materials, other, direction, magnetic, order):
     kind = "Magnetostatic" if magnetic else "Electrostatic"
-    ground = [2] + ([7] if other else [])
+    ground = [2]  # Attribute 7 is unrelated metal, never a PDN reference.
     if magnetic:
         bc = dict(
             PEC=dict(Attributes=ground + [3, 4, 5]),
@@ -600,14 +713,14 @@ def _extract(board, canonical, port, mode):
     mode = FidelityMode(mode)
     nets = (port.supply_net_id, port.return_net_id)
     _check(nets[0] != nets[1], "Identical PDN rails")
-    pads = [terminal(canonical, t, n) for t, n in zip((port.pos_terminal, port.neg_terminal), nets)]
-    metal = sheets(canonical)
+    groups = [
+        terminal_group(board, canonical, t, n) for t, n in zip((port.pos_terminal, port.neg_terminal), nets)
+    ]
+    landings = [pad for group in groups for pad in group]
+    candidates = contact_pairs(groups)
+    pads = candidates[0]
+    full_metal = metal = sheets(canonical)
     layers = {layer.layer_id: layer for layer in board.stackup.layers if layer.kind == "copper"}
-    # The current sheet contacts only the driven foil. Other PTH layers
-    # connect through the barrel, not through a copy of the drive footprint.
-    landings = pads
-    if mode != FidelityMode.TWO_D_ONLY:
-        landings = [pad.model_copy(update={"layer_ids": pad.layer_ids[:1]}) for pad in pads]
     validate_landings(board, canonical, landings, metal)
     crop = None
     delta = 0.0
@@ -619,7 +732,9 @@ def _extract(board, canonical, port, mode):
     else:
         check_geometry(board, canonical)
         z, _ = sheet_stack(board)
-        crop, mask = domain(board, pads, mode, "PDN " + port.port_id, 5 * (max(z.values()) - min(z.values())))
+        crop, mask = domain(
+            board, landings, mode, "PDN " + port.port_id, 5 * (max(z.values()) - min(z.values()))
+        )
         exact = {k: g.intersection(mask) for k, g in metal.items() if g.intersects(mask)}
         metal = {
             k: g.intersection(mask)
@@ -637,9 +752,16 @@ def _extract(board, canonical, port, mode):
                 for g in metal.values()
             )
         )
-        closure, drive, direction = _port(
-            pads, z, metal, exact=exact, vias=canonical.solver_views.dc_view.via_barrels
-        )
+        for pads in candidates:
+            try:
+                closure, drive, direction = _port(
+                    pads, z, metal, exact=exact, vias=canonical.solver_views.dc_view.via_barrels
+                )
+            except AssumptionViolation:
+                if pads == candidates[-1]:
+                    raise
+                continue
+            break
         try:
             import palace_solver
             import gmsh
@@ -653,7 +775,7 @@ def _extract(board, canonical, port, mode):
         notes.extend(
             [
                 f"Raw Palace inputs and outputs: {root}",
-                f"Remote PEC load closure at {closure} nm. Other conductors grounded. PEC sheets omit DC loss.",
+                f"Remote PEC load closure at {closure} nm. Unrelated metal has no PEC or ground constraint. PEC sheets omit DC loss.",
             ]
         )
         backend = "Palace 0.20"
@@ -715,6 +837,7 @@ def _extract(board, canonical, port, mode):
         l_loop_h=loop,
         c_diff_f=cap,
         r_dc_ohm=resistance,
+        **_decap_paths(board, port, pads, full_metal, layers, notes),
         ports_clipped_div_js_zero=bool(crop),
         mpi_threads_per_rank=1,
         convergence_delta_pct=delta,

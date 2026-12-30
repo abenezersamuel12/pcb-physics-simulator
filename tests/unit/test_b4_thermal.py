@@ -874,3 +874,98 @@ def test_fractional_sheet_bin_crop():
     assert partial.power == pytest.approx(0.01 * 0.6 / 0.75)
     with pytest.raises(AssumptionViolation, match="Unknown Joule layer"):
         th.extract_thermal_2d(b, c, crop_box=box, spatial_joule_heat_map=[heat(9.5, 5.5, 99)])
+
+
+def test_stackup_ambient_and_spatial_feedback():
+    b, k = case(power=0.02, pads=[(1, 1, 2, 2)])
+    b = b.model_copy(update={"stackup": b.stackup.model_copy(update={"ambient_temp_mk": 358150})})
+    result = th.extract_thermal_2d(b, k)
+    assert result.ambient_temp_k == 358.15 and result.max_board_temp_k > 358.15
+    cells = result.spatial_temp_map_k
+    assert {c.layer_id for c in cells} == {1, 3}
+    assert len({(c.layer_id, c.x_nm, c.y_nm) for c in cells}) == len(cells)
+    near = [c.temp_k for c in cells if c.layer_id == 3 and c.x_nm < 2 * MM and c.y_nm < 2 * MM]
+    far = [c.temp_k for c in cells if c.layer_id == 3 and c.x_nm > 7 * MM and c.y_nm > 7 * MM]
+    assert min(near) > max(far) > 358.15
+
+
+def test_anisotropic_substrate_and_heat_capacity():
+    b, k = case(cold(), pads=[(4, 4, 6, 6)])
+    base = th.extract_thermal_2d(b, k)
+    mass = th._network(th._domain(b, k)).capacity.sum()
+    layers = b.stackup.layers
+    layers[1] = layers[1].model_copy(
+        update=dict(k_xy_mw_per_mk=140000, volumetric_heat_capacity_j_per_m3k=2400000)
+    )
+    ims = th.extract_thermal_2d(b, k)
+    assert ims.max_board_temp_k < base.max_board_temp_k
+    layers[1] = layers[1].model_copy(update=dict(k_z_mw_per_mk=10000))
+    assert th.extract_thermal_2d(b, k).max_board_temp_k < ims.max_board_temp_k
+    d = th._domain(b, k)
+    assert th._network(d).capacity.sum() - mass == pytest.approx(600000 * 1e-7)
+    mesh = el._extrude(d, *reference_triangles(d), [1, 1, 1])
+    deck = el._sif(d, mesh, [5] * len(mesh.patches))
+    assert "Real 140.0 0 0 0 140.0 0 0 0 10.0" in deck
+    assert f"Heat Capacity = {2400000 / 1800:.17g}" in deck
+
+
+def test_pad_corner_radius():
+    pad = case()[0].components[0].pads[0]
+    for radius in (0, 1, 3):
+        rounded = pad.model_copy(update=dict(shape="roundrect", corner_radius_nm=radius * MM))
+        assert th._pad(rounded).area == pytest.approx(100 - (4 - math.pi) * radius**2, rel=1e-3)
+
+
+@pytest.mark.parametrize("mode", ["natural_churchill_chu", "forced_flat_plate"])
+def test_film_temp_air_properties(mode, monkeypatch):
+    d = th._domain(*case(ir.ThermalBoundarySpec(top_convection_mode=mode, air_velocity_mm_per_s=1000)))
+    air = th._air_properties
+    cool, hot = air(300.0), air(400.0)
+    assert all(hot[i] > cool[i] for i in range(3))
+    assert cool[3] == pytest.approx(cool[0] / cool[1]) and cool[3] != hot[3]
+    seen = []
+
+    def properties(t):
+        seen.append(t)
+        return air(t)
+
+    monkeypatch.setattr(th, "_air_properties", properties)
+    q, tangent = th._flux(d, 1, 100.0, 0.0, th._law(d, 1))
+    assert seen[0] == pytest.approx(348.15)
+    assert q > 0 and tangent > 0
+
+
+def test_healing_length_and_limits():
+    def halo(h):
+        bc = ir.ThermalBoundarySpec(
+            top_convection_mode="fixed_h",
+            bottom_convection_mode="fixed_h",
+            top_h_mw_per_m2k=h,
+            bottom_h_mw_per_m2k=h,
+            radiation_enabled=False,
+        )
+        return th.healing_halo_nm(th._domain(*case(bc, size=100, power=0)))
+
+    assert halo(10000) == math.ceil(math.sqrt((385 * 70e-6 + 0.8 * 0.001) / 20) * 1e9)
+    assert halo(500000) == 10 * MM
+    assert halo(100) == 100 * MM
+
+
+def test_elmer_spatial_output_reorders_nodes_and_checks_peak(tmp_path):
+    d = th._domain(*case(cold()))
+    mesh = el._extrude(d, *reference_triangles(d), [1, 1, 1])
+    coords = mesh.nodes[::-1]
+    temps = 300 + coords[:, 2] * 1000
+
+    def data(a):
+        return " ".join(map(str, a.ravel()))
+
+    (tmp_path / "copper_t0001.vtu").write_text(f"""<VTKFile><UnstructuredGrid><Piece>
+    <Points><DataArray>{data(coords)}</DataArray></Points>
+    <PointData><DataArray Name="temperature">{data(temps)}</DataArray></PointData>
+    </Piece></UnstructuredGrid></VTKFile>""")
+    cells = el._spatial(tmp_path, mesh, d, max(temps))
+    assert {c.layer_id for c in cells} == {1, 3}
+    assert min(c.temp_k for c in cells if c.layer_id == 3) > max(c.temp_k for c in cells if c.layer_id == 1)
+    with pytest.raises(AssumptionViolation, match="nodal temperatures"):
+        el._spatial(tmp_path, mesh, d, 350.0)

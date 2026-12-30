@@ -26,7 +26,7 @@ from schemas.errors import (
     HypothesisId,
     Verdict,
 )
-from schemas.field_model import ErrorDecomposition, ThermalFieldExtraction
+from schemas.field_model import ErrorDecomposition, ThermalFieldExtraction, SpatialTempCell
 
 CU, XY, Z = 385.0, 0.80, 0.30
 SIGMA = 5.670374419e-8
@@ -55,6 +55,9 @@ def _pad(p):
     x, y = _xy(p.center)
     a, b = p.width_nm / (2 * MM), p.height_nm / (2 * MM)
     r = min(a, b) * {"circle": 1, "oval": 1, "roundrect": 0.5, "rect": 0}[p.shape]
+    if p.shape == "roundrect" and p.corner_radius_nm is not None:
+        r = p.corner_radius_nm / MM
+        _require(r <= min(a, b), f"Invalid corner radius on pad {p.pad_id}")
     shape = sh.box(x - a + r, y - b + r, x + a - r, y + b - r)
     if r:
         shape = shape.convex_hull.buffer(r, quad_segs=16)
@@ -81,6 +84,15 @@ class Layer:
     lid: int | None
     depth: float  # mm
     metal: sh.Geometry
+    copper: bool = False
+    kxy: float = XY
+    kz: float = Z
+    capacity: float = 1.8e6
+
+    def material(self, metal):
+        if metal == self.copper:
+            return self.kxy, self.kz, self.capacity
+        return (CU, CU, 3.45e6) if metal else (XY, Z, 1.8e6)
 
 
 @dataclass
@@ -154,7 +166,7 @@ class Domain:
 def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=None, crop_box=None):
     _require(board.board_id == canonical.board_id, "Board identity mismatch")
     fab = board.fab_process_calibration or FabProcessCalibration()
-    bc = board.thermal_boundary or ThermalBoundarySpec()
+    bc = board.thermal_boundary or ThermalBoundarySpec(ambient_temp_mk=board.stackup.ambient_temp_mk)
     exact = canonical.exact_fab_view
     dc = canonical.solver_views.dc_view
     o = exact.outline
@@ -203,7 +215,18 @@ def _domain(board, canonical, device_power_map_w=None, spatial_joule_heat_map=No
             metal = sh.union_all(
                 [_poly(p) for r in sheets if r.layer_id == spec.layer_id for p in r.polygons]
             ).intersection(outline)
-        layers.append(Layer(spec.layer_id, depth, metal))
+        conductor = spec.kind == "copper"
+        layers.append(
+            Layer(
+                spec.layer_id,
+                depth,
+                metal,
+                conductor,
+                spec.k_xy_mw_per_mk / 1000 if spec.k_xy_mw_per_mk else CU if conductor else XY,
+                spec.k_z_mw_per_mk / 1000 if spec.k_z_mw_per_mk else CU if conductor else Z,
+                spec.volumetric_heat_capacity_j_per_m3k or (3.45e6 if conductor else 1.8e6),
+            )
+        )
     _require(all(s.layer_id in index for s in sheets), "Unknown copper layer")
     filled = {v.via_template_id: v.is_filled for v in board.via_templates}
     vias = []
@@ -413,6 +436,8 @@ class Network:
     area: np.ndarray
     weights: list
     fine: int
+    xy: np.ndarray
+    copper_area: np.ndarray
 
 
 def _is_sheet_bin(x, y):
@@ -507,9 +532,9 @@ def _network(d, fine=True):
 
     dz = np.array([s.depth * 0.001 for s in d.layers])[:, None]
     fraction = np.array([_coverage(s.metal, cells, area) for s in d.layers])
-    kxy = XY + (CU - XY) * fraction
-    kz = Z + (CU - Z) * fraction
-    capacity = 1.8e6 + (3.45e6 - 1.8e6) * fraction
+    background = np.array([s.material(False) for s in d.layers]).T[:, :, None]
+    conductor = np.array([s.material(True) for s in d.layers]).T[:, :, None]
+    kxy, kz, capacity = background + (conductor - background) * fraction
     barrel = np.zeros_like(kz)
     removed = np.zeros_like(kz)
     bridges = np.zeros((count - 1, n))
@@ -572,7 +597,7 @@ def _network(d, fine=True):
                     start, stop = np.c_[x[i], y[j + 1]], np.c_[x[i + 1], y[j + 1]]
                 edges = sh.linestrings(np.stack([start, stop], axis=1))
                 length = sh.length(sh.intersection(layer.metal, edges)) * 0.001
-                aperture = XY + (CU - XY) * length / face[partial]
+                aperture = XY + (layer.kxy - XY) * length / face[partial]
                 limit = _face_g(
                     aperture, aperture, width[a[partial]], width[b[partial]], face[partial] * dz[z, 0]
                 )
@@ -615,6 +640,8 @@ def _network(d, fine=True):
         area,
         weights,
         int(sh.intersects_xy(territory, X, Y).sum()),
+        np.c_[X, Y] * MM,
+        fraction * remain + barrel,
     )
 
 
@@ -629,40 +656,74 @@ def _law(d, side):
         _require(h is not None, "Missing fixed h")
         h = h / 1000
     elif mode == "forced_flat_plate":
-        re = d.bc.air_velocity_mm_per_s * 0.001 * d.length / 1.57e-5
-        _require(re > 0, "Forced convection requires air velocity")
-        nu = (0.664 * math.sqrt(re) if re <= 5e5 else 0.037 * re**0.8 - 871) * 0.71 ** (1 / 3)
-        h = 0.0263 * nu / d.length
+        _require(d.bc.air_velocity_mm_per_s > 0, "Forced convection requires air velocity")
+        h = "forced"
     else:
         h = "natural"
     return d.ambient, h, d.bc.radiation_enabled
 
 
-def _natural(d, side, delta):
-    """Churchill-Chu vertical and McAdams horizontal, air at ~300 K.
+def _air_properties(film_k):
+    """Dry air at 1 atm. Ideal-gas density and Sutherland transport fits."""
+    _require(np.all(film_k > 0), "Invalid film temperature")
+    ratio = (film_k / 300.0) ** 1.5
+    density = 101325 / (287.05 * film_k)
+    nu = 1.846e-5 * ratio * 410.4 / (film_k + 110.4) / density
+    k_air = 0.0263 * ratio * 494 / (film_k + 194)
+    alpha = k_air / (density * 1007)
+    return nu, alpha, k_air, nu / alpha
 
-    Return h and d(h*delta)/d(delta). The horizontal characteristic
-    length is area/perimeter. Reverse buoyancy for a cold surface.
-    """
+
+def _film_h(d, side, delta):
+    film = d.ambient + delta / 2
+    nu, alpha, k_air, pr = _air_properties(film)
+    if getattr(d.bc, SIDES[side] + "_convection_mode") == "forced_flat_plate":
+        re = d.bc.air_velocity_mm_per_s * 0.001 * d.length / nu
+        nusselt = np.where(re <= 5e5, 0.664 * np.sqrt(re), 0.037 * re**0.8 - 871) * pr ** (1 / 3)
+        return k_air * nusselt / d.length
     vertical = d.bc.board_orientation == "vertical"
     length = d.length if vertical else 0.001 * d.outline.area / d.outline.length
-    ra = 9.80665 * length**3 * np.abs(delta) / (d.ambient * 1.57e-5 * 2.22e-5)
-    scale = 0.0263 / length
+    ra = 9.80665 * length**3 * np.abs(delta) / (film * nu * alpha)
+    scale = k_air / length
     if vertical:
-        f = 0.387 * ra ** (1 / 6) / (1 + (0.492 / 0.71) ** (9 / 16)) ** (8 / 27)
-        return scale * (0.825 + f) ** 2, scale * (0.825 + f) * (0.825 + 4 * f / 3)
+        f = 0.387 * ra ** (1 / 6) / (1 + (0.492 / pr) ** (9 / 16)) ** (8 / 27)
+        return scale * (0.825 + f) ** 2
     up = delta >= 0 if side else delta < 0
-    # Continuous crossover of the two hot-up McAdams power laws.
-    turbulent = up & (0.15 * ra ** (1 / 3) > 0.54 * ra**0.25)
-    exponent = np.where(turbulent, 1 / 3, 0.25)
-    h = scale * np.where(turbulent, 0.15, np.where(up, 0.54, 0.27)) * ra**exponent
-    return h, h * (1 + exponent)
+    return scale * np.where(up, np.maximum(0.54 * ra**0.25, 0.15 * ra ** (1 / 3)), 0.27 * ra**0.25)
+
+
+def _natural(d, side, delta):
+    """Use a centred derivative to include film-property changes in the Newton tangent."""
+    h = _film_h(d, side, delta)
+    step = 1e-5 * np.maximum(1, np.abs(delta))
+    slope = (_film_h(d, side, delta + step) - _film_h(d, side, delta - step)) / (2 * step)
+    return h, h + delta * slope
+
+
+def healing_halo_nm(d):
+    """Parallel in-plane conductance per square divided by both exterior film coefficients."""
+    sheet = 0.0
+    for layer in d.layers:
+        f = layer.metal.area / d.outline.area
+        sheet += (layer.material(False)[0] * (1 - f) + layer.material(True)[0] * f) * layer.depth * 1e-3
+    sinks = 0.0
+    for side in range(2):
+        _, h, rad = _law(d, side)
+        if h is None:
+            sinks = math.inf
+            break
+        # Before solving, estimate natural/forced films at a 10 K rise.
+        sinks += _film_h(d, side, 10.0) if isinstance(h, str) else h
+        if rad:
+            sinks += 4 * SIGMA * d.ambient**3 * d.fab.soldermask_emissivity_ppm * 1e-6
+    length = math.sqrt(sheet / sinks) if sinks else d.length
+    return math.ceil(min(d.length, max(0.01, length)) * 1e9)
 
 
 def _flux(d, side, theta, eps, law):
     sink, h, rad = law
     delta = theta + (d.ambient - sink)
-    if h == "natural":
+    if isinstance(h, str):
         h, tangent = _natural(d, side, delta)
     else:
         tangent = h
@@ -807,6 +868,27 @@ def _transient(d, m):
     )
 
 
+def _temperature_cells(lid, xy_nm, temps, weights):
+    """Volume-weighted copper samples in 0.5 mm bins, located at copper centroids."""
+    keep = weights > 0
+    if not np.any(keep):
+        return []
+    xy, t, w = xy_nm[keep], temps[keep], weights[keep]
+    bins, ids = np.unique(np.floor(xy / 500000), axis=0, return_inverse=True)
+    ids = ids.ravel()
+    total = np.bincount(ids, weights=w)
+
+    def average(values):
+        return np.bincount(ids, weights=w * values) / total
+
+    coords = np.rint(np.c_[average(xy[:, 0]), average(xy[:, 1])])
+    coords = np.clip(coords, bins * 500000, (bins + 1) * 500000 - 1)
+    return [
+        SpatialTempCell(layer_id=lid, x_nm=int(x), y_nm=int(y), temp_k=float(temp))
+        for (x, y), temp in zip(coords, average(t), strict=True)
+    ]
+
+
 def _result(d, mode, crop, backend, peak, mean, pout, pads, numerical, notes, throughput=0.0, **extra):
     temperatures = {}
     theta = {}
@@ -887,11 +969,18 @@ def extract_thermal_2d(
         solid = m.volume > 0
         peak = max(u[solid].max(), faces[m.face_area > 0].max())
         mean = np.average(u[solid], weights=m.volume[solid])
-        return d.ambient + peak, d.ambient + mean, out, pads, throughput
+        return d.ambient + peak, d.ambient + mean, out, pads, throughput, u
 
     coarse = solve(_network(d, False))
     m = _network(d)
-    peak, mean, out, pads, throughput = solve(m)
+    peak, mean, out, pads, throughput, u = solve(m)
+    temps = d.ambient + u.reshape(len(d.layers), -1)
+    spatial = [
+        cell
+        for i, layer in enumerate(d.layers)
+        if layer.copper
+        for cell in _temperature_cells(layer.lid, m.xy, temps[i], m.copper_area[i])
+    ]
     error = max(
         [abs(peak - coarse[0]), abs(mean - coarse[1])] + [abs(a - b) for a, b in zip(pads, coarse[3])]
     )
@@ -911,6 +1000,7 @@ def extract_thermal_2d(
             f"{len(d.vias)} barrels, {len(d.joule)} Joule cells, {len(pads)} pad contacts.",
         ],
         throughput=throughput,
+        spatial_temp_map_k=spatial,
         territory_fine_cells=m.fine,
         coarse_cells=len(m.area) - m.fine,
         transient_peak_temp_k=transient,
