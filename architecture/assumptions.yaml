@@ -18,7 +18,7 @@ hypotheses:
     reality_checks:
       - upstream_metric: "b1_out_of_magnitude_correction_rate > 0.40 or unclassifiable_seed_rate > 0.25"
       - violation_event: "AssumptionViolation('H-01') emitted whenever an un-vetted raw export or runtime repair enters B2"
-    what_if_false_probe: "tests/probes/test_h01_preflight_texture_vs_corruption.py"
+    what_if_false_probe: "tests/unit/test_b1_importers.py"
     status: ACTIVE
 
   - id: H-02
@@ -36,7 +36,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "100% behavioral fixture pass (polarity, DC op, startup, singular S->Y, cut-decap) + provenance tag check on every PartBundle"
       - violation_event: "AssumptionViolation('H-02') emitted on unknown part_id, syntax-only SPICE, non-passive passive model, or missing provenance tag"
-    what_if_false_probe: "tests/probes/test_h02_verified_library_and_skrf_networks.py"
+    what_if_false_probe: "tests/unit/test_b1_parts_library.py"
     status: ACTIVE
 
   - id: H-03
@@ -54,7 +54,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "449-row real lab-hardware corpus check verifying actual hardware error stays within reported E_total envelope"
       - violation_event: "AssumptionViolation('H-03') emitted when any metric omits E_total components or hardware residual exceeds declared error bound"
-    what_if_false_probe: "tests/probes/test_h03_error_bar_coverage_and_switch.py"
+    what_if_false_probe: "tests/unit/test_b4_extractor_m2.py"
     status: ACTIVE
 
   - id: H-04
@@ -72,7 +72,7 @@ hypotheses:
     reality_checks:
       - upstream_metric: "parse_or_serialization_latency_ms > 500 on 2,000-via boards or unsupported geometric primitive requests > 0.10"
       - violation_event: "AssumptionViolation('H-04') emitted on floating-point values, unknown fields, duplicate IDs, or non-canonical encoding"
-    what_if_false_probe: "tests/probes/test_h04_canonical_json_and_2000_via_scale.py"
+    what_if_false_probe: "tests/unit/test_schemas.py"
     status: ACTIVE
 
   - id: H-05
@@ -90,7 +90,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "Independent raw-BoardIR-to-geometry reconstruction cross-check comparing connected components, zero-antipad PTH contacts, and inter-conductor gaps"
       - violation_event: "AssumptionViolation('H-05') emitted on any signed shorts_delta != 0, gap-delta overflow, or topology mismatch"
-    what_if_false_probe: "tests/probes/test_h05_sliver_short_and_metamorphic_m0_m6.py"
+    what_if_false_probe: "tests/unit/test_b2_geometry_compiler.py"
     status: ACTIVE
 
   - id: H-06
@@ -108,7 +108,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "Stratified shadow full-3D spot-check across top, mid-tier, baseline, and geometric-outlier boards verifying crop halo error <= E_dimensional and 0 bit-drift"
       - violation_event: "AssumptionViolation('H-06') emitted on non-deterministic crop bounds, uncoupled halo clipping, or budget overflow"
-    what_if_false_probe: "tests/probes/test_h06_deterministic_3d_roi_and_fidelity_switch.py"
+    what_if_false_probe: "tests/unit/test_b4_extractor_m2.py"
     status: ACTIVE
 
   - id: H-07
@@ -125,7 +125,7 @@ hypotheses:
     reality_checks:
       - upstream_metric: "unaccounted_expected_key_count > 0 or silent_metric_drop_count > 0"
       - violation_event: "AssumptionViolation('H-07') emitted on missing expected observable keys, silent truncation, or status='ok' with held required metrics"
-    what_if_false_probe: "tests/probes/test_h07_complete_accounting_no_silent_drop.py"
+    what_if_false_probe: "tests/unit/test_b6_supervisor.py"
     status: ACTIVE
 
   - id: H-08
@@ -143,7 +143,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "Pin-symmetry, bare L/N HV, rotated 35-deg slot, top-to-bottom wrap-around, floating-metal bridge, and THT collision suite against KiCad DRC where semantics match"
       - violation_event: "AssumptionViolation('H-08') emitted on any net lacking an explicit voltage domain or unvalidated slot groove"
-    what_if_false_probe: "tests/probes/test_h08_explicit_hv_intake_and_25d_insulation.py"
+    what_if_false_probe: "tests/unit/test_b3_buildability.py"
     status: ACTIVE
 
   - id: H-09
@@ -161,7 +161,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "Benchmark against all 25 previously timed-out 111-sweep boards (incl. 1,424-2,028 via B12/B13) and 74 atx/padne Kelvin rows"
       - violation_event: "AssumptionViolation('H-09') emitted on KCL/Joule residual > 1e-7, missing via current table, or adaptive non-convergence"
-    what_if_false_probe: "tests/probes/test_h09_siwave_dense_via_2000_dc.py"
+    what_if_false_probe: "tests/unit/test_b4_dc_2d.py"
     status: ACTIVE
 
   - id: H-10
@@ -180,7 +180,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "3-run cold byte-identical hash check per platform (x86-64 & ARM64) + independent local field/convergence verification (never rc=0 alone)"
       - violation_event: "AssumptionViolation('H-10') emitted on port overhang, convergence failure, passivity/reciprocity breach, or hash drift"
-    what_if_false_probe: "tests/probes/test_h10_3d_convergence_ports_pml_parity.py"
+    what_if_false_probe: "tests/unit/test_b4_em_3d.py"
     status: ACTIVE
 
   - id: H-11
@@ -201,7 +201,7 @@ hypotheses:
     reality_checks:
       - independent_canary: "KiTherm cold-plate + TI AN-1520 bare-Cu hardware benchmarks + 20-scenario Watchdog thermal matrix + thermal runaway fixture"
       - violation_event: "AssumptionViolation('H-11') emitted on any R_theta_JA usage, solo-IC fallback, energy balance > 1e-6, or unmodeled CFD enclosure request"
-    what_if_false_probe: "tests/probes/test_h11_icepak_thermal_territories_and_20_watchdog.py"
+    what_if_false_probe: "tests/unit/test_b5_operating_sim.py"
     status: ACTIVE
 
   - id: H-12
@@ -218,7 +218,7 @@ hypotheses:
     reality_checks:
       - upstream_metric: "orphaned_container_or_process_count > 0 or ipc_latency_p95_ms > 10"
       - violation_event: "AssumptionViolation('H-12') emitted on wall/RAM/PID/disk cap hit, worker pool taint, or cross-platform container mismatch"
-    what_if_false_probe: "tests/probes/test_h12_os_killswitch_and_dual_arch_ipc.py"
+    what_if_false_probe: "tests/unit/test_b6_m2_supervisor.py"
     status: ACTIVE
 
 decisions:

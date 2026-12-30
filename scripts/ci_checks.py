@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -257,8 +258,9 @@ def report_git_churn() -> tuple[dict[str, dict[str, object]], list[str]]:
 
 def check_ledger() -> list[str]:
     ledger_path = REPO_ROOT / "architecture" / "assumptions.yaml"
-    skill_script = Path("/Users/abenezersamuel/.agents/skills/assumption-driven-architecture/scripts/validate_ledger.py")
-    if skill_script.exists():
+    default_script = Path.home() / ".agents/skills/assumption-driven-architecture/scripts/validate_ledger.py"
+    skill_script = Path(os.environ.get("ADA_VALIDATE_LEDGER") or default_script)
+    if skill_script.is_file():
         res = subprocess.run(
             [sys.executable, str(skill_script), str(ledger_path)],
             capture_output=True,
