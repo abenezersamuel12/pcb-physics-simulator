@@ -30,7 +30,7 @@ class DeviceThermalResult(StrictSchemaModel):
     t_case_top_k: float | None = Field(default=None, gt=0.0)
     tj_max_k: float | None = Field(default=None, gt=0.0)
     margin_k: float | None = None
-    r_theta_jc_bot_k_per_w: float = Field(gt=0.0)
+    r_theta_jc_bot_k_per_w: float | None = Field(default=None, gt=0.0)
     r_theta_jb_k_per_w: float = Field(gt=0.0)
     verdict: StrictVerdict
     error_bounds: ErrorDecomposition

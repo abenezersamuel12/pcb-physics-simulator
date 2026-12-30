@@ -227,6 +227,9 @@ class PdnExtraction(StrictSchemaModel):
     decap_mounting_inductance_h: dict[int, float] = Field(default_factory=dict)
     decap_spreading_resistance_ohm: dict[int, float] = Field(default_factory=dict)
     decap_spreading_inductance_h: dict[int, float] = Field(default_factory=dict)
+    port_decap_ids: list[int] = Field(default_factory=list)
+    plane_r_matrix_ohm: list[list[float]] = Field(default_factory=list)
+    plane_l_matrix_h: list[list[float]] = Field(default_factory=list)
     ports_clipped_div_js_zero: bool = True
     mpi_threads_per_rank: int = Field(default=1, ge=1)
     convergence_delta_pct: float = Field(default=0.0, ge=0.0)
