@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
+import re
 from collections import defaultdict
 from collections.abc import Mapping
-from io import BytesIO
+from decimal import Decimal
+from io import BytesIO, StringIO
 from math import atan2, degrees, dist, radians, tan
 from pathlib import Path
 from zipfile import ZipFile, is_zipfile
 
-from shapely import LineString, Point, Polygon, box, get_parts, unary_union
+import numpy as np
+from shapely import (
+    LineString,
+    Point,
+    Polygon,
+    STRtree,
+    box,
+    get_parts,
+    make_valid,
+    set_precision,
+    unary_union,
+)
 
 import schemas.board_ir as ir
 from schemas.board_ir import BoardIR, SchematicAndTerminalContract, VoltageDomainMap
@@ -26,6 +40,8 @@ from .preflight_audit import (
     complete_layers,
     fail,
     outline,
+    pad_shape,
+    thermal_label,
     place,
     point,
     slot_ring,
@@ -36,22 +52,61 @@ from .preflight_audit import (
 MIL = 25400
 
 
-def _unpack(raw):
-    for _ in range(4):
-        stream = BytesIO(raw)
-        if not is_zipfile(stream):
-            return raw.decode("utf-8-sig")
-        with ZipFile(stream) as z:
-            for suffix in (".epro2", ".epcb2", ".epcb", ".epru"):
-                names = [
-                    n for n in z.namelist() if n.lower().endswith(suffix) and not n.startswith("__MACOSX/")
+def _archives(raw, label, sidecars=None, depth=0):
+    stream = BytesIO(raw)
+    if not is_zipfile(stream):
+        yield label, raw.decode("utf-8-sig"), sidecars or {}
+        return
+    if depth >= 4:
+        fail("Excessively nested EasyEDA archive")
+    with ZipFile(stream) as z:
+        files = sorted(n for n in z.namelist() if not n.startswith("__MACOSX/"))
+        for suffix in (".epro2", ".epcb2", ".epcb", ".epru"):
+            names = [n for n in files if n.lower().endswith(suffix)]
+            if names:
+                break
+        if not names:
+            fail("No EasyEDA documents in archive")
+        for name in names:
+            root = Path(name).parent
+            if root.name.lower() == "native_project":
+                root = root.parent
+            nearby = dict(sidecars or {})
+            for file in files:
+                path = Path(file)
+                if (
+                    path.parent.parent == root
+                    and path.parent.name.lower() == "assembly"
+                    and path.suffix.lower() == ".csv"
+                ):
+                    nearby[path.name.lower()] = z.read(file)
+            yield from _archives(z.read(name), f"{label}/{name}", nearby, depth + 1)
+
+
+def _csv_rows(raw):
+    return csv.DictReader(StringIO(raw.decode("utf-8-sig")))
+
+
+def _projects(path):
+    for label, text, files in _archives(path.read_bytes(), path.name):
+        boards, fps, devices = _documents(text)
+        if not boards:
+            fail(f"No PCB in {label}")
+        for i, rows in enumerate(boards, 1):
+            name = f"PCB_{i:02d}"
+            bom = {}
+            for row in _csv_rows(files.get(f"bom_{name.lower()}_en.csv", b"")):
+                for ref in re.split(r"[,;\s]+", row.get("Designator") or ""):
+                    if ref:
+                        bom[ref] = row
+            pins = None
+            if "connectivity_en.csv" in files:
+                pins = [
+                    r
+                    for r in _csv_rows(files["connectivity_en.csv"])
+                    if not r.get("Board") or r["Board"] == name
                 ]
-                if names:
-                    break
-            if len(names) != 1:
-                fail(f"Expected one EasyEDA document, found {names}")
-            raw = z.read(names[0])
-    fail("Excessively nested EasyEDA archive")
+            yield f"{label}/{name}", rows, fps, devices, bom, pins
 
 
 def _legacy(r):
@@ -68,6 +123,8 @@ def _legacy(r):
         return dict(parentId=r[3], key=r[7], value=r[8])
     if t == "COMPONENT":
         return dict(layerId=r[3], x=r[4], y=r[5], angle=r[6], attrs=r[7])
+    if t == "FOOTPRINT_NET":
+        return dict(parent=r[1], child=r[2], net=r[3])
     if t == "PAD_NET":
         return dict(parent=r[1], num=r[2], padNet=r[3], pad=r[4] if len(r) > 4 else "")
     if t == "VIA":
@@ -75,7 +132,11 @@ def _legacy(r):
     if t == "TEARDROP":
         return dict(netName=r[2], layerId=r[3], path=r[4])
     if t == "REGION":
-        return dict(layerId=r[3], path=r[6])
+        return dict(
+            layerId=r[3],
+            path=r[6],
+            prohibitType=r[5] if isinstance(r[5], list) else [],
+        )
     if t == "BOARD":
         return dict(path=r[1])
     if t == "POURED":
@@ -189,6 +250,8 @@ def _documents(text):
             key = json.loads(sid)
             if t == "NET":
                 b["name"] = key[1]
+            if t == "FOOTPRINT_NET":
+                b.update(parent=key[1], child=key[2])
             if t == "PAD_NET":
                 b.update(parent=key[1], num=key[2], pad=key[3] if len(key) > 3 else "")
             if t == "POURED":
@@ -196,9 +259,7 @@ def _documents(text):
             if t in ("LAYER_PHYS", "LAYER"):
                 b["layerId"] = key[1]
         rows.append((t, sid, b, header.get("ticket", 0)))
-    if len(boards) != 1:
-        fail(f"Expected one PCB, found {len(boards)}")
-    return boards[0], footprints, devices
+    return boards, footprints, devices
 
 
 def _arc(a, b, angle):
@@ -260,16 +321,22 @@ def _layers(rows, log):
     layers = []
     for j, i in enumerate(ids):
         if j:
-            core = cores[j - 1] if len(cores) == len(ids) - 1 else {}
-            layers.append(
-                (
-                    "FR-4",
-                    False,
-                    round((core.get("thickness") or 0) * MIL),
-                    round((core.get("permittivity") or 4.4) * 1e6),
-                    round((core.get("lossTangent") or 0.02) * 1e6),
+            lo = physical.get(ids[j - 1], {}).get("zIndex")
+            hi = physical.get(i, {}).get("zIndex")
+            if lo is not None and hi is not None and any("zIndex" in c for c in cores):
+                gap = [c for c in cores if lo < c.get("zIndex", lo) < hi]
+            else:
+                gap = cores[j - 1 : j] if len(cores) == len(ids) - 1 else []
+            for core in gap or [{}]:
+                layers.append(
+                    (
+                        core.get("material") or "FR-4",
+                        False,
+                        round((core.get("thickness") or 0) * MIL),
+                        round(core["permittivity"] * 1e6) if core.get("permittivity") else None,
+                        round(core["lossTangent"] * 1e6) if core.get("lossTangent") else None,
+                    )
                 )
-            )
         layers.append((names[j], True, round((physical.get(i, {}).get("thickness") or 0) * MIL), None, None))
     if any(t <= 0 for _, _, t, _, _ in layers):
         audit(
@@ -326,7 +393,101 @@ def _pad(a, b, sid, net, origin, angle, mirror, layer):
         slot_ring(center, dw, dh, rotation + sign * (b.get("relativeAngle") or 0)) if dw else [],
         poly,
         center,
+        # Pro's "radius" is the corner diameter as a percentage of the short side.
+        radius=round(
+            Decimal(str(min(spec["width"], spec["height"]))) * MIL * Decimal(str(spec["radius"])) / 200
+        )
+        if shape == "roundrect"
+        else None,
+        thermal=bool(b.get("isThermalPad"))
+        or thermal_label(b["num"], b.get("name"), b.get("pinName"), b.get("padType"), spec.get("name")),
     )
+
+
+def _prohibitions(values):
+    flags = {v.upper() for v in values or []}
+    if not flags:
+        return ["tracks", "vias", "pads", "copperpour"]
+    aliases = {
+        "tracks": {"TRACK", "TRACKS", "LINE", "ARC"},
+        "vias": {"VIA", "VIAS"},
+        "pads": {"PAD", "PADS"},
+        "copperpour": {"COPPER", "FILL", "PLANE", "POUR", "COPPERPOUR"},
+        "footprints": {"COMPONENT", "FOOTPRINT"},
+    }
+    return [name for name, keys in aliases.items() if keys & flags]
+
+
+def _slot(a, ring, sid, cid):
+    poly = Polygon(list(map(xy, ring)))
+    if not poly.is_valid:
+        fixed = make_valid(poly, method="structure", keep_collapsed=False)
+        if not isinstance(fixed, Polygon) or fixed.is_empty or fixed.interiors:
+            fail(f"Ambiguous milled slot {sid}")
+        ring = [point(*v) for v in fixed.exterior.coords[:-1]]
+        repaired = Polygon(list(map(xy, ring)))
+        audit(
+            a.log,
+            "SLOT_REPAIR",
+            f"{sid} repaired self-crossing route, area change {repaired.area - poly.area} nm²",
+        )
+        poly = repaired
+    if not poly.is_valid or not poly.area:
+        fail(f"Invalid milled slot {sid}")
+    # GEOS may set floating point flags for parallel hull edges.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corners = list(poly.minimum_rotated_rectangle.exterior.coords)
+    width = round(min(dist(p, q) for p, q in zip(corners, corners[1:])))
+    a.slot(ring, width)
+    a.drill(
+        "slot_npth", point(*poly.centroid.coords[0]), width, 0, 0, sid, component_id=cid, slot_outline=ring
+    )
+
+
+def _fill(a, t, sid, rings, layer, net, cid):
+    poly = Polygon(list(map(xy, rings[0])), [list(map(xy, r)) for r in rings[1:]])
+    pieces = [rings]
+    if not poly.is_valid:
+        # GEOS linework keeps both lobes of a bow tie. Collapsed lines have no area.
+        decoded = make_valid(poly)
+        valid = set_precision(decoded, 1)
+        if not valid.equals(decoded):
+            audit(
+                a.log,
+                "GRID_INTERSECTION",
+                f"{sid} fractional intersections snapped to 1 nm, area change {valid.area - decoded.area} nm²",
+            )
+        pieces = []
+        for geom in get_parts(valid):
+            for piece in get_parts(geom):
+                if not isinstance(piece, Polygon):
+                    continue
+                paths = [
+                    [point(x, y) for x, y in ring.coords[:-1]] for ring in (piece.exterior, *piece.interiors)
+                ]
+                snapped = Polygon(list(map(xy, paths[0])), [list(map(xy, h)) for h in paths[1:]])
+                if not snapped.is_valid or not snapped.equals(piece):
+                    fail(f"Cannot preserve {t} {sid} area on the integer nm grid")
+                pieces.append(paths)
+        if not pieces:
+            fail(f"Degenerate {t} {sid}")
+        audit(
+            a.log,
+            "SELF_INTERSECTION",
+            f"Decomposed {t} {sid} into {len(pieces)} polygons, area {valid.area} nm²",
+            *range(len(a.copper) + 1, len(a.copper) + 1 + len(pieces)),
+        )
+    for paths in pieces:
+        a.metal(
+            "fill",
+            layer,
+            net,
+            sid,
+            polygon=paths[0],
+            holes=paths[1:],
+            component_id=cid,
+            is_teardrop=t == "TEARDROP",
+        )
 
 
 def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=None):
@@ -338,24 +499,19 @@ def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=N
     def transform(p):
         return place(origin, *xy(p), angle, mirror)
 
-    if lid == 12 and t == "FILL":
+    if (lid == 12 and t == "FILL") or (cid and lid == 11 and t == "POLY"):
         for path in _paths(b):
-            poly = Polygon([xy(transform(p)) for p in path])
-            x, y, u, v = poly.bounds
-            a.drill(
-                "npth",
-                point((x + u) / 2, (y + v) / 2),
-                round(min(u - x, v - y)),
-                0,
-                0,
-                sid,
-                component_id=cid,
-                slot_outline=list(map(transform, path)),
-            )
+            ring = list(map(transform, path))
+            if t == "POLY" and ring[0] != ring[-1]:
+                if not b.get("width"):
+                    fail(f"Open footprint slot without width {sid}")
+                route = LineString(list(map(xy, ring))).buffer(b["width"] * MIL / 2)
+                ring = [point(*p) for p in route.exterior.coords[:-1]]
+            _slot(a, ring, sid, cid)
         return
-    if lid not in layers:
+    if lid not in layers and not (lid == 12 and t == "REGION"):
         return
-    layer = layers[lid]
+    layer = layers.get(lid)
     if t in ("LINE", "ARC"):
         start, end = [transform(point(b[k + "X"] * MIL, b[k + "Y"] * MIL)) for k in ("start", "end")]
         arc = _arc(start, end, b.get("angle", 0) * (-1 if mirror else 1))
@@ -373,13 +529,26 @@ def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=N
         return
     rings = [list(map(transform, path)) for path in _paths(b)]
     if t == "REGION":
+        values = b.get("prohibitType") or []
+        if any(not isinstance(v, str) for v in values):
+            audit(
+                a.log,
+                "LEGACY_REGION_FLAGS",
+                f"{sid} numeric restrictions {values}, assumed all copper primitives",
+            )
+            values = []
+        prohibited = _prohibitions(values)
+        if not prohibited:
+            audit(a.log, "UNMAPPED_REGION", f"{sid} {b.get('prohibitType')}")
+            return
         for ring in rings:
             a.keepouts.append(
                 ir.KeepoutRegion(
                     keepout_id=len(a.keepouts) + 1,
                     name=b.get("name") or sid,
-                    kind="copper_keepout",
-                    layer_ids=[layer],
+                    kind="mechanical_keepout" if prohibited == ["footprints"] else "copper_keepout",
+                    prohibited_primitives=prohibited,
+                    layer_ids=a.layers if lid == 12 else [layer],
                     polygon=ring,
                     owner_component_id=cid,
                 )
@@ -398,23 +567,7 @@ def _draw(a, t, sid, b, layers, origin=point(0, 0), angle=0, mirror=False, cid=N
                     component_id=cid,
                 )
     else:
-        if not Polygon(list(map(xy, rings[0])), [list(map(xy, r)) for r in rings[1:]]).is_valid:
-            audit(
-                a.log,
-                "SELF_INTERSECTION",
-                f"Preserved non-simple {t} {sid}. Requires topology review",
-                len(a.copper) + 1,
-            )
-        a.metal(
-            "fill",
-            layer,
-            net,
-            sid,
-            polygon=rings[0],
-            holes=rings[1:],
-            component_id=cid,
-            is_teardrop=t == "TEARDROP",
-        )
+        _fill(a, t, sid, rings, layer, net, cid)
 
 
 def _pours(a, rows, layers, edge):
@@ -487,7 +640,8 @@ def _pours(a, rows, layers, edge):
 
 def _library(path, log):
     raw = path.read_bytes()
-    rows, fps, _ = _documents(_unpack(raw))
+    (archive,) = _archives(raw, path.name)
+    (rows,), fps, _ = _documents(archive[1])
     attrs = defaultdict(dict)
     nets = defaultdict(dict)
     for t, s, b, _ in rows:
@@ -518,10 +672,12 @@ def _profile(edges, rows, log):
             for t, _, b, _ in rows
             if t == "POLY"
             and b.get("layerId") == 11
-            and b.get("polyType") == "NORMAL"
+            and b.get("polyType") in ("NORMAL", "BOARD_OUTLINE")
             and b.get("width", 0) > 0
         ]
-        if len(strokes) != len(edges) or len(strokes) < 3:
+        if len(strokes) != len(edges) or (
+            len(strokes) < 3 and not any(b.get("polyType") == "BOARD_OUTLINE" for b in strokes)
+        ):
             raise
         # No snap beyond 50 um. Accept only physically closed ink, and
         # require every separate piece of ink to enclose at least one loop.
@@ -558,24 +714,7 @@ def _profile(edges, rows, log):
                 panels.append(g)
         ring = coords(panels[0])
         if len(panels) > 1:
-            # A retraced connector has zero area. Check both disconnected
-            # profiles survive the same polygon decoding used for filled zones.
-            for panel in panels[1:]:
-                other = coords(panel)
-                i, j = min(
-                    ((i, j) for i in range(len(ring)) for j in range(len(other))),
-                    key=lambda pair: dist(xy(ring[pair[0]]), xy(other[pair[1]])),
-                )
-                ring = ring[: i + 1] + other[j:] + other[: j + 1] + ring[i:]
-            decoded = Polygon(list(map(xy, ring))).buffer(0)
-            expected = unary_union([Polygon(list(map(xy, coords(g)))) for g in panels])
-            if not decoded.equals(expected):
-                raise
-            audit(
-                log,
-                "MULTIPLE_PROFILES",
-                f"{len(panels)} separate profiles encoded by retraced zero-area connector. Requires multi-polygon decoding",
-            )
+            fail(f"Disconnected board outlines: {len(panels)} profiles cannot share one outer ring")
         audit(
             log,
             "STROKED_PROFILE",
@@ -586,8 +725,125 @@ def _profile(edges, rows, log):
     return result
 
 
-def import_easyeda_to_board_ir(
-    path: str | Path,
+def import_easyeda_project_to_board_irs(
+    path: str | Path, **options
+) -> list[tuple[BoardIR, PreFlightBoardToken]]:
+    """Import every PCB in deterministic archive path and document order."""
+    path = Path(path)
+    projects = list(_projects(path))
+    base = options.pop("board_id", None) or path.stem
+    return [
+        _import_board(
+            *project[1:], board_id=base if len(projects) == 1 else f"{base}/{project[0]}", **options
+        )
+        for project in projects
+    ]
+
+
+def import_easyeda_to_board_ir(path: str | Path, **options) -> tuple[BoardIR, PreFlightBoardToken]:
+    path = Path(path)
+    projects = list(_projects(path))
+    if len(projects) != 1:
+        fail(f"Expected one PCB, found {len(projects)}. Use import_easyeda_project_to_board_irs")
+    return _import_board(*projects[0][1:], board_id=options.pop("board_id", None) or path.stem, **options)
+
+
+def _part(meta, bom, ref):
+    for key in (
+        "MPN",
+        "Manufacturer Part",
+        "BOM_Manufacturer Part",
+        "Supplier Part",
+        "LCSC",
+        "Value",
+        "Name",
+        "Footprint",
+    ):
+        for source in (meta, bom):
+            value = str(source.get(key) or "").strip()
+            if (
+                value
+                and value not in ("~", "-")
+                and not re.fullmatch(r"[a-fA-F0-9]{16}|[a-fA-F0-9]{32}", value)
+                and not value.startswith("=")
+            ):
+                return value
+    return ref
+
+
+def _connectivity(a, rows):
+    pins = defaultdict(set)
+    for c in a.components:
+        for pad in c.pads:
+            pins[f"{c.refdes}-{pad.pin_number}"].add((c.component_id, pad.logical_pin_group_id))
+    links = {}
+    for row in rows:
+        key = row.get("Component-Pin") or row.get("English Component-Pin")
+        name = row.get("Net") or row.get("English Net")
+        if not name:
+            continue
+        if len(pins[key]) != 1:
+            audit(a.log, "UNRESOLVED_CONNECTIVITY", f"Missing or ambiguous pin {key} on {name}")
+            continue
+        cid, group = next(iter(pins[key]))
+        links[cid, group, name] = ir.NetPinLink(
+            net_id=a.net(name), component_id=cid, logical_pin_group_id=group
+        )
+    audit(a.log, "CONNECTIVITY_CSV", f"{len(rows)} rows, {len(links)} distinct expected links")
+    return ir.SchematicAndTerminalContract(expected_net_pins=list(links.values()))
+
+
+def _board_masks(rows, layers):
+    # Free-standing mask artwork can expose a pad without a footprint mask primitive.
+    openings = defaultdict(list)
+    for kind, _, obj, _ in rows:
+        lid = obj.get("layerId")
+        if lid not in (5, 6) or kind not in ("FILL", "POLY", "LINE", "ARC"):
+            continue
+        layer = layers[lid - 4]
+        if kind in ("LINE", "ARC"):
+            paths = [
+                _arc(
+                    *[point(obj[k + "X"] * MIL, obj[k + "Y"] * MIL) for k in ("start", "end")],
+                    obj.get("angle", 0),
+                )
+            ]
+        else:
+            paths = _paths(obj)
+        if kind == "FILL":
+            openings[layer].append(
+                make_valid(Polygon(list(map(xy, paths[0])), [list(map(xy, h)) for h in paths[1:]]))
+            )
+        else:
+            for path in paths:
+                line = LineString(list(map(xy, path)))
+                width = (obj.get("width") or 0) * MIL
+                openings[layer].append(line.buffer(width / 2) if width else line)
+    return {layer: STRtree(shapes) for layer, shapes in openings.items()}
+
+
+def _mask_open(obj, defaults):
+    for layer, field, key in (
+        (1, "topSolderExpansion", "padTopExpan"),
+        (2, "bottomSolderExpansion", "padBotExpan"),
+    ):
+        if obj["layerId"] not in (layer, 12):
+            continue
+        expansion = obj.get(field)
+        if expansion is None:
+            expansion = defaults.get(key)
+        spec = obj["defaultPad"]
+        if expansion is not None and 2 * expansion > -min(spec.get("width", 1), spec.get("height", 1)):
+            return True
+    return False
+
+
+def _import_board(
+    rows,
+    fps,
+    devices,
+    bom,
+    connectivity,
     *,
     voltage_domains: VoltageDomainMap | None = None,
     explicit_voltage_mv: Mapping[str, int] | None = None,
@@ -603,15 +859,16 @@ def import_easyeda_to_board_ir(
     lib_path = Path(library_zip) if library_zip is not None else None
     if lib_path is not None and not lib_path.is_file():
         fail(f"Missing footprint library archive: {lib_path}")
-    path = Path(path)
-    rows, fps, devices = _documents(_unpack(path.read_bytes()))
     log = []
     physical, ids = _layers(rows, log)
     a = Assembly(physical, log)
     layers = dict(zip(ids, a.layers, strict=True))
+    masks = _board_masks(rows, layers)
     library = None
     attrs = defaultdict(dict)
     pins = {}
+    fp_nets = {}
+    solder = {}
     pin_keys = defaultdict(list)
     linked = set()
     unbound = set()
@@ -622,6 +879,10 @@ def import_easyeda_to_board_ir(
             a.net(b["name"])
         elif t == "ATTR":
             attrs[b["parentId"]][b["key"]] = b.get("value")
+        elif t == "RULE" and b.get("ruleState") == "DEFAULT" and "SOLDER" in s.upper():
+            solder = b.get("ruleContext", {})
+        elif t == "FOOTPRINT_NET":
+            fp_nets[b["parent"], b["child"]] = b.get("net", b.get("netName"))
         elif t == "PAD_NET":
             if b["num"] == "" and not b.get("padNet"):
                 audit(log, "NON_PAD_LINK", f"Ignored empty PAD_NET {s}")
@@ -666,7 +927,10 @@ def import_easyeda_to_board_ir(
             meta = {**devices.get(dev, {}), **meta}
             fp = meta.get("Footprint")
             ref = meta.get("Designator") or s
-            part = meta.get("Manufacturer Part") or fp or dev or s
+            part = _part(meta, bom.get(ref, {}), ref)
+            vias = []
+            mask = False
+            cid = len(a.components) + 1
             pads = []
             body = []
             parts = [(t, s, b, 0)] if loose else fps.get(fp)
@@ -709,7 +973,19 @@ def import_easyeda_to_board_ir(
             for kind, pid, obj, _ in parts:
                 lid = obj.get("layerId")
                 source = s if loose else f"{s}/{pid}"
-                if kind == "PAD":
+                # Pro logs can address either the local ID or its instance-prefixed form.
+                binding = (s, s + pid) if (s, s + pid) in fp_nets else (s, pid)
+                if lid in (5, 6) and kind in draw:
+                    mask = True
+                if kind == "VIA":
+                    key = (s, pid, pid)
+                    if key in pins:
+                        linked.add(key)
+                    name = fp_nets.get(binding, pins.get(key) or obj.get("netName"))
+                    center = place(origin, obj["centerX"] * MIL, obj["centerY"] * MIL, angle, mirror)
+                    vias.append((center, obj, name, source))
+                elif kind == "PAD":
+                    mask |= _mask_open(obj, solder)
                     num = str(obj["num"])
                     key = (s, num, pid) if (s, num, pid) in pins else (s, num, "")
                     alternatives = pin_keys[s, num]
@@ -720,7 +996,7 @@ def import_easyeda_to_board_ir(
                             "REBOUND_PAD_NET",
                             f"{ref}.{num} remapped {key[2]} to {pid} by unique pin number",
                         )
-                    name = pins.get(key, obj.get("netName"))
+                    name = fp_nets.get(binding, pins.get(key, obj.get("netName")))
                     if key in pins:
                         linked.add(key)
                     elif not loose and num and not name:
@@ -732,16 +1008,45 @@ def import_easyeda_to_board_ir(
                     if len(ring) > len(body) and ring[0] == ring[-1]:
                         body = [place(origin, *xy(p), angle, mirror) for p in ring]
                 elif kind in draw:
-                    _draw(a, kind, source, obj, layers, origin, angle, mirror, len(a.components) + 1)
-            a.component(ref, part, pads[0].center if loose else origin, angle, mirror, pads, s, body)
+                    if binding in fp_nets:
+                        obj = dict(obj, netName=fp_nets[binding])
+                    _draw(a, kind, source, obj, layers, origin, angle, mirror, cid)
+            for center, obj, name, source in vias:
+                net = a.net(name)
+                if not net:
+                    contact = Point(*xy(center)).buffer(obj["viaDiameter"] * MIL / 2)
+                    matches = {p.net_id for p in pads if p.net_id and pad_shape(p).intersects(contact)}
+                    if len(matches) == 1:
+                        net = matches.pop()
+                    else:
+                        audit(log, "UNASSIGNED_VIA", f"{source} touches {len(matches)} candidate nets")
+                a.drill(
+                    "via",
+                    center,
+                    round(obj["holeDiameter"] * MIL),
+                    round(obj["viaDiameter"] * MIL),
+                    net,
+                    source,
+                    component_id=cid,
+                )
+            if masks and not mask:
+                mask = any(
+                    len(masks[layer].query(pad_shape(p), predicate="intersects")) > 0
+                    for p in pads
+                    for layer in p.layer_ids
+                    if layer in masks
+                )
+            a.component(ref, part, pads[0].center if loose else origin, angle, mirror, pads, s, body, mask)
     missing = pins.keys() - linked
     for key in sorted(missing):
         if key[0] in unbound:
             fail(f"Unresolved PAD_NET {key} with unbound physical pad")
         audit(log, "STALE_PAD_NET", f"Quarantined orphan PAD_NET {key} net={pins[key]!r}")
     _pours(a, rows, layers, edge)
+    if contract is None and connectivity is not None:
+        contract = _connectivity(a, connectivity)
     return a.finish(
-        board_id or path.stem,
+        board_id,
         "easyeda",
         edge,
         voltage_domains=voltage_domains,

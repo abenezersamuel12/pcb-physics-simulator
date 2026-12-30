@@ -22,6 +22,7 @@ from preflight_library.easyeda_importer import (
     _layers,
     export_board_ir_to_easyeda,
     import_easyeda_to_board_ir,
+    import_easyeda_project_to_board_irs,
 )
 from preflight_library.kicad_gerber_importer import (
     _alignment,
@@ -634,8 +635,9 @@ def test_corpus(file, vias, pads):
     codes = Counter(e.code for e in b.preflight_audit)
     if file == "l3_93.epro2":
         assert codes["S133"] == 1 and codes["STALE_POURED"] == 2
-        assert [layer_spec.thickness_nm for layer_spec in b.stackup.layers] == [35000, 1530000, 35000]
-        assert (b.stackup.layers[1].er_ppm, b.stackup.layers[1].tan_delta_ppm) == (4400000, 20000)
+        assert [layer_spec.thickness_nm for layer_spec in b.stackup.layers] == [35560, 1528880, 35560]
+        assert (b.stackup.layers[1].er_ppm, b.stackup.layers[1].tan_delta_ppm) == (4800000, 20000)
+        assert codes["ASSUMED_DIELECTRIC"] == 1
         assert not any(c.kind == "pour" for c in b.copper)
     if file.endswith(".epcb"):
         assert codes["LIBRARY_FOOTPRINT"] == 114
@@ -776,6 +778,8 @@ def test_real_gerber_dir(tmp_path, l2):
     board, t = import_gerber_dir_to_board_ir(tmp_path, board_id="l2_50_fab")
     check(board, t)
     assert Counter(d.kind for d in board.drills) == {"via": 963, "slot_pth": 8, "pth_pad": 45}
+    assert len(board.nets) == 54 and any(o.net_id for o in board.copper)
+    assert any(e.code == "PROBE_NETLIST" and "302/302" in e.detail for e in board.preflight_audit)
     assert len(board.outline.analytic_arcs) == 4
     assert len(board.copper) > 4000
     assert any(
@@ -927,7 +931,18 @@ def test_fixture_receipts():
         BOARDS / "mainboard4/Gerber_Main_Board_4_2026-12-21.zip",
         RING,
         IFA,
-        *(project(n) for n in CASES),
+        *(project(n) for n in (*CASES, "L2-27", "L2-29", "L3-73", "L3-83", "L4-125", "L6-150", "L6-151")),
+        *(
+            p
+            for name in ("buck_dcdc/buck_dcdc.kicad_pcb", "mhz_inverter/MHz_Inverter_Design_2.kicad_pcb")
+            if (p := DATA / "hardware_benchmarks/kitherm/examples" / name).is_file()
+        ),
+        *(
+            p
+            for name in ("stub_short", "differential", "filter")
+            for p in sorted((DATA / "hardware_benchmarks/gerber2ems/examples" / name / "fab").glob("*"))
+            if p.suffix.lower() in {".json", ".gbr", ".drl"}
+        ),
         SPEC,
         ART,
         PILOT / "design/test_set_1/test_set_1.kicad_pcb",
@@ -1090,6 +1105,9 @@ def test_mainboard_gerber():
     b, t = import_gerber_dir_to_board_ir(BOARDS / "mainboard4/Gerber_Main_Board_4_2026-12-21.zip")
     check(b, t)
     assert len(b.stackup.layers) == 7
+    assert len(b.nets) == 192 and any(
+        e.code == "PROBE_NETLIST" and "1072/1072" in e.detail for e in b.preflight_audit
+    )
     assert Counter(o.layer_id for o in b.copper) == {1: 1190, 3: 282, 5: 182, 7: 1309}
     assert Counter(d.kind for d in b.drills) == {"via": 271, "pth_pad": 7, "slot_pth": 20}
     assert all(d.pad_diameter_nm > 0 for d in b.drills if d.kind == "via")
@@ -1132,6 +1150,10 @@ def test_registration_tolerance_and_missing_via(tmp_path):
 
 @pytest.mark.parametrize("name", CASES)
 def test_real_easyeda_layer_and_cache_cases(name):
+    if name == "L3-52":
+        with pytest.raises(AssumptionViolation, match="Disconnected board outlines"):
+            import_easyeda_to_board_ir(project(name))
+        return
     b, t = import_easyeda_to_board_ir(project(name))
     check(b, t)
     assert len(b.stackup.layers) == 2 * CASES[name] - 1
@@ -1140,15 +1162,12 @@ def test_real_easyeda_layer_and_cache_cases(name):
     codes = Counter(e.code for e in b.preflight_audit)
     if name == "L1-20":
         assert counts[3] >= 711 and counts[5] >= 499
-    if name == "L3-52":
-        profile = Polygon(list(map(xy, b.outline.outer_ring))).buffer(0)
-        assert len(profile.geoms) == 2 and len(b.outline.cutouts) == 1
-        assert not profile.intersects(box(70 * MM, -95 * MM, 80 * MM, -90 * MM))
-        assert codes["MULTIPLE_PROFILES"] == 1
     if name == "L3-56":
-        assert codes["NON_PAD_LINK"] == 753 and codes["STALE_PAD_NET"] == 8
+        assert codes["NON_PAD_LINK"] == 753 and codes["STALE_PAD_NET"] == 4
+        assert sum(bool(d.component_id) and d.kind == "via" for d in b.drills) == 4
     if name == "L3-66":
-        assert codes["REBOUND_PAD_NET"] == 2 and codes["STALE_PAD_NET"] == 13
+        assert codes["REBOUND_PAD_NET"] == 2 and codes["STALE_PAD_NET"] == 0
+        assert sum(bool(d.component_id) and d.kind == "via" for d in b.drills) == 13
         ir1 = next(c for c in b.components if c.refdes == "IR1")
         assert {p.pin_number: b.nets[p.net_id - 1].name for p in ir1.pads} == {"1": "$1N94", "2": "BAT_3.7V"}
     if name == "L3-94":
@@ -1423,3 +1442,417 @@ def test_unplated_drill_in_cutout_rejected_after_registration(tmp_path):
     _write_drill_stack(tmp_path, [outer, cutout], [(2, 2)], [(2, 2)], [(5, 5)])
     with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
         import_gerber_dir_to_board_ir(tmp_path)
+
+
+def _easyeda_log(rows):
+    return "".join(
+        json.dumps({"type": kind, "id": sid, "ticket": i}) + "||" + json.dumps(body) + "|\n"
+        for i, (kind, sid, body) in enumerate(rows)
+    )
+
+
+def test_easyeda_placed_geometry_and_assembly_sidecars(tmp_path):
+    fp = "a" * 32
+    via = dict(centerX=5, centerY=10, holeDiameter=4, viaDiameter=8)
+    line = dict(layerId=1, startX=1, startY=1, endX=10, endY=5, width=2, netName="local")
+    rect = ["R", 0, 20, 15, 20, 0]
+    rows = [
+        ("DOCHEAD", "", dict(docType="FOOTPRINT", uuid=fp)),
+        ("VIA", "v", dict(via, netName="local")),
+        ("VIA", "contact", via),
+        ("VIA", "named", dict(via, centerX=80, netName="direct")),
+        (
+            "PAD",
+            "p",
+            dict(
+                layerId=1,
+                num="EPAD",
+                netName="local",
+                centerX=5,
+                centerY=10,
+                defaultPad=dict(padType="RECT", width=20, height=22, radius=2.5),
+            ),
+        ),
+        ("FILL", "f", dict(layerId=1, path=rect, netName="local")),
+        ("POLY", "s", dict(layerId=1, path=rect, width=1, netName="local")),
+        ("LINE", "l", line),
+        ("ARC", "a", dict(line, angle=90)),
+        ("FILL", "mask", dict(layerId=5, path=rect)),
+        ("POLY", "cut", dict(layerId=11, path=["R", 50, 30, 30, 10, 0])),
+        ("DOCHEAD", "", dict(docType="PCB")),
+        ("BOARD", "edge", dict(path=["R", 0, 400, 400, 400, 0])),
+        (
+            "COMPONENT",
+            "c",
+            dict(x=100, y=100, angle=90, layerId=2, attrs={"Designator": "U1", "Footprint": fp}),
+        ),
+        ("FILL", "slot", dict(layerId=12, path=["R", 200, 250, 100, 20, 45])),
+        *[
+            ("FOOTPRINT_NET", json.dumps(["FOOTPRINT_NET", "c", "c" + child]), {"net": "board"})
+            for child in "vpfsla"
+        ],
+    ]
+    path = tmp_path / "package.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("Native_Project/project.epru", _easyeda_log(rows))
+        archive.writestr(
+            "Assembly/BOM_PCB_01_EN.csv",
+            'Designator,Manufacturer Part,Supplier Part,Value\n"U1,U2",IC123,C333,buffer\n',
+        )
+        archive.writestr(
+            "Assembly/Connectivity_EN.csv",
+            "Board,Net,Component-Pin\nPCB_01,schematic,U1-EPAD\nPCB_01,schematic,U1-EPAD\n",
+        )
+    b, token = import_easyeda_to_board_ir(path)
+    check(b, token)
+    (c,) = b.components
+    (pad,) = c.pads
+    assert (c.part_id, c.has_soldermask_opening, c.is_tht) == ("IC123", True, False)
+    assert pad.corner_radius_nm == 6350 and pad.is_thermal_pad
+    assert c.thermal_pad_group_id == pad.logical_pin_group_id
+    assert pad.layer_ids == [3] and pad.center == point(110 * 25400, 105 * 25400)
+    names = {n.net_id: n.name for n in b.nets}
+    assert names[pad.net_id] == "board" and "local" not in names.values()
+    assert len(b.copper) == 7 and all(o.net_id == pad.net_id and o.layer_id == 3 for o in b.copper)
+    vias = [d for d in b.drills if d.kind == "via"]
+    assert [names[d.net_id] for d in vias] == ["board", "board", "direct"]
+    assert all(d.component_id == c.component_id for d in vias)
+    assert vias[0].center == vias[1].center == pad.center
+    (link,) = b.contract.expected_net_pins
+    assert names[link.net_id] == "schematic" and link.logical_pin_group_id == pad.logical_pin_group_id
+    assert [s.width_nm for s in b.outline.milled_slots] == [254000, pytest.approx(508000, abs=1)]
+
+
+def test_easyeda_rule_and_region_flags(tmp_path):
+    rect = ["R", 0, 20, 15, 20, 0]
+    rows = [
+        ("DOCHEAD", "", dict(docType="PCB")),
+        ("BOARD", "edge", dict(path=["R", 0, 400, 400, 400, 0])),
+        ("LAYER", '["LAYER",15]', dict(use=True)),
+        ("LAYER", '["LAYER",16]', dict(use=True)),
+        ("RULE", '["RULE","SOLDER","Common"]', dict(ruleState="DEFAULT", ruleContext={"padTopExpan": 2})),
+        (
+            "PAD",
+            "p",
+            dict(
+                layerId=1,
+                num="1",
+                netName="SIG",
+                centerX=5,
+                centerY=10,
+                defaultPad=dict(padType="RECT", width=20, height=22),
+            ),
+        ),
+        *[
+            ("REGION", f"r{i}", dict(layerId=12, path=rect, prohibitType=flags))
+            for i, flags in enumerate(
+                [[], ["COMPONENT"], ["TRACK", "VIA", "PAD", "FILL", "PLANE", "COMPONENT"], ["COPPER"]]
+            )
+        ],
+    ]
+    path = tmp_path / "region.epru"
+    path.write_text(_easyeda_log(rows))
+    b, _ = import_easyeda_to_board_ir(path)
+    assert b.components[0].has_soldermask_opening
+    assert b.contract.expected_net_pins == [ir.NetPinLink(net_id=1, component_id=1, logical_pin_group_id=1)]
+    assert all(k.layer_ids == [1, 3, 5, 7] for k in b.keepouts)
+    assert [k.prohibited_primitives for k in b.keepouts] == [
+        ["tracks", "vias", "pads", "copperpour"],
+        ["footprints"],
+        ["tracks", "vias", "pads", "copperpour", "footprints"],
+        ["copperpour"],
+    ]
+    assert b.keepouts[1].kind == "mechanical_keepout"
+
+
+@pytest.mark.parametrize("kind", ["FILL", "TEARDROP"])
+def test_even_odd_decomposition_and_certification_guard(tmp_path, kind):
+    rows = [
+        ("DOCHEAD", "", dict(docType="PCB")),
+        ("BOARD", "edge", dict(path=["R", 0, 400, 400, 400, 0])),
+        (kind, "bow", dict(layerId=1, netName="A", path=[0, 0, "L", 10, 10, 0, 10, 10, 0, 0, 0])),
+    ]
+    path = tmp_path / "bow.epru"
+    path.write_text(_easyeda_log(rows))
+    board, token = import_easyeda_to_board_ir(path)
+    check(board, token)
+    assert len(board.copper) == 2
+    assert all(poly(o).is_valid and o.is_teardrop == (kind == "TEARDROP") for o in board.copper)
+    assert sum(poly(o).area for o in board.copper) == 50 * 25400**2
+    assert any(e.code == "SELF_INTERSECTION" and e.affected_ids == [1, 2] for e in board.preflight_audit)
+    bridge = [point(*v) for v in [(0, 0), (2, 0), (4, 0), (6, 0), (4, 2), (4, 0), (2, 0), (0, 2)]]
+    broken = board.model_copy(update={"outline": ir.BoardOutline(outer_ring=bridge)})
+    with pytest.raises(AssumptionViolation, match="board outline"):
+        certify(broken)
+
+
+def test_missing_core_keeps_other_z_intervals():
+    rows = [
+        ("LAYER_PHYS", str(i), dict(layerId=i, zIndex=z, thickness=t, permittivity=3.7, lossTangent=0.013), 0)
+        for i, z, t in [(1, 4, 1), (15, 6, 1), (16, 8, 1), (2, 10, 1), (364, 9, 20), (363, 5, 10)]
+    ]
+    log = []
+    spec, _ = _layers(rows, log)
+    cores = [layer for layer in spec.layers if layer.kind == "dielectric"]
+    assert [c.thickness_nm for c in cores] == [254000, 736400, 508000]
+    assert cores[-1].er_ppm == 3700000 and cores[-1].tan_delta_ppm == 13000
+    assert [e.affected_ids for e in log if e.code == "ASSUMED_DIELECTRIC"] == [[4]]
+
+
+@pytest.mark.parametrize("name,counts", [("L3-73", [429, 217, 513]), ("L3-83", [127, 16])])
+def test_easyeda_project_scope(name, counts):
+    path = project(name)
+    with pytest.raises(AssumptionViolation, match="Expected one PCB"):
+        import_easyeda_to_board_ir(path)
+    result = import_easyeda_project_to_board_irs(path)
+    assert len({b.board_id for b, _ in result}) == len(counts)
+    assert [len(b.contract.expected_net_pins) for b, _ in result] == counts
+    for b, t in result:
+        check(b, t)
+        assert not any(e.code == "UNRESOLVED_CONNECTIVITY" for e in b.preflight_audit)
+
+
+@pytest.mark.parametrize("name", ["L6-151", "L4-125", "L2-29", "L6-150", "L2-27"])
+def test_easyeda_corpus_geometry(name):
+    if name == "L2-27":
+        with pytest.raises(AssumptionViolation, match="Disconnected board outlines"):
+            import_easyeda_to_board_ir(project(name))
+        return
+    b, t = import_easyeda_to_board_ir(project(name))
+    check(b, t)
+    assert Polygon(list(map(xy, b.outline.outer_ring))).is_valid
+    if name == "L6-151":
+        vias = [d for d in b.drills if d.kind == "via" and d.component_id]
+        assert len(vias) == len({d.source_id for d in vias}) == 162
+        assert all(d.net_id and d.via_template_id for d in vias)
+        assert len(b.outline.milled_slots) == 33 and len(b.contract.expected_net_pins) == 2011
+        assert any(k.layer_ids == [1, 3, 5, 7] for k in b.keepouts)
+    elif name == "L4-125":
+        assert len(b.contract.expected_net_pins) == 246
+        assert any(e.code == "STROKED_PROFILE" for e in b.preflight_audit)
+    elif name == "L2-29":
+        assert {
+            o.source_id: b.nets[o.net_id - 1].name
+            for o in b.copper
+            if o.source_id.startswith("e161/") and o.net_id
+        } == {"e161/e3": "$2N134", "e161/e4": "OUT_B+"}
+    elif name == "L6-150":
+        # Cross-check radius against the fab macro diameter (mm), independently of the importer.
+        with ZipFile(project(name)) as archive:
+            raw = archive.read(next(n for n in archive.namelist() if n.endswith("_Gerber.zip")))
+            with ZipFile(BytesIO(raw)) as gerber:
+                assert b"RoundRect,0.0675X" in gerber.read("Gerber_TopLayer.GTL")
+        assert {p.corner_radius_nm for c in b.components for p in c.pads if p.shape == "roundrect"} == {33750}
+        assert sum(e.code == "SELF_INTERSECTION" for e in b.preflight_audit) == 3
+        assert all(poly(o).is_valid for o in b.copper if o.polygon)
+        assert not any(e.code == "GRID_INTERSECTION" for e in b.preflight_audit)
+
+
+def test_kicad_keepout_individual_flags(tmp_path):
+    flags = ("tracks", "vias", "pads", "copperpour", "footprints")
+
+    def rule(denied):
+        values = "".join(f"({f} {'not_allowed' if f == denied else 'allowed'})" for f in flags)
+        return f'(zone (layers "*.Cu")(keepout {values})(polygon(pts(xy 1 1)(xy 2 1)(xy 2 2))))'
+
+    b = kicad(tmp_path, "".join(rule(key) for key in (*flags, None)))
+    assert [k.prohibited_primitives for k in b.keepouts] == [[f] for f in flags]
+    assert b.keepouts[-1].kind == "mechanical_keepout"
+
+
+@pytest.mark.parametrize(
+    "path,pours", [("mhz_inverter/MHz_Inverter_Design_2.kicad_pcb", 0), ("buck_dcdc/buck_dcdc.kicad_pcb", 6)]
+)
+def test_kitherm_rule_areas(path, pours):
+    source = DATA / "hardware_benchmarks/kitherm/examples" / path
+    if not source.exists():
+        pytest.skip("KiTherm fixture not mounted")
+    b, t = import_kicad_pcb_to_board_ir(source)
+    check(b, t)
+    assert sum(bool(c.body_outline) for c in b.components) >= 50
+    assert sum(k.owner_component_id is not None for k in b.keepouts) == (0 if pours else 4)
+    assert Counter(tuple(k.prohibited_primitives) for k in b.keepouts) == Counter(
+        {
+            ("copperpour",): pours,
+            ("tracks", "vias", "pads", "copperpour"): 4,
+        }
+    )
+
+
+def test_kicad_metadata_shapes_and_peg(tmp_path):
+    b = kicad(
+        tmp_path,
+        """
+    (footprint "QFN" (at 10 10 90)(layer "B.Cu")(property "Reference" "U1")(property "Value" "IC42")
+      (fp_rect(start 0 0)(end 3 4)(layer "B.CrtYd"))
+      (fp_rect(start 0 0)(end 1 1)(layer "B.Fab"))
+      (pad "1" smd roundrect (at 0 0)(size 1.23 2)(roundrect_rratio 0.125)(layers "B.Cu" "B.Mask")(pinfunction "EPAD")(net 1))
+      (pad "1" smd trapezoid (at 2 0 90)(size 2 1)(rect_delta 0 0.4)(layers "B.Cu")(net 1))
+      (pad "" np_thru_hole oval (at 3 0 45)(drill oval 1.2 0.6)(size 1.2 0.6)(layers "*.Cu" "*.Mask")))
+    (footprint "Other" (at 20 20)(layer "F.Cu")(property "LCSC" "C123")
+      (fp_line(start 0 0)(end 2 0)(layer "F.Fab"))
+      (fp_line(start 2 0)(end 2 1)(layer "F.Fab"))
+      (fp_line(start 2 1)(end 0 0)(layer "F.Fab"))
+      (pad "2" smd rect (at 0 0)(size 1 2)(layers "F.Cu" "F.Mask")))
+    (footprint "J" (at 20 10)(layer "F.Cu")(property "Datasheet" "spec.pdf")
+      (pad "1" thru_hole oval (at 0 0)(size 3 2)(drill oval 2 1)(layers "*.Cu")(net 2)))
+    """,
+    )
+    u, c, j = b.components
+    assert [u.part_id, c.part_id, j.part_id] == ["IC42", "C123", "spec.pdf"]
+    assert Polygon(list(map(xy, u.body_outline))).equals(box(10 * MM, -10 * MM, 14 * MM, -7 * MM))
+    assert len(c.body_outline) == 3
+    assert u.has_soldermask_opening and c.has_soldermask_opening and not j.has_soldermask_opening
+    assert not u.is_tht and j.is_tht
+    assert u.pads[0].is_thermal_pad and u.pads[0].corner_radius_nm == 153750
+    trap = u.pads[1]
+    assert trap.shape == "polygon" and len(trap.polygon) == 4
+    assert Polygon(list(map(xy, trap.polygon))).area == 2 * MM**2
+    assert len(set(y for x, y in map(xy, trap.polygon))) == 4
+    assert [link.net_id for link in b.contract.expected_net_pins] == [1, 2]
+    (slot,) = b.outline.milled_slots
+    assert slot.width_nm == 600000 and slot.polygon == b.drills[0].slot_outline and not slot.plated
+    assert any(e.code == "ASSUMED_DIELECTRIC" for e in b.preflight_audit)
+
+
+def test_kicad_prunes_only_unused_rings(tmp_path):
+    b = kicad(
+        tmp_path,
+        """
+    (layers (0 "F.Cu" signal)(1 "In1.Cu" signal)(2 "In2.Cu" signal)(31 "B.Cu" signal))
+    (footprint "X"(at 5 5)(layer "F.Cu")
+      (pad "1" thru_hole circle(at 0 0)(size 1 1)(drill .4)(layers "*.Cu")(remove_unused_layers)(keep_end_layers)(net 1))
+      (pad "2" thru_hole circle(at 3 0)(size 1 1)(drill .4)(layers "*.Cu")(remove_unused_layers yes)(keep_end_layers no)(net 1))
+      (pad "3" thru_hole circle(at 6 0)(size 1 1)(drill .4)(layers "*.Cu")(remove_unused_layers no)(net 1)))
+    (segment(start 5 5)(end 8 5)(width .2)(layer "In2.Cu")(net 1))
+    (segment(start 5 5)(end 8 5)(width .2)(layer "In1.Cu")(net 2))
+    (segment(start 20 5)(end 24 5)(width .2)(layer "In1.Cu")(net 1))
+    """,
+    )
+    assert [p.layer_ids for p in b.components[0].pads] == [[1, 5, 7], [5], [1, 3, 5, 7]]
+    assert all((d.start_layer_id, d.end_layer_id) == (1, 7) for d in b.drills)
+
+
+@pytest.mark.parametrize("example", ["differential", "stub_short"])
+def test_gerber2ems_measured_stack(example):
+    path = DATA / "hardware_benchmarks/gerber2ems/examples" / example / "fab"
+    if not path.is_dir():
+        pytest.skip("Gerber2EMS fixture not mounted")
+    b, t = import_gerber_dir_to_board_ir(path)
+    check(b, t)
+    dielectrics = [layer for layer in b.stackup.layers if layer.kind == "dielectric"]
+    assert (dielectrics[0].thickness_nm, dielectrics[0].er_ppm, dielectrics[0].tan_delta_ppm) == (
+        120000,
+        4180000,
+        20000,
+    )
+    assert len(dielectrics) == 3
+    codes = Counter(e.code for e in b.preflight_audit)
+    assert codes["STACKUP_JSON"] == 1
+    if example == "differential":
+        assert [layer.thickness_nm for layer in dielectrics] == [120000, 1200000, 120000]
+        assert codes["ASSUMED_DIELECTRIC"] == 0
+    else:
+        assert codes["ASSUMED_DIELECTRIC"] == 2 and codes["ASSUMED_STACKUP"] == 1
+
+
+def test_gerber_roles_plating_and_layer_specific_flashes(tmp_path):
+    for name in ("c.gp2", "c.gl2", "L2.gbr", "X-L2_Cu.ger", "c.L2"):
+        assert _role(name, b"") == 2
+    assert _role("x.gtl", b"%TF.FileFunction,Soldermask,Top*%") is None
+    assert _role("x.gbl", b"%TF.FileFunction,Copper,L2,Inr*%") == 1
+    assert _role("x.gbl", b"%TF.FileFunction,Profile,NP*%") == "edge"
+    _write_drill_stack(tmp_path, [[(0, 0), (10, 0), (10, 10), (0, 10)]], [(1, 1), (2, 2)], [(1, 1)], [(2, 2)])
+    for label, kind in (("NPTH", "PLATED"), ("PTH", "NON_PLATED")):
+        path = tmp_path / f"board-{label}.drl"
+        path.write_text(path.read_text().replace("T01C", f";TYPE={kind}\nT01C"))
+    top = tmp_path / "board.gtl"
+    (tmp_path / "wrong.gtl").write_text(
+        "%TF.FileFunction,Copper,L2,Bot*%\n" + top.read_text().replace("0.6", "0.4")
+    )
+    b, t = import_gerber_dir_to_board_ir(tmp_path)
+    check(b, t)
+    assert {o.layer_id for o in b.copper} == {1, 3}
+    assert {d.center.x_nm: d.kind for d in b.drills} == {MM: "npth", 2 * MM: "pth_pad"}
+    assert next(d for d in b.drills if d.kind == "pth_pad").pad_diameter_nm == 600000
+
+
+@pytest.mark.parametrize("plated", [False, True])
+def test_profile_priority_and_castellation(tmp_path, plated):
+    from schemas.errors import CandidateViolation
+
+    _write_drill_stack(
+        tmp_path,
+        [[(0, 0), (10, 0), (10, 10), (0, 10)]],
+        [(1, 1)],
+        [(-0.15, 2)] if plated else [],
+        [] if plated else [(-0.15, 2)],
+    )
+    gko = tmp_path / "board.gko"
+    raw = gko.read_text()
+    (tmp_path / "board.gm1").write_text(raw.replace("X1000000", "X3000000"))
+    (tmp_path / "board.gme").write_text(raw.replace("X1000000", "X2000000"))
+    b, _ = import_gerber_dir_to_board_ir(tmp_path)
+    assert max(p.x_nm for p in b.outline.outer_ring) == 10 * MM
+    assert b.drills[0].center.x_nm == -150000
+    gko.write_text(raw.split("X0Y0D02")[0] + "M02*\n")
+    b, _ = import_gerber_dir_to_board_ir(tmp_path)
+    assert max(p.x_nm for p in b.outline.outer_ring) == 20 * MM
+    drl = tmp_path / ("board-PTH.drl" if plated else "board-NPTH.drl")
+    drl.write_text(drl.read_text().replace("-0.150", "-0.151"))
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA"):
+        import_gerber_dir_to_board_ir(tmp_path)
+
+
+def test_gerber_ipc_and_probe_sidecars(tmp_path):
+    _write_drill_stack(tmp_path, [[(0, 0), (10, 0), (10, 10), (0, 10)]], [(1, 1), (2, 2)], [(2, 2)])
+    (tmp_path / "board.gbl").write_bytes((tmp_path / "board.gtl").read_bytes())
+    (tmp_path / "FlyingProbeTesting.json").write_text(
+        json.dumps(
+            {
+                "lengthUnit": "mm",
+                "pins": {
+                    "fields": ["PIN_X", "PIN_Y", "LAYER", "NET_NAME"],
+                    "rows": [[1, 1, "T", "TOP"], [1, 1, "B", "BOT"]],
+                },
+            }
+        )
+    )
+    record = f"317{'PWR':<14}   {'U1':<6}-{'2':<4} D0300PA00X+002000Y+002000X0600Y0600R000 S0"
+    (tmp_path / "net.d356").write_text(f"P  UNITS CUST 1\n{record}\n999\n")
+    b, t = import_gerber_dir_to_board_ir(tmp_path)
+    check(b, t)
+    assert {n.name for n in b.nets} == {"TOP", "BOT", "PWR"}
+    assert b.nets[b.drills[0].net_id - 1].name == "PWR" and b.drills[0].net_id
+    assert {(o.layer_id, b.nets[o.net_id - 1].name) for o in b.copper if o.net_id} == {
+        (1, "TOP"),
+        (3, "BOT"),
+        (1, "PWR"),
+        (3, "PWR"),
+    }
+
+
+def test_easyeda_free_mask_artwork_matches_face_and_position(tmp_path):
+    rows = [
+        ("DOCHEAD", "", {"docType": "PCB"}),
+        ("BOARD", "edge", {"path": ["R", 0, 200, 200, 200, 0]}),
+        ("FILL", "opening", {"layerId": 6, "path": ["R", 40, 60, 20, 20, 0]}),
+    ]
+    for i, (layer, x) in enumerate([(1, 50), (2, 50), (2, 110)]):
+        rows.append(
+            (
+                "PAD",
+                str(i),
+                dict(
+                    layerId=layer,
+                    centerX=x,
+                    centerY=50,
+                    num="1",
+                    defaultPad=dict(padType="RECT", width=20, height=20),
+                ),
+            )
+        )
+    file = tmp_path / "masks.epru"
+    file.write_text(_easyeda_log(rows))
+    b, _ = import_easyeda_to_board_ir(file)
+    assert [c.has_soldermask_opening for c in b.components] == [False, True, False]
