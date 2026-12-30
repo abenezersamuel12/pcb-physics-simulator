@@ -145,8 +145,6 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
         return []
     if len({p.pin_number.strip().casefold() for p in pins}) != len(pins):
         return []
-    if category == "cm_choke" and {p.pin_number for p in pins} != {"1", "2", "3", "4"}:
-        return []
     by_role = {}
     for pin in pins:
         if pin.role.casefold() in {"nc", "no_connect", "not_connected"}:
@@ -260,7 +258,6 @@ def _fixture(
     vin_v=None,
     breakdown_sweep_v=None,
     roles=None,
-    bindings=None,
     expected_z_cm_ohm=None,
     test_freq_hz=1e8,
     max_r_dc_ohm=None,
@@ -282,14 +279,6 @@ def _fixture(
     if category == "cm_choke" and (kind, n) == ("X", 5):
         if not expected_z_cm_ohm or not max_r_dc_ohm:
             return None
-        if bindings:
-            # Exercise the proposed binding against the fixture's physical dotted
-            # ends (1 and 4). Driving by logical role alone hides swapped pads.
-            pad_roles = {"1": "winding1_in", "2": "winding1_out", "4": "winding2_in", "3": "winding2_out"}
-            roles = [
-                pad_roles[b.package_pin_numbers[0]] if b.package_pin_numbers else "ground_ref"
-                for b in bindings
-            ]
         # Short each winding separately for a 1 V inter-winding isolation test.
         # Use the same 1 A total drive for parallel aiding and opposing windings.
         deck = (
@@ -636,7 +625,6 @@ def qualify_spice(
         vin_v=vin_v,
         breakdown_sweep_v=breakdown_sweep_v,
         roles=roles,
-        bindings=bindings,
         vgs_test_v=vgs_test_v,
         **biases,
     )

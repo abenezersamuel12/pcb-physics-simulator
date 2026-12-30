@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 import subprocess
+from typing import get_args
 from collections.abc import Callable, Mapping
 
 from schemas.errors import AssumptionViolation, HypothesisId, Verdict
@@ -293,9 +294,13 @@ def visual_sidecar(path: Path) -> Path:
     return local
 
 
+def _reject_json_constant(value):
+    raise ValueError(f"Invalid JSON constant {value}")
+
+
 @lru_cache(maxsize=2)
 def _decode_sidecar(data):
-    return json.loads(data, object_pairs_hook=unique_keys)
+    return json.loads(data, object_pairs_hook=unique_keys, parse_constant=_reject_json_constant)
 
 
 def _visual_record(path: Path, pdf_sha: str, expected_sha256: str | None):
@@ -338,6 +343,34 @@ def _dielectric(value):
     return "C0G_NP0" if str(value).upper() in {"C0G", "NP0", "C0G/NP0"} else value
 
 
+_VARIANT_METRICS = {
+    "max_current_a",
+    "max_voltage_v",
+    "withstand_voltage_v",
+    "operating_temp_min_k",
+    "operating_temp_max_k",
+    "tj_max_k",
+}
+
+
+def _validate_visual_ratings(data):
+    for key in ("document_kind", "rating_scope"):
+        if key in data and data[key] not in get_args(DatasheetSpec.model_fields[key].annotation):
+            raise ValueError(f"Invalid {key}")
+    voltage = data.get("withstand_voltage_v")
+    if voltage is not None and not _valid("withstand_voltage_v", voltage):
+        raise ValueError("Invalid withstand_voltage_v")
+    variants = data.get("variant_ratings", {})
+    if not isinstance(variants, dict):
+        raise ValueError("Expected variant_ratings mapping")
+    for mpn, metrics in variants.items():
+        if not isinstance(mpn, str) or not mpn.strip() or not isinstance(metrics, dict) or not metrics:
+            raise ValueError("Invalid variant_ratings entry")
+        for metric, value in metrics.items():
+            if metric not in _VARIANT_METRICS or not _valid(metric, value):
+                raise ValueError(f"Invalid variant_ratings metric {metric} for {mpn}")
+
+
 def _visual_sheet(source, record, digest, target, pins, ratings):
     """Bind each package only to its own page citations and measurements."""
     notes = []
@@ -350,8 +383,9 @@ def _visual_sheet(source, record, digest, target, pins, ratings):
     )
     # A package can override the document-level defaults below. Keep
     # withstand evidence independent of continuous operating limits.
+    _validate_visual_ratings(record)
     for key in ("document_kind", "rating_scope", "withstand_voltage_v", "variant_ratings"):
-        if key in record and record[key] is not None:
+        if key in record and not (key == "withstand_voltage_v" and record[key] is None):
             common[key] = record[key]
     if mismatch:
         notes.append(
@@ -391,6 +425,7 @@ def _visual_sheet(source, record, digest, target, pins, ratings):
         if ratings and len(selected) != 1:
             raise ValueError("Thermal overrides require one resolved package")
         for package in selected:
+            _validate_visual_ratings(package)
             name = package["package_name"]
             if name in packages:
                 raise ValueError(f"Duplicate visual package {name}")

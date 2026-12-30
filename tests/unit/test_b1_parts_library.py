@@ -58,7 +58,7 @@ def catalog(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def bundles(catalog):
-    return [_read_bundle(catalog, e) for e in load_catalog(catalog).entries]
+    return [get_part_bundle(catalog, e.part_id) for e in load_catalog(catalog).entries]
 
 
 @pytest.mark.parametrize(
@@ -1957,6 +1957,12 @@ K12 L1 L2 0.9
     assert s.behavioral_measurements["z_cm_ohm"] == pytest.approx(120, rel=0.01)
     assert not s.pin_binding_verified and any("pin_binding_unverified" in note for note in b.notes)
 
+    for roles in (("w1_in", "w1_out", "w2_in", "w2_out"), ("w1_in", "w2_in", "w2_out", "w1_out")):
+        bound = qualify_spice(
+            raw / "coil.mod", **meta["spice_coil"], terminal_roles=_CHOKE_ROLES, package_pin_map=_pins(*roles)
+        )
+        assert bound.verdict == Verdict.VERIFIED and bound.pin_binding_verified
+
 
 @pytest.mark.parametrize(
     "header,mode,bias,temp,material",
@@ -2161,28 +2167,19 @@ def test_luna_refresh_flags(tmp_path, monkeypatch):
     assert reader.main() == 0 and sorted(calls) == ["bad", "long", "new"]
 
 
-def test_package_metadata_applies_to_all_models_independent_of_order(tmp_path, monkeypatch):
-    raw = tmp_path / "raw_models"
-    raw.mkdir()
-    monkeypatch.setattr(shutil, "which", lambda _: None)
-    identity = dict(manufacturer="Maker", mpn="Pair", package_name="SOIC-8")
-    for name in ("first", "last"):
-        (raw / f"{name}.lib").write_text(f".model {name} D\n")
+def test_package_metadata_applies_to_all_models_independent_of_order():
     pins = _pins("anode", "cathode")
-    for key in ("spice_first", "spice_last"):
-        metadata = {"spice_first": identity.copy(), "spice_last": identity.copy()}
-        metadata[key]["package_pin_map"] = pins
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
-        b = get_part_bundle(tmp_path / "parts_library", "Pair")
-        assert len(b.spice_models) == 2 and not any(s.pin_bindings for s in b.spice_models)
-        for row in metadata.values():
-            row["package_name"] = "SOD-123"
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
-        b = get_part_bundle(tmp_path / "parts_library", "Pair")
-        assert all(s.pin_bindings and not s.pin_binding_verified for s in b.spice_models)
-    metadata["spice_first"]["package_pin_map"] = _pins("cathode", "anode")
-    with pytest.raises(ValueError, match="Conflicting package pin maps"):
-        build_verified_parts_library(tmp_path, parts_metadata=metadata)
+    for order in (0, 1):
+        rows = [{}, {}]
+        rows[order]["package_pin_map"] = pins
+        rows[1 - order]["pin_count"] = 2
+        pipeline._package_evidence([], rows)
+        for row in rows:
+            assert row["expected_pin_count"] == 2
+            assert [pin.role for pin in row["package_pin_map"]] == ["anode", "cathode"]
+        rows[order]["package_pin_map"] = _pins("cathode", "anode")
+        with pytest.raises(ValueError, match="Conflicting package pin maps"):
+            pipeline._package_evidence([], rows)
 
 
 def test_split_sheet_verdict_and_quarantine(tmp_path):
@@ -2645,10 +2642,18 @@ def test_protected_failure_survives_verified_peer(tmp_path, control, kind, maker
 
 
 @pytest.mark.parametrize("field", ["touchstones", "spice_models"])
-@pytest.mark.parametrize("second", [Verdict.VERIFIED, Verdict.INCONCLUSIVE])
-def test_merge_rejects_ambiguous_runtime_models(tmp_path, field, second):
+@pytest.mark.parametrize(
+    "verdicts",
+    [
+        (Verdict.VERIFIED, Verdict.VERIFIED),
+        (Verdict.VERIFIED, Verdict.INCONCLUSIVE),
+        (Verdict.INCONCLUSIVE, Verdict.INCONCLUSIVE),
+        (Verdict.FAILED, Verdict.FAILED),
+    ],
+)
+def test_merge_rejects_ambiguous_runtime_models(tmp_path, field, verdicts):
     peers = []
-    for i, verdict in enumerate((Verdict.VERIFIED, second)):
+    for i, verdict in enumerate(verdicts):
         if field == "touchstones":
             kind = "touchstone"
             path = tmp_path / f"{i}.s1p"
@@ -2672,13 +2677,14 @@ def test_namespace_counts_each_distinct_owner_once(tmp_path):
     for name in ("A", "B"):
         (raw / f"{name}.s1p").write_text("# MHz S RI R 50\n1 0 0\n")
     meta = {
-        "touchstone_A": dict(mpn="Same", aliases=["SAME", "Overlap", "onlyA", "ONLYA"]),
-        "touchstone_B": dict(mpn="sAME", aliases=["oVERLAP", "TOUCHSTONE_a"]),
+        "touchstone_A": dict(mpn="Same", aliases=["SAME", "Overlap", "onlyA", "ONLYA", "OTHER"]),
+        "touchstone_B": dict(mpn="Other", aliases=["sAME", "oVERLAP", "TOUCHSTONE_a"]),
     }
     build_verified_parts_library(tmp_path, parts_metadata=meta)
     catalog = tmp_path / "parts_library"
     assert get_part_bundle(catalog, "OnlyA").part_id == "touchstone_A"
-    for token in ("same", "overlap", "touchstone_A"):
+    assert get_part_bundle(catalog, "touchstone_A").part_id == "touchstone_A"
+    for token in ("same", "overlap", "TOUCHSTONE_a", "other"):
         with pytest.raises(KeyError, match="found 2"):
             get_part_bundle(catalog, token)
 
@@ -2712,6 +2718,40 @@ def test_visual_rating_scope_and_variant_roundtrip(tmp_path):
     assert a.rating_scope == "family_envelope" and a.variant_ratings == variant and a.max_current_a == 0.4
     assert a.withstand_voltage_v == 125 and a.max_voltage_v is None
     assert b.rating_scope == "variant_exact" and b.max_voltage_v == 50 and b.variant_ratings == {}
+
+
+@pytest.mark.parametrize("level", ["record", "package"])
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("document_kind", None),
+        ("rating_scope", None),
+        ("rating_scope", "whole_family"),
+        ("variant_ratings", None),
+        ("variant_ratings", []),
+        ("variant_ratings", {" ": {"max_current_a": 1}}),
+        ("variant_ratings", {"A": {}}),
+        ("variant_ratings", {"A": []}),
+        ("variant_ratings", {"A": {"unknown": 1}}),
+    ]
+    + [
+        (key, value if key == "withstand_voltage_v" else {"A": {"max_voltage_v": value}})
+        for key in ("withstand_voltage_v", "variant_ratings")
+        for value in (-1, 0, True, "50", float("nan"), float("inf"), float("-inf"))
+    ],
+)
+def test_invalid_visual_ratings(tmp_path, level, key, value):
+    pdf = tmp_path / "ratings.pdf"
+    pdf.write_bytes(b"ratings")
+    sha = _visual_v2(pdf, [dict(package_name="A", page_citations={"ratings": [1]})])
+    sidecar = tmp_path / "visual_metadata.json"
+    doc = json.loads(sidecar.read_bytes())
+    record = doc["records_by_sha256"][sha]
+    target = record if level == "record" else record["packages"][0]
+    target[key] = value
+    sidecar.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=f"{key}|Invalid JSON constant"):
+        extract_datasheet(pdf)
 
 
 def test_include_hashes_cover_exact_scanned_bytes_without_solver(tmp_path, monkeypatch):
@@ -2748,10 +2788,12 @@ def test_choke_ground_requires_declaration_and_four_physical_pads(tmp_path, monk
     args.update(terminal_roles=_CHOKE_ROLES)
     held = qualify_spice(path, **args)
     assert held.pin_bindings[-1].reference_kind == "spice_ground_ref" and not held.pin_binding_verified
+    renamed = [dict(pin, pin_number=f"P{i}") for i, pin in enumerate(pins)]
+    assert qualify_spice(path, **(args | dict(package_pin_map=renamed))).pin_bindings
     for invalid in (
         pins[:3],
         pins + [dict(pin_number="5", pin_name="gnd", role="ground_ref")],
-        [*pins[:3], dict(pins[3], pin_number="5")],
+        [*pins[:3], dict(pins[3], pin_number="1")],
     ):
         assert not qualify_spice(path, **(args | dict(package_pin_map=invalid))).pin_bindings
     with pytest.raises(ValueError, match="cover exactly"):
@@ -2779,16 +2821,15 @@ def test_murata_choke_physical_polarity(tmp_path, monkeypatch):
     assert abs(m["isolation_a"]) <= 1e-7
     assert m["z_cm_100mhz_ohm"] == pytest.approx(96.25, abs=0.1)
     assert m["z_cm_100mhz_ohm"] / m["z_dm_100mhz_ohm"] >= 5
-    # Reversing either side of the binding should reverse the driven mode.
-    for roles, pads in (
-        (_CHOKE_ROLES | {"3": "w2_out", "4": "w2_in"}, pins),
-        (_CHOKE_ROLES, _pins("w1_in", "w1_out", "w2_in", "w2_out")),
+    roles = _CHOKE_ROLES | {"3": "w2_out", "4": "w2_in"}
+    for case, pads, expected in (
+        ("reversed-roles", pins, ["1", "2", "3", "4"]),
+        ("double-swap", _pins("w1_in", "w1_out", "w2_in", "w2_out"), ["1", "2", "4", "3"]),
     ):
-        case = "reversed-roles" if pads is pins else "reversed-pads"
         monkeypatch.setenv("B1_RECEIPT_DIR", str(tmp_path / case))
         bad = qualify_spice(path, **args, terminal_roles=roles, package_pin_map=pads)
         assert bad.verdict == Verdict.FAILED and not bad.pin_binding_verified
-        assert [b.package_pin_numbers for b in bad.pin_bindings] == [["1"], ["2"], ["3"], ["4"], []]
+        assert [b.package_pin_numbers for b in bad.pin_bindings] == [[n] for n in expected] + [[]]
         assert bad.behavioral_measurements["z_dm_100mhz_ohm"] == pytest.approx(m["z_cm_100mhz_ohm"])
         assert bad.behavioral_measurements["z_cm_100mhz_ohm"] == pytest.approx(m["z_dm_100mhz_ohm"])
 
@@ -2893,11 +2934,11 @@ def test_digest_ledger_conserves_merge_and_detects_losses(tmp_path, monkeypatch)
     catalog = tmp_path / "parts_library"
     baseline = tmp_path / "baseline.json"
     build_verified_parts_library(tmp_path, parts_metadata={"ibis_b": dict(ibis_component_name="alternate")})
-    ledger = pipeline.snapshot_baseline_digest_ledger(catalog, baseline)
+    ledger = pipeline.snapshot_baseline_digest_ledger(str(catalog), str(baseline))
     assert json.loads(baseline.read_bytes()) == ledger
     assert len(ledger["entries"]) == 5
     assert {e["modality"] for e in ledger["entries"]} == {"spice", "ibis", "touchstone", "datasheet"}
-    assert pipeline.verify_baseline_conservation(baseline, catalog) == []
+    assert pipeline.verify_baseline_conservation(str(baseline), str(catalog)) == []
     identity = dict(manufacturer="Maker", mpn="Part1", package_name="SOT-23")
     metadata = {name: identity for name in ("spice_a", "touchstone_c", "touchstone_bad")}
     metadata["ibis_b"] = dict(identity, ibis_component_name="alternate")

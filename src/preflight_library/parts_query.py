@@ -108,10 +108,15 @@ def query_parts(
 
 
 def get_part_bundle(catalog_path: str | Path, part_id: str) -> PartBundle:
-    """Resolve a single owner across IDs, ordering codes and aliases."""
+    """Prefer exact canonical IDs, then require a unique case-folded owner."""
+    entries = load_catalog(catalog_path).entries
+    for entry in entries:
+        if entry.part_id == part_id:
+            return _read_bundle(catalog_path, entry)
+
     key = part_id.casefold()
     matches = []
-    for entry in load_catalog(catalog_path).entries:
+    for entry in entries:
         bundle = _read_bundle(catalog_path, entry)
         if any(name.casefold() == key for name in (bundle.part_id, bundle.mpn, *bundle.aliases)):
             matches.append(bundle)

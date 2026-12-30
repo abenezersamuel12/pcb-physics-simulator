@@ -773,7 +773,7 @@ def _merge(key, peers, quarantine, empty_sources):
         peers = active
     for field in ("spice_models", "touchstones"):
         models = [spec for b in peers for spec in getattr(b, field)]
-        if len(models) > 1 and any(s.verdict == Verdict.VERIFIED for s in models):
+        if len(models) > 1:
             raise ValueError(f"Ambiguous runtime {field} for {key}: {[b.part_id for b in peers]}")
     if single:
         return peers[0]
@@ -996,25 +996,25 @@ def _digest_entries(catalog_dir: Path) -> list[dict]:
     ]
 
 
-def snapshot_baseline_digest_ledger(catalog_dir: Path, out_path: Path) -> dict:
+def snapshot_baseline_digest_ledger(catalog_dir: str | Path, out_path: str | Path) -> dict:
     """Freeze source evidence independently of future canonical bundle names."""
-    entries = _digest_entries(catalog_dir)
+    entries = _digest_entries(Path(catalog_dir))
     if not entries:
         raise ValueError("Cannot snapshot an empty source ledger")
     ledger = dict(schema_version="m3_baseline_digest_ledger.v1", entries=entries)
-    _write(out_path, ledger)
+    _write(Path(out_path), ledger)
     return ledger
 
 
-def verify_baseline_conservation(baseline_path: Path, catalog_dir: Path) -> list[str]:
+def verify_baseline_conservation(baseline_path: str | Path, catalog_dir: str | Path) -> list[str]:
     """Allow renames, merges and promotions, but never demote verified evidence."""
     errors = []
     try:
-        ledger = json.loads(baseline_path.read_bytes(), object_pairs_hook=unique_keys)
+        ledger = json.loads(Path(baseline_path).read_bytes(), object_pairs_hook=unique_keys)
         if ledger["schema_version"] != "m3_baseline_digest_ledger.v1" or not ledger["entries"]:
             return ["Invalid or empty M3 baseline digest ledger"]
         current = {}
-        for row in _digest_entries(catalog_dir):
+        for row in _digest_entries(Path(catalog_dir)):
             key = row["source_sha256"], row["modality"]
             current.setdefault(key, set()).add(row["verdict"])
         for row in ledger["entries"]:
