@@ -49,8 +49,9 @@ def _header_fields(comments, ports, measurement_topology, dc_bias_v, temp_c, die
     elif measurement_topology is None:
         modes = set(
             re.findall(
-                r"\b(series|shunt)(?:[\s-]+(?:thru|through|mode|connection|fixture)\b|(?=\s*$))",
-                comments.lower(),
+                r"\b(series|shunt)(?:[ \t-]+(?:thru|through|mode|connection|fixture)\b|(?=[ \t]*$))",
+                comments.lower().replace("\r\n", "\n"),
+                re.M,
             )
         )
         measurement_topology = f"two_port_{modes.pop()}_thru" if len(modes) == 1 else "unspecified"

@@ -326,19 +326,30 @@ def _visual_record(path: Path, pdf_sha: str, expected_sha256: str | None):
     return record, digest
 
 
+def _visual_notes(data):
+    return [
+        n
+        for n in (data.get("engineering_notes") or [])
+        if not re.search(r"(?i)R[ _]*theta[ _]*JA|junction.to.ambient", _normalize(n))
+    ]
+
+
+def _dielectric(value):
+    return "C0G_NP0" if str(value).upper() in {"C0G", "NP0", "C0G/NP0"} else value
+
+
 def _visual_sheet(source, record, digest, target, pins, ratings):
     """Bind each package only to its own page citations and measurements."""
     notes = []
     specs = []
     packages = {}
     mismatch = record["filename_matches_content"] is False
-    common = {k: record[k] for k in ("document_kind", "engineering_notes", "dielectric_class") if k in record}
-    if "engineering_notes" in common:
-        common["engineering_notes"] = [
-            n
-            for n in common["engineering_notes"]
-            if not re.search(r"(?i)R[ _]*theta[ _]*JA|junction.to.ambient", _normalize(n))
-        ]
+    common = dict(
+        engineering_notes=_visual_notes(record),
+        dielectric_class=_dielectric(record.get("dielectric_class", "na")),
+    )
+    if "document_kind" in record:
+        common["document_kind"] = record["document_kind"]
     if mismatch:
         notes.append(
             f"Filename/content mismatch for {source.source_path}: "
@@ -388,7 +399,7 @@ def _visual_sheet(source, record, digest, target, pins, ratings):
                 )
             verdict = Verdict.VERIFIED
             pinout = package.get("pinout") or []
-            numbers = {pin["pin_number"] for pin in pinout}
+            numbers = {pin["pin_number"].strip().casefold() for pin in pinout}
             _validate_package(name, package.get("pin_count"))
             count = package.get("pin_count") or (len(numbers) or None)
             if len(numbers) != len(pinout) or (count and len(numbers) > count) or (pins and pins != count):
@@ -397,19 +408,10 @@ def _visual_sheet(source, record, digest, target, pins, ratings):
             fields = common | {key: package[key] for key in allowed & package.keys()}
             fields.update(pin_count=count, pinout=pinout)
             fields["engineering_notes"] = list(
-                dict.fromkeys(
-                    [
-                        *common.get("engineering_notes", []),
-                        *(
-                            n
-                            for n in package.get("engineering_notes", [])
-                            if not re.search(r"(?i)R[ _]*theta[ _]*JA|junction.to.ambient", _normalize(n))
-                        ),
-                    ]
-                )
+                dict.fromkeys(common["engineering_notes"] + _visual_notes(package))
             )
-            if str(fields.get("dielectric_class")).upper() in {"C0G", "NP0", "C0G/NP0"}:
-                fields["dielectric_class"] = "C0G_NP0"
+            if "dielectric_class" in package:
+                fields["dielectric_class"] = _dielectric(package["dielectric_class"])
             method = "method_b2_hybrid_vision"
             if ratings:
                 notes.append(f"{name}: explicit thermal metadata for {sorted(ratings)}")

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import html
 import json
 import math
 import os
@@ -294,103 +295,149 @@ def _call_luna(
     return json.loads(out_file.read_text(encoding="utf-8"))
 
 
+def _positive_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0
+
+
 def _to_nm(mm: float | None) -> int | None:
-    if mm is None or not math.isfinite(mm) or mm <= 0:
+    if not _positive_number(mm):
         return None
     return round(mm * 1_000_000)
 
 
-def _to_k(c: float | None) -> float | None:
-    if c is None or not math.isfinite(c):
+def _to_k(c: float | None, *, junction: bool = False) -> float | None:
+    if type(c) not in (float, int) or not math.isfinite(c):
         return None
     k = round(c + 273.15, 2)
-    return k if 100.0 < k < 600.0 else None
+    return k if (273.15 if junction else 100.0) < k < 600.0 else None
 
 
-def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str, Any]:
-    total_pages = _pdf_page_count(pdf_path)
-    if not total_pages:
-        return {
-            "sha256": sha256,
-            "corrupt_pdf": True,
-            "mpn": expected_hint or pdf_path.stem,
-            "manufacturer": "unknown",
-            "component_type": "corrupt_pdf",
-            "document_kind": "other",
-            "is_part_datasheet": False,
-            "filename_matches_content": False,
-            "mismatch_reason": "pdfinfo failed: unreadable or truncated PDF",
-            "engineering_notes": [],
-            "total_pages": 0,
-            "packages": [],
-            "has_pinout_pass": True,
-        }
+_FOCUS = {
+    "overview": "cover, MPN, ordering codes, package variants, pinout and pin functions",
+    "thermal": (
+        "absolute maximum ratings, Tj_max, JEDEC thermal tables (R_theta_JC_bot, "
+        "R_theta_JC_top, R_theta_JB, Psi_JT, Psi_JB), electrical limits"
+    ),
+    "mechanical": "mechanical package outline drawings and body dimensions L x W x H max",
+}
+_LONG_PICK_SCHEMA = {
+    **PAGE_PICK_SCHEMA,
+    "required": list(_FOCUS),
+    "properties": {name: PAGE_PICK_SCHEMA["properties"]["pages"] for name in _FOCUS},
+}
+_THERMAL_FIELDS = (
+    "r_theta_jc_bot_k_per_w",
+    "r_theta_jc_top_k_per_w",
+    "r_theta_jb_k_per_w",
+    "psi_jt_k_per_w",
+    "psi_jb_k_per_w",
+)
 
-    with tempfile.TemporaryDirectory(prefix="luna_pdf_") as td:
-        tdir = Path(td)
-        if total_pages <= 6:
-            chosen_pages = list(range(1, total_pages + 1))
-        else:
-            sheets = _make_contact_sheets(pdf_path, total_pages, tdir)
-            if not sheets:
-                chosen_pages = [1, 2, 3, max(1, total_pages - 1), total_pages]
-            else:
-                pick_prompt = (
-                    "Mode 2 (Researcher): Execute immediately without asking questions. "
-                    f"These contact sheet images show pages (labeled 'PAGE N') of an electronic component PDF ({total_pages} pages total, expected part hint: {expected_hint}). "
-                    "Select up to 10 page numbers most likely to contain: (1) cover/MPN/ordering table, (2) PINOUT diagram & pin descriptions (critical for zero-guesswork SPICE/IBIS pin binding!), "
-                    "(3) Absolute Maximum Ratings (Tj_max, V_max, I_max), (4) JEDEC thermal metrics (R_theta_JC, R_theta_JB, Psi_JT, Psi_JB), "
-                    "(5) Layout/keepout/decoupling design guidelines, and (6) Mechanical Package Outline CAD Drawings (body L x W x height max). Return strictly JSON."
-                )
-                try:
-                    picked = _call_luna(sheets, PAGE_PICK_SCHEMA, pick_prompt, tdir, timeout_s=90)
-                    chosen_pages = sorted({p for p in picked["pages"] if 1 <= p <= total_pages})[:10]
-                except Exception:
-                    chosen_pages = sorted(
-                        {1, 2, 3, max(1, total_pages - 2), max(1, total_pages - 1), total_pages}
-                    )[:10]
-                if 1 not in chosen_pages:
-                    chosen_pages = [1, *chosen_pages[-9:]]
 
-        rendered = _render_pages(pdf_path, chosen_pages, dpi=180 if total_pages > 64 else 115, out_dir=tdir)
-        if not rendered:
-            return {
-                "sha256": sha256,
-                "corrupt_pdf": True,
-                "mpn": expected_hint or pdf_path.stem,
-                "manufacturer": "unknown",
-                "component_type": "corrupt_pdf",
-                "document_kind": "other",
-                "is_part_datasheet": False,
-                "filename_matches_content": False,
-                "mismatch_reason": "pdftoppm failed to render PDF pages",
-                "engineering_notes": [],
-                "total_pages": total_pages,
-                "packages": [],
-                "has_pinout_pass": True,
-            }
-
-        page_list_str = ", ".join(f"Image {i + 1} = Page {p}" for i, (p, _) in enumerate(rendered))
-        ext_prompt = (
-            "Mode 2 (Researcher): Execute immediately without asking questions. "
-            f"Visually read these {len(rendered)} rendered component PDF page images ({page_list_str}; total PDF pages = {total_pages}). "
-            f"Expected part / MPN hint from catalog: {expected_hint!r}. "
-            "Extract exact verified engineering specifications strictly from what you SEE on these page images:\n"
-            "- mpn: actual part number / series printed on the document.\n"
-            "- manufacturer: actual OEM manufacturer printed on the document (translate/include English name if Chinese).\n"
-            "- component_type: concise description (e.g., '1A LDO Regulator', 'N-Channel MOSFET', '0603 Chip Resistor Series').\n"
-            "- document_kind: datasheet | hardware_design_guide | migration_guide | mechanical_drawing | application_note | other.\n"
-            "- is_part_datasheet: true if this document provides direct part specifications/drawings/pinouts (including hardware design guides and mechanical drawings for the part); false only if completely unrelated or purely a diff/errata with no standalone spec.\n"
-            "- content_matches_expected: false ONLY if the PDF is clearly for a completely wrong/unrelated component or wrong package family compared to the expected hint; true if it matches the part or its official series family.\n"
-            "- engineering_notes: up to 12 concise, high-value offline-RL engineering notes printed in the document (e.g., decoupling cap placement, thermal via/EPAD grounding, antenna keepout distance, pinout migration differences, ESD/derating rules, polarity band marking).\n"
-            "- packages: list every package/case variant shown. For variable-pin connectors/headers, list the representative variant or nominal pin count shown on the drawing (NEVER omit the package if a drawing exists!).\n"
-            "- pinout (CRITICAL FOR ZERO-GUESSWORK PIN BINDING): for every discrete semiconductor (diode/TVS/Zener/BJT/MOSFET) and IC/regulator/module/connector where pin numbers & functions are visible, list exact physical pin_number ('1', '2', '3', 'EPAD', etc.), pin_name ('G', 'S', 'D', 'A', 'K', 'VIN', 'GND', 'VOUT', 'IN+', 'IN-', etc.), and role! Set unit_index to 1 unless separate units are explicitly labeled, then number the units from 1 and keep shared rails on unit 1. Never infer count or pins from part type or hint. Only list complete visible pinouts. Report dielectric_class only if printed, otherwise na.\n"
-            "- Use null for any numeric field genuinely not printed in the images. NEVER report board-coupled R_theta_JA in any thermal field! Use actual body dimensions (mm) and max height (mm) from mechanical drawings/tables, Tj_max in °C, operating temp min/max in °C, V_max in V, I_max in A, R_ds(on) in ohm. Cite exact page numbers in cited_pages."
+def _bookmark_pages(pdf_path, total_pages):
+    """Read only Poppler's outline destinations. Page contents remain image-only."""
+    patterns = {
+        "overview": r"pin\s*(?:out|config|function|description|assignment)|ordering|device information",
+        "thermal": r"absolute max|thermal|junction temperature|maximum ratings",
+        "mechanical": r"mechanical|package (?:outline|drawing|dimension|information)|dimensional drawing",
+    }
+    pages = {name: [] for name in patterns}
+    try:
+        # Poppler emits the full outline even when page conversion is limited to page one.
+        result = subprocess.run(
+            ["pdftohtml", "-xml", "-stdout", "-i", "-f", "1", "-l", "1", str(pdf_path)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
         )
-        raw = _call_luna([p for _, p in rendered], EXTRACT_SCHEMA, ext_prompt, tdir, timeout_s=240)
+    except (OSError, subprocess.TimeoutExpired):
+        return pages
+    if not result.returncode:
+        for page, title in re.findall(r'<item page="(\d+)">([^<]*)</item>', result.stdout):
+            if 1 <= int(page) <= total_pages:
+                for name, pattern in patterns.items():
+                    if re.search(pattern, html.unescape(title), re.I):
+                        pages[name].append(int(page))
+    return pages
 
-    rendered_pages = {n for n, _ in rendered}
-    pkgs_out = []
+
+def _page_plan(pdf_path, total, hint, tdir):
+    if total <= 6:
+        return {"pages": list(range(1, total + 1))}
+    long = total > 32
+    bookmarks = _bookmark_pages(pdf_path, total) if long else {}
+    sheets = _make_contact_sheets(pdf_path, total, tdir)
+    prompt = (
+        "Mode 2 (Researcher): Execute immediately without asking questions. "
+        f"Component PDF ({total} pages, hint {hint!r}). Read the visual table of contents and "
+        "contact sheets labeled PAGE N. Return up to 10 physical PDF page numbers per list. "
+        "Include referenced pages even if absent from the sample. Account for printed page offsets. "
+    )
+    if long:
+        prompt += f"Select separate lists for {json.dumps(_FOCUS)}. Bookmark destinations: {bookmarks}."
+        if not any(bookmarks.values()):
+            toc = _render_pages(pdf_path, [1, 2, 3, 4], dpi=115, out_dir=tdir)
+            sheets.extend(path for _, path in toc)
+            prompt += f" Appended front matter images in order: {[p for p, _ in toc]}."
+    else:
+        prompt += "Select pages for layout, keepouts, decoupling, " + ", ".join(_FOCUS.values())
+    picked = {}
+    if sheets:
+        try:
+            picked = _call_luna(
+                sheets, _LONG_PICK_SCHEMA if long else PAGE_PICK_SCHEMA, prompt, tdir, timeout_s=90
+            )
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError):
+            # Bookmarks and physical front/back matter still provide bounded routes.
+            pass
+    fallback = {
+        "pages": [1, 2, 3, total - 2, total - 1, total],
+        "overview": [1, 2, 3, 4, 5, total - 2, total - 1, total],
+        "thermal": list(range(3, 13)),
+        "mechanical": list(range(total - 9, total + 1)),
+    }
+    plan = {}
+    for name in _FOCUS if long else ["pages"]:
+        anchors = list(dict.fromkeys(bookmarks.get(name, [])))
+        choices = [n for n in picked.get(name, []) if type(n) is int and 1 <= n <= total]
+        cover = [1] if name in ("overview", "pages") else []
+        candidates = cover + anchors[:5] + choices + anchors[5:]
+        if not choices:
+            candidates += [n + 1 for n in anchors if n < total] + fallback[name]
+        plan[name] = sorted(list(dict.fromkeys(candidates))[:10])
+    return plan
+
+
+def _read_pass(rendered, total_pages, expected_hint, tdir, focus, known_packages):
+    page_list_str = ", ".join(f"Image {i + 1} = Page {p}" for i, (p, _) in enumerate(rendered))
+    ext_prompt = (
+        "Mode 2 (Researcher): Execute immediately without asking questions. "
+        f"Visually read these {len(rendered)} rendered component PDF page images ({page_list_str}; total PDF pages = {total_pages}). "
+        f"Expected part / MPN hint from catalog: {expected_hint!r}. "
+        "Extract exact verified engineering specifications strictly from what you SEE on these page images:\n"
+        "- mpn: actual part number / series printed on the document.\n"
+        "- manufacturer: actual OEM manufacturer printed on the document (translate/include English name if Chinese).\n"
+        "- component_type: concise description (e.g., '1A LDO Regulator', 'N-Channel MOSFET', '0603 Chip Resistor Series').\n"
+        "- document_kind: datasheet | hardware_design_guide | migration_guide | mechanical_drawing | application_note | other.\n"
+        "- is_part_datasheet: true if this document provides direct part specifications/drawings/pinouts (including hardware design guides and mechanical drawings for the part); false only if completely unrelated or purely a diff/errata with no standalone spec.\n"
+        "- content_matches_expected: false ONLY if the PDF is clearly for a completely wrong/unrelated component or wrong package family compared to the expected hint; true if it matches the part or its official series family.\n"
+        "- engineering_notes: up to 12 concise, high-value offline-RL engineering notes printed in the document (e.g., decoupling cap placement, thermal via/EPAD grounding, antenna keepout distance, pinout migration differences, ESD/derating rules, polarity band marking).\n"
+        "- packages: list every package/case variant shown. For variable-pin connectors/headers, list the representative variant or nominal pin count shown on the drawing (NEVER omit the package if a drawing exists!).\n"
+        "- pinout (CRITICAL FOR ZERO-GUESSWORK PIN BINDING): for every discrete semiconductor (diode/TVS/Zener/BJT/MOSFET) and IC/regulator/module/connector where pin numbers & functions are visible, list exact physical pin_number ('1', '2', '3', 'EPAD', etc.), pin_name ('G', 'S', 'D', 'A', 'K', 'VIN', 'GND', 'VOUT', 'IN+', 'IN-', etc.), and role! Set unit_index to 1 unless separate units are explicitly labeled, then number the units from 1 and keep shared rails on unit 1. Never infer count or pins from part type or hint. Only list complete visible pinouts. Report dielectric_class only if printed, otherwise na.\n"
+        "- Use null for any numeric field genuinely not printed in the images. NEVER report board-coupled R_theta_JA in any thermal field! Use actual body dimensions (mm) and max height (mm) from mechanical drawings/tables, Tj_max in °C, operating temp min/max in °C, V_max in V, I_max in A, R_ds(on) in ohm. Cite exact page numbers in cited_pages."
+    )
+    if focus:
+        ext_prompt += (
+            f"\nTarget this pass specifically at {focus}. "
+            f"Reuse these package labels only where the pages support them: {known_packages!r}. "
+            "Never move data between package columns or infer a variant from list order. "
+            "Use empty arrays or null for unshown data. Cite only the supplied PDF page numbers."
+        )
+    return _call_luna([p for _, p in rendered], EXTRACT_SCHEMA, ext_prompt, tdir, timeout_s=240)
+
+
+def _package_entries(raw, rendered_pages):
     for pkg in raw.get("packages", []):
         pname = (pkg.get("package_name") or "").strip()
         if not pname:
@@ -406,8 +453,8 @@ def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str
             for pin in (pkg.get("pinout") or [])
             if str(pin.get("pin_number", "")).strip() and str(pin.get("pin_name", "")).strip()
         ]
-        if pcount is None or pcount < 1:
-            pcount = len({pin["pin_number"] for pin in pinout}) or None
+        if type(pcount) is not int or pcount < 1:
+            pcount = len({pin["pin_number"].casefold() for pin in pinout}) or None
         entry: dict[str, Any] = {
             "package_name": pname,
             "pin_count": pcount,
@@ -430,18 +477,96 @@ def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str
             ("r_theta_jb_k_per_w", pkg.get("r_theta_jb_k_per_w")),
             ("psi_jt_k_per_w", pkg.get("psi_jt_k_per_w")),
             ("psi_jb_k_per_w", pkg.get("psi_jb_k_per_w")),
-            ("tj_max_k", _to_k(pkg.get("tj_max_c"))),
+            ("tj_max_k", _to_k(pkg.get("tj_max_c"), junction=True)),
             ("operating_temp_min_k", _to_k(pkg.get("operating_temp_min_c"))),
             ("operating_temp_max_k", _to_k(pkg.get("operating_temp_max_c"))),
             ("max_voltage_v", pkg.get("max_voltage_v")),
             ("max_current_a", pkg.get("max_current_a")),
             ("rds_on_ohm", pkg.get("rds_on_ohm")),
         ):
-            if val is not None:
-                if isinstance(val, float) and (not math.isfinite(val) or val <= 0):
-                    continue
+            if _positive_number(val):
                 entry[dst_k] = val
-        pkgs_out.append(entry)
+        yield entry
+
+
+def _merge_packages(packages, entries):
+    """Match by package designation only. Conflicting evidence requires review."""
+    for entry in entries:
+        name = entry["package_name"]
+        key = re.sub(r"[ -]", "", name.casefold())
+        if key not in packages:
+            packages[key] = entry
+            continue
+        current = packages[key]
+        for field, value in entry.items():
+            if field == "package_name" or value in (None, [], "na"):
+                continue
+            if field == "page_citations":
+                pages = current[field]["visual_luna"]
+                current[field]["visual_luna"] = sorted(set(pages + value["visual_luna"]))
+            elif current.get(field) in (None, [], "na"):
+                current[field] = value
+            elif current[field] != value:
+                raise ValueError(f"Conflicting {field} across passes for {name}")
+
+
+def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str, Any]:
+    total_pages = _pdf_page_count(pdf_path)
+    if not total_pages:
+        return {
+            "sha256": sha256,
+            "corrupt_pdf": True,
+            "mpn": expected_hint or pdf_path.stem,
+            "manufacturer": "unknown",
+            "component_type": "corrupt_pdf",
+            "document_kind": "other",
+            "is_part_datasheet": False,
+            "filename_matches_content": False,
+            "mismatch_reason": "pdfinfo failed: unreadable or truncated PDF",
+            "engineering_notes": [],
+            "total_pages": 0,
+            "packages": [],
+            "has_pinout_pass": True,
+        }
+
+    packages = {}
+    notes = []
+    with tempfile.TemporaryDirectory(prefix="luna_pdf_") as td:
+        tdir = Path(td)
+        for name, pages in _page_plan(pdf_path, total_pages, expected_hint, tdir).items():
+            rendered = _render_pages(pdf_path, pages, dpi=180 if total_pages > 64 else 115, out_dir=tdir)
+            if not rendered:
+                return {
+                    "sha256": sha256,
+                    "corrupt_pdf": True,
+                    "mpn": expected_hint or pdf_path.stem,
+                    "manufacturer": "unknown",
+                    "component_type": "corrupt_pdf",
+                    "document_kind": "other",
+                    "is_part_datasheet": False,
+                    "filename_matches_content": False,
+                    "mismatch_reason": "pdftoppm failed to render PDF pages",
+                    "engineering_notes": [],
+                    "total_pages": total_pages,
+                    "packages": [],
+                    "has_pinout_pass": True,
+                }
+
+            result = _read_pass(
+                rendered,
+                total_pages,
+                expected_hint,
+                tdir,
+                _FOCUS.get(name),
+                [pkg["package_name"] for pkg in packages.values()],
+            )
+            if name in ("pages", "overview"):
+                raw = result.copy()
+            elif result.get("content_matches_expected") is False:
+                raw["content_matches_expected"] = False
+                raw["mismatch_reason"] = raw.get("mismatch_reason") or result.get("mismatch_reason")
+            notes.extend(result.get("engineering_notes") or [])
+            _merge_packages(packages, _package_entries(result, {n for n, _ in rendered}))
 
     return {
         "sha256": sha256,
@@ -452,11 +577,9 @@ def extract_one_pdf(pdf_path: Path, expected_hint: str, sha256: str) -> dict[str
         "is_part_datasheet": bool(raw.get("is_part_datasheet", True)),
         "filename_matches_content": bool(raw.get("content_matches_expected", True)),
         "mismatch_reason": raw.get("mismatch_reason"),
-        "engineering_notes": [str(s).strip() for s in (raw.get("engineering_notes") or []) if str(s).strip()][
-            :12
-        ],
+        "engineering_notes": [str(s).strip() for s in dict.fromkeys(notes) if str(s).strip()][:12],
         "total_pages": total_pages,
-        "packages": pkgs_out,
+        "packages": list(packages.values()),
         "has_pinout_pass": True,
     }
 
@@ -488,6 +611,11 @@ def main() -> int:
     )
     ap.add_argument(
         "--upgrade-long-pdfs", action="store_true", help="Refresh cached documents longer than 64 pages"
+    )
+    ap.add_argument(
+        "--upgrade-thermal-long-pdfs",
+        action="store_true",
+        help="Refresh cached PDFs over 32 pages with a package lacking JEDEC thermal metrics",
     )
     args = ap.parse_args()
 
@@ -532,6 +660,11 @@ def main() -> int:
                 or (existing.get("is_part_datasheet") and not existing.get("packages"))
             )
             upgrade = args.upgrade_long_pdfs and existing.get("total_pages", 0) > 64
+            if args.upgrade_thermal_long_pdfs and existing.get("total_pages", 0) > 32:
+                packages = existing.get("packages") or []
+                upgrade |= not packages or any(
+                    not any(_positive_number(pkg.get(k)) for k in _THERMAL_FIELDS) for pkg in packages
+                )
             if not (
                 retry or upgrade or (args.upgrade_missing_pinout and not existing.get("has_pinout_pass"))
             ):

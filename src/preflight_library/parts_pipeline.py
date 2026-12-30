@@ -323,9 +323,10 @@ def _identity(kind, path, row):
 
 
 def _key(maker, mpn, package):
-    if "unknown" in (maker.casefold(), mpn.casefold(), package.casefold()):
+    maker, mpn, package = (s.strip().casefold() for s in (maker, mpn, package))
+    if "unknown" in (maker, mpn, package):
         return None
-    return maker.strip().casefold(), mpn.strip().casefold(), re.sub(r"[ -]", "", package.casefold())
+    return maker, mpn, re.sub(r"[ -]", "", package)
 
 
 def _dirty(mpn, part_id, category):
@@ -334,7 +335,10 @@ def _dirty(mpn, part_id, category):
             r"(?i)^(?:SOT[-_ ]?\d+(?:[-_]\d+)?[A-Z]*$|L\d+(?:\.\d+)?-W\d|libv\d+_.*unknown_|unknown$)", mpn
         )
         or re.match(r"(?i)^libv\d+_.*unknown_", part_id)
-        or (category == "ic_active" and re.fullmatch(r"(?i)\d+(?:\.\d+)?\s*[pnuµmk]?(?:f|h|ohms?|Ω)", mpn))
+        or (
+            category == "ic_active"
+            and re.fullmatch(r"(?i)\d+(?:\.\d+)?\s*[pnuµ\u03bcmk]?(?:f|h|ohms?|Ω)", mpn)
+        )
     )
 
 
@@ -452,7 +456,12 @@ def _bundle(kind, field, path, row):
         overrides = row.get("_metadata", {})
         mpn = overrides.get("mpn") or sheet.mpn or mpn
         maker = overrides.get("manufacturer") or sheet.manufacturer or maker
-        specs = sheet.specs
+        # Carry a document-wide read failure through package splitting, independently
+        # of a failure or hold confined to a single package.
+        specs = [
+            spec.model_copy(update={"verdict": Verdict.FAILED}) if sheet.read_failed else spec
+            for spec in sheet.specs
+        ]
         package = ", ".join(sorted(sheet.packages)) or row.get("target_package") or package
         engineering_notes = [
             note for spec in specs if spec.verdict == Verdict.VERIFIED for note in spec.engineering_notes
@@ -560,8 +569,10 @@ def _attach_sheets(groups, sheets):
     # An ordering suffix alone is insufficient. Require corroboration from the selected IBIS component.
     components = {}
     for key, peers in groups.items():
+        if key[0] == "source" and len(key) == 2:
+            continue
         for peer in peers:
-            if peer.ibis_endpoints:
+            if peer.ibis_endpoints and peer.overall_verdict != Verdict.FAILED:
                 code = peer.ibis_endpoints[0].component_name.replace("_", "").casefold()
                 if peer.mpn.casefold() in (code, code + "r", code + "t"):
                     components.setdefault((peer.manufacturer.casefold(), code), set()).add(key)
@@ -569,40 +580,46 @@ def _attach_sheets(groups, sheets):
         if not b.datasheets:
             groups.setdefault(_group_key(b), []).append(b)
             continue
+        split = len(b.datasheets) > 1
+        quarantined = any(n.startswith("quarantine:") for n in b.notes)
         for spec in b.datasheets:
             package = spec.package_name
             key = _key(b.manufacturer, b.mpn, package)
             peers = components.get((b.manufacturer.casefold(), (b.mpn + package).casefold()), set())
-            if key and len(peers) == 1 and spec.verdict == Verdict.VERIFIED:
+            matched = key is not None and len(peers) == 1 and spec.verdict == Verdict.VERIFIED
+            if not split and not matched:
+                groups.setdefault(_group_key(b), []).append(b)
+                continue
+
+            aliases = {b.mpn, b.part_id, *b.aliases}
+            if split:
+                aliases = {f"{alias}:{package}" for alias in aliases}
+            verdict = spec.verdict
+            if quarantined and verdict != Verdict.FAILED:
+                verdict = Verdict.INCONCLUSIVE
+            if matched:
                 key = next(iter(peers))
-                order = groups[key][0]
-                aliases = {b.mpn, b.part_id, *b.aliases}
-                variant = b.model_copy(
-                    update=dict(
-                        manufacturer=order.manufacturer,
-                        mpn=order.mpn,
-                        package_name=order.package_name,
-                        aliases=sorted(aliases),
-                        datasheets=[spec],
-                        package_pin_map=spec.pinout or b.package_pin_map,
-                        engineering_notes=spec.engineering_notes,
-                    )
+                order = next(peer for peer in groups[key] if peer.ibis_endpoints)
+            variant = b.model_copy(
+                update=dict(
+                    part_id=_canonical_id(key or (b.part_id, package)) if split else b.part_id,
+                    manufacturer=order.manufacturer if matched else b.manufacturer,
+                    mpn=order.mpn if matched else b.mpn,
+                    package_name=order.package_name if matched else package,
+                    aliases=sorted(aliases),
+                    datasheets=[spec],
+                    overall_verdict=verdict,
+                    provenance_tier=ProvenanceTier.DATASHEET_EXTRACTED
+                    if verdict == Verdict.VERIFIED
+                    else ProvenanceTier.EXPLICIT_HOLD,
+                    package_pin_map=spec.pinout if spec.verdict == Verdict.VERIFIED else [],
+                    engineering_notes=spec.engineering_notes if spec.verdict == Verdict.VERIFIED else [],
                 )
-            elif len(b.datasheets) > 1:
-                # Keep every variant addressable even when only one package has another artifact.
-                variant = b.model_copy(
-                    update=dict(
-                        part_id=_canonical_id(key or (b.part_id, package)),
-                        package_name=package,
-                        aliases=sorted({f"{a}:{package}" for a in [b.part_id, *b.aliases]}),
-                        datasheets=[spec],
-                        package_pin_map=spec.pinout if spec.verdict == Verdict.VERIFIED else [],
-                        engineering_notes=spec.engineering_notes if spec.verdict == Verdict.VERIFIED else [],
-                    )
-                )
+            )
+            if matched:
+                groups[key].append(variant)
             else:
-                variant = b
-            groups.setdefault(_group_key(variant), []).append(variant)
+                groups.setdefault(_group_key(variant), []).append(variant)
 
 
 def _check_maps(maps):
@@ -615,6 +632,7 @@ def _check_maps(maps):
 
 def _package_evidence(peers, rows):
     """Collect physical evidence before qualifying any model of this order."""
+    peers = [b for b in peers if b.overall_verdict != Verdict.FAILED]
     maps = [b.package_pin_map for b in peers if b.package_pin_map]
     for row in rows:
         explicit = row.get("package_pin_map") or row.get("pinout")
@@ -637,16 +655,50 @@ def _package_evidence(peers, rows):
         if counts:
             row["expected_pin_count"] = next(iter(counts))
         if len(resistances) == 1:
-            row.setdefault("rds_on_max_ohm", next(iter(resistances)))
+            # This is a screening margin on typical Rds(on), never a published maximum.
+            row.setdefault("rds_on_max_ohm", 2.0 * next(iter(resistances)))
         if maps:
             row["package_pin_map"] = maps[0]
 
 
-def _merge(key, peers):
+def _quarantine_entry(b, empty_sources):
+    # One record per source artifact, even for an IBIS file with many endpoints.
+    if b.touchstones:
+        spec = b.touchstones[0]
+        modality, source = "touchstone", spec.touchstone_provenance
+        reason = "Non-passive network" if not spec.kurokawa_passive else "Network verification failed"
+    elif b.spice_models:
+        spec = b.spice_models[0]
+        modality, source = "spice", spec.model_provenance
+        reason = f"{spec.behavioral_fixture} qualification {spec.qualification_status}"
+    elif b.ibis_endpoints:
+        modality, source = "ibis", b.ibis_endpoints[0].ibis_provenance
+        reason = "IBIS endpoint verification failed"
+    else:
+        modality = "datasheet"
+        source = b.datasheets[0].pdf_provenance if b.datasheets else empty_sources[b.part_id]
+        reason = next((n for n in b.notes if "mismatch" in n), "Datasheet verification failed")
+    return dict(
+        part_id=b.part_id,
+        mpn=b.mpn,
+        modality=modality,
+        source_path=source.source_path,
+        sha256=source.sha256,
+        reason=reason,
+    )
+
+
+def _merge(key, peers, quarantine, empty_sources):
     if len(peers) == 1:
         return peers[0]
     if key[0] == "source" and len(key) == 2:
         raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Duplicate unresolved part_id {key[1]}")
+    active = [b for b in peers if b.overall_verdict != Verdict.FAILED]
+    if active and len(active) != len(peers):
+        quarantine.extend(
+            _quarantine_entry(b, empty_sources) for b in peers if b.overall_verdict == Verdict.FAILED
+        )
+        peers = active
     canonical = _canonical_id(key)
     aliases = {alias for b in peers for alias in [b.part_id, *b.aliases]} - {canonical}
     rank = {Verdict.FAILED: 0, Verdict.INCONCLUSIVE: 1, Verdict.VERIFIED: 2}
@@ -689,7 +741,8 @@ def _merge(key, peers):
     )
 
 
-def _unified(inputs):
+def _unified(inputs, quarantine):
+    empty_sources = {}
     _match_companions(inputs)
     groups, sheets, pending = {}, [], []
     for item in inputs:
@@ -698,6 +751,8 @@ def _unified(inputs):
             continue
         b = _bundle(*item)
         if item[0] == "datasheet":
+            if not b.datasheets and b.overall_verdict == Verdict.FAILED:
+                empty_sources[b.part_id] = _source(item[2], item[3])
             sheets.append(b)
         else:
             groups.setdefault(_group_key(b), []).append(b)
@@ -712,13 +767,12 @@ def _unified(inputs):
         b = _bundle(kind, field, path, row)
         groups.setdefault(_group_key(b), []).append(b)
     for key, peers in groups.items():
-        yield _merge(key, peers)
+        yield _merge(key, peers, quarantine, empty_sources)
 
 
 def _write(path, model):
-    raw = (
-        json.dumps(model.model_dump(mode="json"), sort_keys=True, indent=2, allow_nan=False) + "\n"
-    ).encode()
+    data = model.model_dump(mode="json") if isinstance(model, BaseModel) else model
+    raw = (json.dumps(data, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
     tmp = NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with tmp:
@@ -763,7 +817,8 @@ def build_verified_parts_library(
         if not re.fullmatch(r"[\w.+-]+", part_id):
             raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Invalid part_id {part_id}")
         inputs.append((kind, field, path, row))
-    for b in _unified(inputs):
+    quarantine = []
+    for b in _unified(inputs, quarantine):
         if not re.fullmatch(r"[\w.+-]+", b.part_id) or b.part_id.casefold() in bundles:
             raise InfraViolation(
                 InfraViolationCode.IV_ACCOUNTING, f"Invalid or duplicate part_id {b.part_id}"
@@ -803,6 +858,7 @@ def build_verified_parts_library(
         failed_parts=counts[Verdict.FAILED],
         inconclusive_parts=counts[Verdict.INCONCLUSIVE],
     )
+    _write(out / "quarantine_manifest.json", dict(schema_version="part_quarantine.v1", entries=quarantine))
     _write(out / "catalog_manifest.json", manifest)
     # Publish the replacement manifest before pruning obsolete generated files.
     _prune_stale(folder, entries)

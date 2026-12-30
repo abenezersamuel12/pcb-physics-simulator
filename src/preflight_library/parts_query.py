@@ -116,10 +116,9 @@ def get_part_bundle(catalog_path: str | Path, part_id: str) -> PartBundle:
     matches = [
         entry
         for entry in entries
-        if any(alias.casefold() == key for alias in _read_bundle(catalog_path, entry).aliases)
+        if entry.mpn.casefold() == key
+        or any(alias.casefold() == key for alias in _read_bundle(catalog_path, entry).aliases)
     ]
-    if not matches:
-        matches = [entry for entry in entries if entry.mpn.casefold() == key]
     if len(matches) != 1:
         raise KeyError(f"Expected one match for {part_id}, found {len(matches)}")
     return _read_bundle(catalog_path, matches[0])

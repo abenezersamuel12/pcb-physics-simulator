@@ -116,6 +116,8 @@ def _terminal_roles(category, terminals, declared):
     for terminal in terminals:
         known = _role(category, terminal)
         role = _role(category, declared[terminal]) if declared else known
+        if declared and role is None:
+            raise ValueError(f"Unrecognized terminal_roles value for {terminal}: {declared[terminal]!r}")
         if known and role != known:
             raise ValueError(f"terminal_roles conflicts with {terminal}")
         roles.append(role)
@@ -378,7 +380,7 @@ def _fixture(
             return None
         if not shunt and vin_v is None:
             return None
-        low = vin_v if vin_v is not None else max(8, target + 3)
+        low = vin_v if vin_v is not None else max(8, 2 * target + 3)
         if low <= target:
             raise ValueError("vin_v must exceed expected_voltage_v")
         deck = ""
@@ -386,15 +388,32 @@ def _fixture(
         # Vary line and load independently to avoid cancelling errors.
         for i, vin in enumerate((low, low * 1.1) if shunt else (low, low * 1.1, low)):
             out = f"out{i}"
-            pins = f"{out} 0 {out}" if shunt else f"in{i} 0 {out}"
+            pins = f"k{i} 0 ref{i}" if shunt else f"in{i} 0 {out}"
             deck += instance(str(i), pins, "X") + f"V{i} in{i} 0 {vin}\n"
             if shunt:
-                deck += f"R{i} in{i} {out} {1000 if not i else 470}\n"
+                # Sense only current entering the DUT, excluding the divider branch.
+                deck += (
+                    f"R{i} in{i} {out} {1000 if not i else 470}\n"
+                    f"Rtop{i} {out} div{i} 10k\nRbot{i} div{i} 0 10k\n"
+                    f"Vk{i} {out} k{i} 0\nVref{i} div{i} ref{i} 0\n"
+                )
+                probes[f"iref{i}_a"] = f"i(vref{i})"
+                probes[f"ik{i}_a"] = f"i(vk{i})"
             else:
                 deck += f"R{i} {out} 0 {target / (load_current_a if i == 2 else load_current_a / 10)}\nC{i} {out} 0 1u\n"
-        if not shunt:
-            deck += f"Istep out0 0 PULSE(0 {load_current_a * 0.9} 100u 1u 1u 200u 500u)\n"
-            probes.update(load_v="v(out2)", step_v="find v(out0) at=290u", recovery_v="find v(out0) at=490u")
+        if shunt:
+
+            def regulated(m):
+                return all(
+                    2.0 <= m[key] <= 12.0
+                    and abs(m[key] - 2 * target) <= 0.05 * (2 * target)
+                    and abs(m[f"iref{i}_a"]) < min(50e-6, 0.1 * abs(m[f"ik{i}_a"]))
+                    for i, key in enumerate(("vout_v", "vout_high_v"))
+                )
+
+            return deck, probes, regulated
+        deck += f"Istep out0 0 PULSE(0 {load_current_a * 0.9} 100u 1u 1u 200u 500u)\n"
+        probes.update(load_v="v(out2)", step_v="find v(out0) at=290u", recovery_v="find v(out0) at=490u")
         return deck, probes, lambda m: all(abs(v - target) <= 0.05 * target for v in m.values())
 
     if category == "opamp" and (kind, n) == ("X", 5):
