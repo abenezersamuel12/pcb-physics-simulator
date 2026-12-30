@@ -1447,3 +1447,120 @@ def test_oblique_etch_uses_original_masks(kind, monkeypatch):
         SQUARE * squares * (2 if kind == "return" else 1), rel=1e-8
     )
     conserved(row)
+
+
+def test_obtuse_high_ar_sliver_mesh_preserves_kcl_and_catches_perturbation():
+    """Explicit AR > 1e7 obtuse 1 nm cap triangle at large offset keeps KCL <= 1e-7 & still catches bad v."""
+    from scipy import sparse
+    from skfem import MeshTri
+
+    ox, oy = 0.190, -0.060  # large board offset (190 mm, -60 mm)
+    length, width = 0.020, 0.0002  # 20 mm x 0.2 mm skinny trace (100 squares)
+    # Vertex 4 sits 1 nm outside bottom edge (y = oy - 1e-9), forming an obtuse AR > 1e7 cap triangle (0, 1, 4).
+    p = np.array(
+        [
+            [ox, ox + length, ox + length, ox, ox + 0.5 * length],
+            [oy, oy, oy + width, oy + width, oy - 1e-9],
+        ],
+        dtype=np.float64,
+    )
+    t = np.array([[0, 0, 0], [1, 2, 4], [2, 3, 1]], dtype=np.int32)
+    mesh = MeshTri(p, t)
+
+    # Confirm the obtuse cap genuinely has AR > 1e6!
+    a = np.linalg.norm(p[:, t[1]] - p[:, t[0]], axis=0)
+    b = np.linalg.norm(p[:, t[2]] - p[:, t[1]], axis=0)
+    c = np.linalg.norm(p[:, t[0]] - p[:, t[2]], axis=0)
+    s = 0.5 * (a + b + c)
+    area = np.sqrt(np.maximum(s * (s - a) * (s - b) * (s - c), 0.0))
+    ar = np.maximum(a, np.maximum(b, c)) ** 2 / area
+    assert float(ar.max()) > 1e7
+
+    g_sheet = 1.0 / SQUARE  # 1 oz copper sheet conductance (~2030 S)
+    src_pad = sh.box((ox - 1e-6) * 1e9, (oy - 1e-6) * 1e9, (ox + 1e-6) * 1e9, (oy + width + 1e-6) * 1e9)
+    dst_pad = sh.box(
+        (ox + length - 1e-6) * 1e9, (oy - 1e-6) * 1e9, (ox + length + 1e-6) * 1e9, (oy + width + 1e-6) * 1e9
+    )
+    net = dc_2d.Network(
+        sheets=[dc_2d.Sheet(layer=1, g=g_sheet, mesh=mesh, electrodes=[(0, 0, src_pad), (1, 1, dst_pad)])],
+        pad_count=2,
+        vias=[],
+        rings={1: []},
+        z={1: 0.0},
+        barrel_rho=[],
+        areas=np.array([]),
+        span_resistances=[],
+    )
+    K, ties, links = dc_2d._assemble(net)
+    # Confirm positive off-diagonal (obtuse angle cot < 0 -> K_ij > 0) is preserved!
+    off_k = K - sparse.diags(K.diagonal(), format="csr")
+    assert float(off_k.data.max()) > 1e7
+
+    sol = dc_2d._solve(net, K, ties, links, current=1.0)
+    assert sol.kcl <= 1e-7 and sol.joule <= 1e-7
+    assert sol.v[0] == pytest.approx(SQUARE * (length / width), rel=1e-4)
+
+    # Confirm edge-flux KCL STILL catches a perturbed potential on the obtuse-triangle mesh!
+    bad_v = sol.v.copy()
+    bad_v[2 + 4] += 1e-9  # tiny perturbation on the obtuse cap vertex
+    rx_bad = dc_2d._edge_flux(sparse.triu(K, k=1, format="coo"), bad_v)
+    assert float(np.max(np.abs(rx_bad[2 + 4]))) > 1e-3
+
+
+def test_symmetrize_zero_row_sum_and_spsolve_fail_loud():
+    """Fail loud on diagonal NaN/Inf, diagonal leakage, asymmetry, and non-finite residuals."""
+    from scipy import sparse
+
+    for bad_mat, pattern in (
+        (sparse.csr_matrix([[float("nan"), -1.0], [-1.0, 1.0]]), "Non-finite"),
+        (sparse.csr_matrix([[float("inf"), -1.0], [-1.0, 1.0]]), "Non-finite"),
+        (sparse.csr_matrix([[51.0, -1.0], [-1.0, 1.0]]), "Non-conservative"),
+        (sparse.csr_matrix([[1.0, -1.0], [1.0, -1.0]]), "Asymmetric"),
+    ):
+        with pytest.raises(AssumptionViolation, match=f"H-09.*{pattern}"):
+            dc_2d._symmetrize_zero_row_sum(bad_mat)
+
+    spd = sparse.csc_matrix([[2.0, -1.0], [-1.0, 2.0]])
+    rhs = np.array([1.0, 0.0])
+    with pytest.raises(AssumptionViolation, match="H-09.*Non-finite DC residual"):
+        dc_2d.spsolve(spd, rhs, residual_fn=lambda _: np.array([float("nan"), 0.0]))
+
+
+def test_tied_pad_sliver_triangle_does_not_trip_row_sum_check():
+    """Sliver triangle whose vertices share a tied electrode class contracts cleanly without cancellation."""
+    from skfem import MeshTri
+
+    ox, oy = 0.190, -0.060
+    length, width = 0.020, 0.0002
+    # Vertex 4 sits 1 nm outside left electrode edge (x = ox - 1e-9), tied with vertices 0 & 3 in src_pad!
+    p = np.array(
+        [
+            [ox, ox + length, ox + length, ox, ox - 1e-9],
+            [oy, oy, oy + width, oy + width, oy + 0.5 * width],
+        ],
+        dtype=np.float64,
+    )
+    t = np.array([[0, 0, 0], [1, 2, 3], [2, 3, 4]], dtype=np.int32)
+    mesh = MeshTri(p, t)
+    g_sheet = 1.0 / SQUARE
+    src_pad = sh.box((ox - 1e-6) * 1e9, (oy - 1e-6) * 1e9, (ox + 1e-6) * 1e9, (oy + width + 1e-6) * 1e9)
+    dst_pad = sh.box(
+        (ox + length - 1e-6) * 1e9, (oy - 1e-6) * 1e9, (ox + length + 1e-6) * 1e9, (oy + width + 1e-6) * 1e9
+    )
+    net = dc_2d.Network(
+        sheets=[dc_2d.Sheet(layer=1, g=g_sheet, mesh=mesh, electrodes=[(0, 0, src_pad), (1, 1, dst_pad)])],
+        pad_count=2,
+        vias=[],
+        rings={1: []},
+        z={1: 0.0},
+        barrel_rho=[],
+        areas=np.array([]),
+        span_resistances=[],
+    )
+    K, ties, links = dc_2d._assemble(net)
+    sol = dc_2d._solve(net, K, ties, links, current=1.0)
+    assert sol.kcl <= 1e-7 and sol.joule <= 1e-7
+    assert sol.v[0] == pytest.approx(SQUARE * (length / width), rel=1e-4)
+
+
+

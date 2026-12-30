@@ -321,6 +321,61 @@ def _ring_nodes(edges, drill_id, layer):
     return sorted(visited)
 
 
+def _symmetrize_zero_row_sum(matrix: sparse.spmatrix) -> sparse.csr_matrix:
+    """Verify finiteness/symmetry/conservation fail-loudly, then enforce exact K @ 1 == 0."""
+    csr = matrix.tocsr()
+    _require(bool(np.all(np.isfinite(csr.data))), "Non-finite DC stiffness matrix")
+    asym = (csr - csr.T).tocsr()
+    scale = float(np.max(np.abs(csr.data))) if csr.nnz else 0.0
+    max_asym = float(np.max(np.abs(asym.data))) if asym.nnz else 0.0
+    _require(max_asym <= 1e-10 * max(scale, 1.0), "Asymmetric DC stiffness matrix")
+    row_sum = np.abs(np.asarray(csr.sum(axis=1), dtype=np.float64).ravel())
+    row_abs = np.asarray(abs(csr).sum(axis=1), dtype=np.float64).ravel()
+    _require(
+        bool(np.all(row_sum <= 1e-10 * np.maximum(row_abs, 1.0))),
+        "Non-conservative DC stiffness row sum",
+    )
+    sym = (0.5 * (csr + csr.T)).tocsr()
+    off = sym.copy()
+    off.setdiag(0.0)
+    off.eliminate_zeros()
+    diag = -np.asarray(off.sum(axis=1), dtype=np.float64).ravel()
+    return (off + sparse.diags(diag, format="csr")).tocsr()
+
+
+def _edge_flux(upper_coo: sparse.coo_matrix, values: np.ndarray) -> np.ndarray:
+    """Evaluate symmetric zero-row-sum Laplacian product via pairwise potential differences."""
+    n = upper_coo.shape[0]
+    if upper_coo.nnz == 0:
+        return np.zeros(n, dtype=np.float64)
+    flux = (-upper_coo.data) * (values[upper_coo.row] - values[upper_coo.col])
+    return np.bincount(upper_coo.row, weights=flux, minlength=n) - np.bincount(
+        upper_coo.col, weights=flux, minlength=n
+    )
+
+
+def _contract_laplacian(
+    k_triu: sparse.coo_matrix, dof: np.ndarray, count: int
+) -> tuple[sparse.csr_matrix, sparse.coo_matrix]:
+    """Contract a verified zero-row-sum Laplacian by equivalence classes without intra-tie cancellation."""
+    a = dof[k_triu.row]
+    b = dof[k_triu.col]
+    keep = a != b
+    if not np.any(keep):
+        empty = sparse.csr_matrix((count, count), dtype=np.float64)
+        return empty, empty.tocoo()
+    ak, bk, wk = a[keep], b[keep], k_triu.data[keep]
+    lo = np.minimum(ak, bk)
+    hi = np.maximum(ak, bk)
+    upper = sparse.coo_matrix((wk, (lo, hi)), shape=(count, count), dtype=np.float64).tocsr()
+    upper.sum_duplicates()
+    upper.eliminate_zeros()
+    off = (upper + upper.T).tocsr()
+    diag = -np.asarray(off.sum(axis=1), dtype=np.float64).ravel()
+    reduced = (off + sparse.diags(diag, format="csr")).tocsr()
+    return reduced, upper.tocoo()
+
+
 def _assemble(net: Network):
     """Find exact equivalence classes, including ties between pads and barrel contacts."""
     matrices, ties = [], []
@@ -376,7 +431,7 @@ def _assemble(net: Network):
     if links:
         a, b, g = np.array([(link.a, link.b, 1 / link.resistance) for link in links]).T
         K += sparse.coo_matrix((np.r_[g, g, -g, -g], (np.r_[a, b, a, b], np.r_[a, b, b, a])), shape=K.shape)
-    return K, np.vstack(ties), links
+    return _symmetrize_zero_row_sum(K), np.vstack(ties), links
 
 
 @dataclass
@@ -390,7 +445,7 @@ class Solution:
     elements: list
 
 
-def spsolve(matrix, rhs, **_):
+def spsolve(matrix, rhs, *, residual_fn=None, **_):
     """Symmetric Jacobi-scaled SuperLU with monotone deterministic iterative refinement."""
     A = matrix.tocsc()
     rhs = np.asarray(rhs, dtype=np.float64)
@@ -407,16 +462,18 @@ def spsolve(matrix, rhs, **_):
         raise AssumptionViolation(HypothesisId.H09, f"Singular DC stiffness matrix: {exc}") from exc
     x = inv_sqrt * lu.solve(inv_sqrt * rhs)
     _require(bool(np.all(np.isfinite(x))), "Non-finite DC solution")
-    res = rhs - A @ x
+    res_eval = (lambda vec: rhs - A @ vec) if residual_fn is None else residual_fn
+    res = res_eval(x)
     res_norm = float(np.linalg.norm(res, ord=np.inf))
-    for _ in range(2):
+    _require(math.isfinite(res_norm), "Non-finite DC residual")
+    for _ in range(4):
         if res_norm == 0.0:
             break
         delta = inv_sqrt * lu.solve(inv_sqrt * res)
         candidate = x + delta
         if not np.all(np.isfinite(candidate)):
             break
-        new_res = rhs - A @ candidate
+        new_res = res_eval(candidate)
         new_norm = float(np.linalg.norm(new_res, ord=np.inf))
         if not math.isfinite(new_norm) or new_norm >= res_norm:
             break
@@ -425,12 +482,14 @@ def spsolve(matrix, rhs, **_):
 
 
 def _solve(net, K, ties, links, current):
+    K = _symmetrize_zero_row_sum(K)
+    k_triu = sparse.triu(K, k=1, format="coo")
     count, dof = connected_components(
         sparse.coo_matrix((np.ones(len(ties)), ties.T), shape=K.shape), directed=False
     )
     _require(dof[0] != dof[1], "Electrodes shorted by a rigid tie")
     P = sparse.csr_matrix((np.ones(len(dof)), (np.arange(len(dof)), dof)), shape=(len(dof), count))
-    reduced = (P.T @ K @ P).tocsr()
+    reduced, reduced_triu = _contract_laplacian(k_triu, dof, count)
     _, islands = connected_components(reduced, directed=False)
     active = islands == islands[dof[0]]
     _require(active[dof[1]], "Open circuit in solver geometry")
@@ -441,14 +500,21 @@ def _solve(net, K, ties, links, current):
     u = np.zeros(count)
     u[dof[0]] = 1
     if free.any():
-        u[free] = spsolve(reduced[free][:, free].tocsc(), -(reduced @ u)[free])
-    conductance = (reduced @ u)[dof[0]]
+        rhs_free = -_edge_flux(reduced_triu, u)[free]
+
+        def _free_residual(vec: np.ndarray) -> np.ndarray:
+            trial = u.copy()
+            trial[free] = vec
+            return -_edge_flux(reduced_triu, trial)[free]
+
+        u[free] = spsolve(reduced[free][:, free].tocsc(), rhs_free, residual_fn=_free_residual)
+    conductance = float(_edge_flux(reduced_triu, u)[dof[0]])
     _require(conductance > 0, "Non-positive conductance")
     u *= current / conductance
     rhs = np.zeros(count)
     rhs[dof[0]] = current
     v = u[dof]
-    reactions = P.T @ (K @ v)
+    reactions = P.T @ _edge_flux(k_triu, v)
     kcl = abs(reactions[dof[0]] + reactions[dof[1]]) / current
     rhs[dof[1]] = -current
     kcl = max(kcl, float(np.max(abs(reactions - rhs))) / current)
