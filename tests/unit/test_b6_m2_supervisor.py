@@ -5,8 +5,10 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
+from pydantic import ValidationError
 import pytest
 
 from operating_sim import simulator
@@ -847,6 +849,86 @@ def test_large_malformed_input_rejected_without_child(monkeypatch):
     assert b["candidate_violations"][0]["code"] == "CV-SCHEMA"
     assert b["receipt"]["board_ir_sha256"] == hashlib.sha256(raw).hexdigest()
     assert "CV-SCHEMA" in worker_entry._try_fast_reject({"raw": "A" * 2_500_001})["error"]
+
+
+@pytest.fixture(scope="module")
+def pdn_worker_bundle():
+    def fields(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        facts["pdn_ports"][0].update(
+            decap_mounting_inductance_h={2: 2.2e-10},
+            decap_spreading_resistance_ohm={2: 1.3e-3},
+            decap_spreading_inductance_h={2: 1.8e-10},
+            port_decap_ids=[2],
+            plane_r_matrix_ohm=[[1.3e-3]],
+            plane_l_matrix_h=[[1.8e-10]],
+        )
+
+    data = study(mixed=True)
+    return json.dumps(data).encode(), run(data, transform=fields, config=ROI)
+
+
+def solve_pdn_jsonl(monkeypatch, raw, bundle):
+    # Substitute only the worker executable. Keep the real JSONL pipes and receipt checks.
+    original = subprocess.Popen
+    frame = json.dumps(dict(bundle=bundle, service_ns=0))
+
+    def launch(cmd, **kwargs):
+        if "supervisor.worker_entry" in cmd:
+            cmd = [cmd[0], "-c", "import sys; input(); print(sys.argv[1])", frame]
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with WarmWorkerPool(mode="subprocess") as pool:
+        return pool.solve(raw, ROI, "fixture")[0]
+
+
+def test_pdn_jsonl_round_trip(monkeypatch, pdn_worker_bundle):
+    raw, expected = pdn_worker_bundle
+    result = solve_pdn_jsonl(monkeypatch, raw, expected.model_dump(mode="json"))
+    assert result == expected
+    assert not result.infra_events
+    (port,) = result.field_model.pdn_ports
+    for table in (
+        port.decap_mounting_inductance_h,
+        port.decap_spreading_resistance_ohm,
+        port.decap_spreading_inductance_h,
+    ):
+        (key,) = table
+        assert type(key) is int and key == 2
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"decap_mounting_inductance_h": {"not_an_int": 1.0}}, "int_parsing"),
+        ({"decap_mounting_inductance_h": {2: "1.0"}}, "float_type"),
+        ({"supply_net_id": "123"}, "int_type"),
+        ({"supply_net_id": 1.5}, "int_type"),
+        ({"supply_net_id": True}, "int_type"),
+        ({"unknown": 1}, "extra_forbidden"),
+    ],
+)
+def test_pdn_jsonl_strict_validation(monkeypatch, pdn_worker_bundle, change, error):
+    raw, expected = pdn_worker_bundle
+    bundle = expected.model_dump(mode="json")
+    bundle["field_model"]["pdn_ports"][0].update(change)
+    with pytest.raises(worker_pool.WorkerFailure) as failure:
+        solve_pdn_jsonl(monkeypatch, raw, bundle)
+    cause = failure.value.__cause__
+    assert isinstance(cause, ValidationError)
+    assert [e["type"] for e in cause.errors()] == [error]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_pdn_jsonl_nonfinite_value(monkeypatch, pdn_worker_bundle, value):
+    raw, expected = pdn_worker_bundle
+    bundle = expected.model_dump(mode="json")
+    bundle["field_model"]["pdn_ports"][0]["decap_mounting_inductance_h"] = {2: value}
+    with pytest.raises(worker_pool.WorkerFailure) as failure:
+        solve_pdn_jsonl(monkeypatch, raw, bundle)
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert "Out of range float" in str(failure.value.__cause__)
 
 
 def test_large_board_fast_decode_and_jsonl(monkeypatch):

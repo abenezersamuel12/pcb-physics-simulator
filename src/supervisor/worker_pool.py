@@ -592,7 +592,10 @@ class WarmWorkerPool:
         expected_config = config_sha256(config)
         reply = self.request(request, timeout_s=config.timeout_s)
         try:
-            bundle = FactsBundle.model_validate(reply["bundle"])
+            if not isinstance(reply["bundle"], dict):
+                raise ValueError("invalid worker bundle")
+            # JSON object keys are strings, even for the PDN maps keyed by integer decap IDs.
+            bundle = FactsBundle.model_validate_json(json.dumps(reply["bundle"], allow_nan=False))
             if (
                 bundle.sealed_token != seal_facts_bundle(bundle)[0].sealed_token
                 or bundle.receipt.board_ir_sha256 != hashlib.sha256(raw).hexdigest()
