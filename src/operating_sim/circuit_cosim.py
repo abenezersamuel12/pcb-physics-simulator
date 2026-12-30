@@ -300,10 +300,11 @@ def _bindings(component, part, model, prefix, pins):
         require(physical.setdefault(number, identity) == identity, f"{ref}: conflicting pad {number}")
         groups[pad.logical_pin_group_id].add(number)
     instances = []
-    owners = {}
+    mapped_pads = set()
     for index, unit in sorted(units.items()):
         require(set(unit) == set(header), f"{ref}: incomplete SPICE pin binding for unit {index}")
         instance = []
+        unit_pads = set()
         for key in header:
             numbers = unit[key]
             require(len(set(numbers)) == len(numbers), f"{ref}: duplicate package pin for {key}")
@@ -311,13 +312,14 @@ def _bindings(component, part, model, prefix, pins):
             pads = set().union(*(groups[physical[n][0]] for n in numbers))
             nets = {physical[n][1] for n in pads}
             require(len(nets) == 1, f"{ref}: split nets on terminal {key}")
-            for n in pads:
-                # Shared supply pins can recur on separate instances of the same model.
-                require(owners.setdefault(n, key) == key, f"{ref}: ambiguous SPICE pin {n}")
+            # A series junction may serve different terminals on distinct units.
+            require(unit_pads.isdisjoint(pads), f"{ref}: ambiguous SPICE pin for {key}")
+            unit_pads |= pads
+            mapped_pads |= pads
             instance.append((tuple(sorted(pads)), nets.pop()))
         require(instance not in instances, f"{ref}: duplicate SPICE unit binding")
         instances.append(instance)
-    require(owners.keys() == physical.keys(), f"{ref}: unmapped non-NC SPICE pad")
+    require(mapped_pads == physical.keys(), f"{ref}: unmapped non-NC SPICE pad")
     return instances, tie_bulk
 
 

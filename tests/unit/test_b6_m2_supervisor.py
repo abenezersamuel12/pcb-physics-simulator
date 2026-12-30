@@ -30,7 +30,6 @@ def study(*, active=False, mixed=False):
         data["components"][0].update(
             dissipation_uw=100000,
             r_theta_jb_mk_per_w=10000,
-            r_theta_jc_bot_mk_per_w=5000,
             tj_max_mk=400000,
             power_temp_coeff_ppm_per_k=1000,
         )
@@ -510,7 +509,6 @@ def heater():
         pads=[pad],
         dissipation_uw=10000,
         r_theta_jb_mk_per_w=10000,
-        r_theta_jc_bot_mk_per_w=10000,
         tj_max_mk=400000,
         power_temp_coeff_ppm_per_k=10000,
     )
@@ -1031,12 +1029,59 @@ def test_stackup_ambient_fallback_and_boundary_precedence(explicit):
         return simulator.simulate_operating_point(board, *args, **kwargs)
 
     b = run(data, transform=steady, operate=observe)
-    assert b.overall_verdict == Verdict.VERIFIED and calls == [None]
+    assert b.overall_verdict == Verdict.VERIFIED and len(calls) == 2
+    assert calls[1].temperature_field_k == {"board:mean": ambient}
 
     def missing(facts, state, modes):
         facts["thermal_field"] = None
 
     assert run(data, transform=missing).field_model.thermal_field.ambient_temp_k == ambient
+
+
+@pytest.mark.parametrize(("cell_k", "iterations"), [(315.0, 1), (314.0, 2)])
+def test_initial_copper_delta_uses_stackup_reference(cell_k, iterations):
+    data = study()
+    data["stackup"]["copper_rho_ref_temp_mk"] = 315000
+    calls = []
+
+    def steady(facts, state, modes):
+        calls.append(state)
+        facts["thermal_field"].update(
+            mean_board_temp_k=315.0,
+            max_board_temp_k=315.0,
+            spatial_temp_map_k=[dict(layer_id=1, x_nm=0, y_nm=0, temp_k=cell_k)],
+        )
+
+    assert run(data, transform=steady).overall_verdict == Verdict.VERIFIED
+    assert len(calls) == iterations
+
+
+@pytest.mark.parametrize("resistance", [None, 0.0])
+def test_no_pdn_parameter_bounds_without_positive_resistance(resistance):
+    from supervisor.multiphysics import _pdn_parameter_bounds
+
+    port = SimpleNamespace(
+        impedance_error_bounds=SimpleNamespace(unit="ohm"),
+        l_loop_h=1e-8,
+        c_diff_f=1e-8,
+        r_dc_ohm=resistance,
+    )
+    contract = SimpleNamespace(freq_start_hz=1e5, freq_stop_hz=1e8)
+    assert _pdn_parameter_bounds(port, contract, "H", port.l_loop_h) is None
+
+
+@pytest.mark.parametrize("peak", [0.0, -1.0, float("nan"), float("inf")])
+def test_no_pdn_parameter_bounds_for_invalid_bare_peak(monkeypatch, peak):
+    from supervisor.multiphysics import _pdn_parameter_bounds
+
+    monkeypatch.setattr("field_extractor.extractor._bare_peak", lambda *args: peak)
+    port = SimpleNamespace(
+        impedance_error_bounds=SimpleNamespace(unit="ohm"),
+        l_loop_h=1e-8,
+        c_diff_f=1e-8,
+        r_dc_ohm=0.01,
+    )
+    assert _pdn_parameter_bounds(port, object(), "F", port.c_diff_f) is None
 
 
 @pytest.mark.parametrize("source_unit", ["%", "ohm"])
@@ -1073,6 +1118,8 @@ def test_spice_heat_reaches_b4_at_zero_initial_temperature_residual(tmp_path):
     if not shutil.which("ngspice"):
         pytest.skip("ngspice host binary unavailable")
     data = study(active=True)
+    # Isolate the power shift from the first copper resistivity update.
+    data["stackup"]["copper_rho_ref_temp_mk"] = 298150
     data["components"][0].update(
         part_id="U1",
         dissipation_uw=0,

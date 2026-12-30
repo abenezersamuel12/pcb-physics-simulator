@@ -95,6 +95,31 @@ def _attached(topology, port, c):
     return True
 
 
+def _reciprocal(value):
+    """Represent a pole as inf+0j, without a NaN imaginary component."""
+    return np.divide(1, value, out=np.full_like(value, np.inf, dtype=complex), where=value != 0)
+
+
+def _shunt_thru(s, z0):
+    # Series fixture arms contribute to Z11 and Z22, but not Z21.
+    s12, s21 = s[:, 0, 1], s[:, 1, 0]
+    thru = (s12 + s21) / 2
+    det = (1 - s[:, 0, 0]) * (1 - s[:, 1, 1]) - s12 * s21
+    scale = 2 * np.sqrt(z0[0] * z0[1])
+    branch = np.divide(det, scale * thru, out=np.full_like(thru, np.inf), where=thru != 0)
+
+    # Recover the reciprocal transfer wave via Z21. At a singular I-S
+    # the inverse map is undefined, so check the open/short limit directly.
+    regular = det != 0
+    back = det[regular] * _reciprocal(branch[regular]) / scale
+    err = float(np.max(np.abs(back - thru[regular]), initial=0))
+    require(
+        err <= 1e-12 and np.all(branch[~regular] == np.where(thru[~regular] == 0, np.inf, 0)),
+        "Shunt-through round-trip exceeds 1e-12",
+    )
+    return branch, err
+
+
 def _network(spec, port):
     require(
         spec.verdict == Verdict.VERIFIED and spec.kurokawa_passive,
@@ -135,27 +160,24 @@ def _network(spec, port):
         "Non-passive or non-reciprocal decap",
     )
     s = network.s
-    if (
-        topology == "two_port_shunt_thru"
-        and spec.port_z0_ohm[0] == spec.port_z0_ohm[1]
-        and np.array_equal(s[:, 0, 0], s[:, 1, 1])
-        and np.array_equal(s[:, 0, 1], s[:, 1, 0])
-    ):
-        # An ideal through has an infinite odd-mode admittance. Compute
-        # sum(Yij) = 2*Yeven directly to avoid subtracting its large terms.
-        even = s[:, 0, 0] + s[:, 0, 1]
-        odd = s[:, 0, 0] - s[:, 0, 1]
-        modes = np.stack((even, odd), axis=1)[..., None, None]
-        modal, err = bilinear_s_to_y(modes, spec.port_z0_ohm[0])
-        branch = 2 * modal[:, 0, 0, 0]
-        return lambda grid: np.interp(grid, f, branch), err, f
-    y, err = bilinear_s_to_y(s, spec.port_z0_ohm)
-    if topology == "one_port":
-        branch = y[:, 0, 0]
-    elif topology == "two_port_series_thru":
-        branch = (y[:, 0, 0] + y[:, 1, 1] - y[:, 1, 0] - y[:, 0, 1]) / 4
+    if topology == "two_port_shunt_thru":
+        branch, err = _shunt_thru(s, spec.port_z0_ohm)
+        if np.any(np.isinf(branch)):
+            # Interpolate intervals touching a short in impedance so that
+            # infinite admittance does not spread to neighbouring frequencies.
+            impedance = _reciprocal(branch)
+
+            def measured(grid):
+                y = np.interp(grid, f, branch)
+                return np.where(np.isinf(y), _reciprocal(np.interp(grid, f, impedance)), y)
+
+            return measured, err, f
     else:
-        branch = y.sum(axis=(1, 2))
+        y, err = bilinear_s_to_y(s, spec.port_z0_ohm)
+        if topology == "one_port":
+            branch = y[:, 0, 0]
+        else:
+            branch = (y[:, 0, 0] + y[:, 1, 1] - y[:, 1, 0] - y[:, 0, 1]) / 4
     return lambda grid: np.interp(grid, f, branch), err, f
 
 
@@ -251,7 +273,7 @@ def _branch(board, port, c, part, loop_h, path_h, notes):
 
         def corrected(f):
             y = measured(f)
-            return y / (1 + y * correction / (2j * np.pi * f))
+            return _reciprocal(_reciprocal(y) + correction / (2j * np.pi * f))
 
         return corrected, error, frequencies
     sheets = [
@@ -275,7 +297,7 @@ def _branch(board, port, c, part, loop_h, path_h, notes):
         jw = 2j * np.pi * f
         impedance = sheet.esr_ohm + jw * inductance + 1 / (jw * cap)
         # A lossless short at exact series resonance forces Zport to zero.
-        return np.divide(1, impedance, out=np.full_like(impedance, np.inf), where=impedance != 0)
+        return _reciprocal(impedance)
 
     return (
         branch,
@@ -326,7 +348,7 @@ def _sweep(port, extraction, branches, seeds, paths):
                 load = branch(f)
                 if paths:
                     resistance, h = paths[cid]
-                    load = np.where(load == 0, 0, 1 / (resistance + jw * h + 1 / load))
+                    load = _reciprocal(resistance + jw * h + _reciprocal(load))
                 y = y + load
         return y
 
@@ -336,21 +358,34 @@ def _sweep(port, extraction, branches, seeds, paths):
                 mag = np.abs(1 / admittance(f))
             else:
                 jw = 2j * np.pi * f
-                z = 1 / (1 / (r + jw * inductance) + jw * c)
+                z = _reciprocal(1 / (r + jw * inductance) + jw * c)
                 # Independent paths share the IC port. Eliminate one remote
                 # port at a time to avoid a dense frequency x N x N matrix.
                 for cid, branch in branches.items():
                     resistance, h = paths[cid]
-                    remote = z + resistance + jw * h
-                    matrix = np.stack([z, z, z, remote], axis=-1).reshape(np.shape(f) + (2, 2))
+                    path = resistance + jw * h
                     load = np.asarray(branch(f))
-                    # An ideal device short leaves only the path impedance.
-                    short = np.isinf(load)
+                    series = path + _reciprocal(load)
+                    # Pivot on the smaller parallel impedance to avoid subtracting
+                    # nearly equal terms. At a bare pole the first finite path
+                    # becomes the base, terminated by zero bare admittance.
+                    swap = np.abs(series) < np.abs(z)
+                    base = np.where(swap, series, z)
+                    remote = np.where(swap, series, z + path)
+                    termination = np.where(swap, _reciprocal(z), load)
+                    # Two opens stay open. A coincident pair of shorts stays
+                    # short. Neither limit belongs in the dense solve.
+                    opened = np.isinf(base)
+                    short = np.isinf(termination)
+                    base = np.where(opened, 0, base)
+                    remote = np.where(opened, 0, remote)
+                    matrix = np.stack([base, base, base, remote], axis=-1).reshape(np.shape(f) + (2, 2))
                     try:
-                        reduced = schur_decap_sweep(matrix, np.where(short, 0, load)[..., None])
+                        reduced = schur_decap_sweep(matrix, np.where(short, 0, termination)[..., None])
                     except np.linalg.LinAlgError as exc:
                         raise AssumptionViolation(HypothesisId.H02, "Singular PDN termination") from exc
-                    z = np.where(short, z * (resistance + jw * h) / remote, reduced)
+                    shorted = np.divide(base * path, remote, out=np.zeros_like(base), where=base != 0)
+                    z = np.where(opened, np.inf, np.where(short, shorted, reduced))
                 mag = np.abs(z)
         require(np.all(np.isfinite(mag)), "Singular or nonfinite PDN response")
         return mag

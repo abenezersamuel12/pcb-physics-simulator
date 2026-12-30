@@ -1,6 +1,7 @@
 """One externally driven, energy-gated Picard step. State keys are reference designators."""
 
 import math
+import sys
 from collections import defaultdict
 
 from schemas.coupled_state import CoupledIterationState, DeviceThermalResult
@@ -17,7 +18,7 @@ def _check(condition, message):
     require(condition, message, HypothesisId.H11)
 
 
-def _ratings(c, part):
+def _ratings(c, part, heat_pads):
     sheets = (
         [s for s in part.datasheets if s.verdict == Verdict.VERIFIED] if verified(part, c.part_id) else []
     )
@@ -30,13 +31,24 @@ def _ratings(c, part):
         return next(iter(values), None)
 
     bot = rating("r_theta_jc_bot_k_per_w", c.r_theta_jc_bot_mk_per_w)
+    if not heat_pads and bot is not None:
+        # A generic case rating alone does not establish an exposed pad.
+        pins = [*part.package_pin_map, *(p for s in sheets for p in s.pinout)] if sheets else []
+        expects_pad = any(
+            label.casefold().replace(" ", "_") in {"ep", "epad", "thermal_pad", "exposed_pad"}
+            for pin in pins
+            for label in (pin.role, pin.pin_name)
+        )
+        _check(
+            c.r_theta_jc_bot_mk_per_w is None and not expects_pad,
+            "Powered component declares R_theta_JC_bot without an attached thermal pad",
+        )
     top = rating("r_theta_jc_top_k_per_w", c.r_theta_jc_top_mk_per_w)
     jb = rating("r_theta_jb_k_per_w", c.r_theta_jb_mk_per_w)
     limit = rating("tj_max_k", c.tj_max_mk)
-    _check(
-        all(x and math.isfinite(x) and x > 0 for x in (bot, jb)),
-        f"{c.refdes}: verified JC_bot and JB required",
-    )
+    _check(jb and math.isfinite(jb) and jb > 0, f"{c.refdes}: verified JB required")
+    if heat_pads or bot is not None:
+        _check(bot and math.isfinite(bot) and bot > 0, f"{c.refdes}: verified JC_bot required")
     return bot, jb, top, limit
 
 
@@ -87,7 +99,7 @@ def _case_sink(component, boundary, top):
 
 
 def _joule(field_model):
-    if field_model.multi_rail_superposed_heat_map:
+    if field_model.multi_rail_superposed_heat_map or field_model.multi_rail_cross_term_power_w != 0.0:
         return field_model.multi_rail_superposed_heat_map
     cells = defaultdict(list)
     for rail in field_model.dc_rails:
@@ -170,8 +182,8 @@ def evaluate_thermal_coupling(
                 runaway("Board temperature ceiling exceeded", peak_k=peak, limit_k=ceiling)
     for c in components:
         ref = c.refdes
-        bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id))
         heat_pads = _pads(c, terminals)
+        bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id), heat_pads)
         pad = _sample(field.pad_temperatures_k, c, heat_pads)
         _check(pad is not None and 0 < pad < math.inf, f"{ref}: missing or invalid coupled pad temperature")
         attached = (
@@ -193,6 +205,9 @@ def evaluate_thermal_coupling(
         temps[ref] = tj
         residual = max(residual, abs(tj - old))
         notes = ["JC_bot || JB" if attached else "JB only (no attached bottom thermal pad)"]
+        if bot is None:
+            # The v1 result requires a finite positive float even for an absent path.
+            notes.append("JC_bot unavailable. Maximum finite float marks the open path.")
         if ref in spice:
             notes.append(
                 f"SPICE operating-point power {nominal:.12g} W at {c.power_temp_ref_mk / 1000:g} K reference"
@@ -234,7 +249,7 @@ def evaluate_thermal_coupling(
                 t_case_top_k=sink,
                 tj_max_k=limit,
                 margin_k=margin,
-                r_theta_jc_bot_k_per_w=bot,
+                r_theta_jc_bot_k_per_w=bot if bot is not None else sys.float_info.max,
                 r_theta_jb_k_per_w=jb,
                 verdict=verdict,
                 error_bounds=bounds("K", tj, field.temp_error_bounds, hypothesis=HypothesisId.H11),

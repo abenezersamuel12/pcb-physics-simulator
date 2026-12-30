@@ -40,7 +40,10 @@ def change(obj, **kw):
 
 def device(i=1, ref="U1", nets=(1, 2), bottom=False, **kw):
     defaults = dict(
-        dissipation_uw=1_000_000, r_theta_jc_bot_mk_per_w=5000, r_theta_jb_mk_per_w=20000, tj_max_mk=400000
+        dissipation_uw=1_000_000,
+        r_theta_jc_bot_mk_per_w=5000 if bottom or kw.get("thermal_pad_group_id") else None,
+        r_theta_jb_mk_per_w=20000,
+        tj_max_mk=400000,
     )
     pads = [
         ir.PadSpec(
@@ -296,7 +299,31 @@ def test_01_no_ambient_or_default_resistance():
         device(r_theta_ja_mk_per_w=10000)
     for missing in ("r_theta_jc_bot_mk_per_w", "r_theta_jb_mk_per_w"):
         with pytest.raises(AssumptionViolation, match="H-11"):
-            evaluate_thermal_coupling(*fixture(device(**{missing: None})))
+            evaluate_thermal_coupling(*fixture(device(bottom=True, **{missing: None})))
+
+
+def test_bottom_rating_requires_a_thermal_pad():
+    for dissipation, spice in [(1_000_000, {}), (0, {"U1": 1.0})]:
+        data = fixture(device(dissipation_uw=dissipation, r_theta_jc_bot_mk_per_w=5000))
+        with pytest.raises(AssumptionViolation, match="without an attached thermal pad") as exc:
+            evaluate_thermal_coupling(*data, spice_powers_w=spice)
+        assert exc.value.hypothesis_id == HypothesisId.H11
+
+    ep = pb.PackagePinSpec(pin_number="2", pin_name="EP", role="thermal_pad")
+    parts = bundle(datasheets=[sheet(r_theta_jc_bot_k_per_w=5.0, pinout=[ep])])
+    with pytest.raises(AssumptionViolation, match="without an attached thermal pad"):
+        evaluate_thermal_coupling(*fixture(), parts=parts)
+    data = fixture(device(bottom=True, r_theta_jc_bot_mk_per_w=None))
+    assert evaluate_thermal_coupling(*data, parts=parts)[0][0].t_junction_k == 314.0
+
+
+def test_leaded_jb_only():
+    row = evaluate_thermal_coupling(*fixture())[0][0]
+    assert row.t_junction_k == 330.0
+    assert "JB only" in row.notes[0]
+    assert any("open path" in note for note in row.notes)
+    parts = bundle(datasheets=[sheet(r_theta_jc_bot_k_per_w=5.0)])
+    assert evaluate_thermal_coupling(*fixture(), parts=parts)[0][0].t_junction_k == 330.0
 
 
 def test_02_verified_ratings_only():
@@ -355,6 +382,12 @@ def test_09_w37_all_rails_inner_layers():
     state = evaluate_thermal_coupling(*fixture(dc=True))[1]
     assert [c.layer_id for c in state.spatial_joule_heat_map] == [1, 3]
     assert [c.power_w for c in state.spatial_joule_heat_map] == pytest.approx([0.075, 0.025])
+
+
+def test_exact_multi_rail_cancellation():
+    b, c, f = fixture(dc=True)
+    f = change(f, multi_rail_superposed_heat_map=[], multi_rail_cross_term_power_w=-0.1)
+    assert evaluate_thermal_coupling(b, c, f)[1].spatial_joule_heat_map == []
 
 
 def test_10_energy_gate():
@@ -1076,6 +1109,11 @@ def test_no_positional_or_partial_spice_binding(tmp_path):
         with pytest.raises(AssumptionViolation) as exc:
             evaluate_operating_points(b, f, parts=spice(path, **invalid), ngspice_bin="must-not-run")
         assert exc.value.hypothesis_id == HypothesisId.H02
+    # Both pads are accounted for, but the same unit uses pad 1 twice.
+    b, _, f = fixture(device(nets=(1, 1)), dc=True)
+    parts = spice(path, pin_bindings=[binding("hi", "1", "2"), binding("lo", "1")])
+    with pytest.raises(AssumptionViolation, match="ambiguous SPICE pin"):
+        evaluate_operating_points(b, f, parts=parts, ngspice_bin="must-not-run")
     for nets, numbers in [((1, 2, 3), ("1",)), ((1, 2, 3), ("1", "3"))]:
         b, _, f = fixture(device(nets=nets), dc=True)
         parts = spice(path, pin_bindings=[binding("hi", *numbers), binding("lo", "2")])
@@ -1122,6 +1160,23 @@ def test_sot23_mosfet_and_jedec_diode_pin_order(tmp_path):
     case = evaluate_operating_points(b, f, parts=diode)[-1]
     assert case.node_voltages_v == pytest.approx({"1": 0, "2": 0.55})
     assert case.device_currents_a["2"] > 1e-4
+
+
+@live
+def test_bav99_series_diodes_share_pin_3(tmp_path):
+    path = tmp_path / "bav99.lib"
+    path.write_text(".model divider D(IS=1e-12)\n")
+    b, _, f = fixture(device(nets=(1, 2, 3)), dc=True)
+    # Only drive the outer pins. The two identical diodes set the midpoint.
+    b.contract.dc_rails[:] = [change(b.contract.dc_rails[0], source_voltage_mv=1200)]
+    f.dc_rails.pop()
+    pins = [binding("A", "1"), binding("K", "3"), binding("A", "3", unit=2), binding("K", "2", unit=2)]
+    parts = spice(path, ("A", "K"), pin_bindings=pins)
+    case = evaluate_operating_points(b, f, parts=parts)[-1]
+    assert case.node_voltages_v == pytest.approx({"1": 1.1, "2": 0.0, "3": 0.55})
+    current = case.device_currents_a["1"]
+    assert current > 1e-4
+    assert case.device_currents_a == pytest.approx({"1": current, "2": -current, "3": 0.0}, abs=1e-9)
 
 
 @live
@@ -1212,6 +1267,65 @@ def test_touchstone_explicit_topology(tmp_path):
             )
 
 
+def shunt_fixture(tmp_path, refs, samples):
+    path = tmp_path / "fixture.s2p"
+    lines = [
+        "[Version] 2.0",
+        "# Hz S RI R 50",
+        "[Number of Ports] 2",
+        "[Two-Port Data Order] 21_12",
+        f"[Number of Frequencies] {len(samples)}",
+        f"[Reference] {refs[0]} {refs[1]}",
+        "[Network Data]",
+    ]
+    for freq, s in samples:
+        lines.append(f"{freq} " + " ".join(f"{x.real:.17g} {x.imag:.17g}" for x in s.T.flat))
+    path.write_text("\n".join([*lines, "[End]", ""]))
+    return change(
+        touchstone(tmp_path),
+        touchstone_provenance=source(path),
+        measurement_topology="two_port_shunt_thru",
+        port_z0_ohm=refs,
+        freq_count=len(samples),
+        reciprocity_max_err=max(abs(s[0, 1] - s[1, 0]) for _, s in samples),
+    )
+
+
+@pytest.mark.parametrize(
+    ("refs", "leads", "noisy"),
+    [
+        ([50.0, 75.0], [0.0, 0.0], False),
+        ([50.0, 50.0], [0.025 + 0.01j, 0.07 + 0.03j], False),
+        ([50.0, 75.0], [0.0, 0.0], True),
+    ],
+)
+def test_shunt_thru_extracts_only_t_network_center(tmp_path, refs, leads, noisy):
+    dut = 0.04 + 0.03j
+    # Synthesize S from known Z, including distinct series arms on the fixture.
+    z = (np.full((2, 2), dut) + np.diag(leads)) / np.sqrt(np.outer(refs, refs))
+    s = np.linalg.solve(z + np.eye(2), z - np.eye(2))
+    if noisy:
+        s = np.round(s * (1 - 2e-8), 11)
+        s[0, 1] += 2e-7
+        s[1, 0] -= 2e-7
+    assert np.linalg.svd(s, compute_uv=False)[0] <= 1 + 1e-14
+    spec = shunt_fixture(tmp_path, refs, [(1e5, s), (1e8, s)])
+    result = evaluate_pdn_impedances(*pdn_data(), parts=bundle("C1", touchstones=[spec]))[0]
+    assert result.bilinear_s_to_y_max_err <= 1e-12
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    expected = abs(1 / (1 / (0.01 + jw * 1e-8) + jw * 1e-8 + 1 / dut))
+    np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=5e-8 if noisy else 1e-12)
+
+
+def test_shunt_thru_zero_transmission_is_an_isolated_short(tmp_path):
+    s = np.array([[-0.5, 0.5], [0.5, -0.5]])
+    spec = shunt_fixture(tmp_path, [50.0, 50.0], [(1e5, s), (1e6, -np.eye(2)), (1e8, s)])
+    result = evaluate_pdn_impedances(*pdn_data(), parts=bundle("C1", touchstones=[spec]))[0]
+    assert result.bilinear_s_to_y_max_err <= 1e-12
+    assert result.z_mag_ohm[result.freqs_hz.index(1e6)] == 0.0
+    assert result.z_mag_ohm.count(0.0) == 1
+
+
 def test_x5r_touchstone_rating_bias_and_no_double_correction(tmp_path):
     spec = change(touchstone(tmp_path), dc_bias_v=0.0, dielectric_class="X5R")
     data = pdn_data()
@@ -1261,6 +1375,36 @@ def test_schur_placement_matches_independent_series_path(monkeypatch):
     f.pdn_ports[0] = change(f.pdn_ports[0], decap_spreading_inductance_h={3: 1e-9})
     with pytest.raises(AssumptionViolation, match="placement"):
         evaluate_pdn_impedances(b, c, f, parts=cap_parts())
+
+
+def test_lossless_bare_pole_with_placement():
+    b, c, f = pdn_data()
+    f.pdn_ports[0] = change(
+        f.pdn_ports[0],
+        r_dc_ohm=0.0,
+        decap_mounting_inductance_h={2: 1e-9},
+        decap_spreading_resistance_ohm={2: 0.005},
+    )
+    result = evaluate_pdn_impedances(b, c, f, parts=cap_parts())[0]
+    jw = 2j * np.pi * np.array(result.freqs_hz)
+    path = 0.025 + jw * 2e-9 + 1 / (jw * 1e-6)
+    pole = result.freqs_hz.index(1 / (2 * np.pi * 1e-8))
+    assert result.z_mag_ohm[pole] == pytest.approx(abs(path[pole]))
+    expected = abs(1 / (1 / (jw * 1e-8) + jw * 1e-8 + 1 / path))
+    np.testing.assert_allclose(result.z_mag_ohm, expected, rtol=1e-11)
+
+
+def test_coincident_lossless_decaps_with_placement():
+    b, c, f = fixture(device(), device(2, "C1"), device(3, "C2"), pdn=True, thermal=False)
+    b.contract.pdn_ports[0] = change(b.contract.pdn_ports[0], decap_component_ids=[2, 3])
+    f.pdn_ports[0] = change(f.pdn_ports[0], decap_mounting_inductance_h={2: 0.0, 3: 0.0})
+    cap = sheet(nominal_capacitance_f=1e-6, nominal_inductance_h=1e-8, esr_ohm=0.0)
+    parts = bundle("C1", datasheets=[cap]) | bundle("C2", datasheets=[cap])
+    result = evaluate_pdn_impedances(b, c, f, parts=parts)[0]
+    resonance = result.freqs_hz.index(1 / (2 * np.pi * np.sqrt(1e-8 * 1e-6)))
+    assert result.attached_decap_ids == [2, 3]
+    assert result.z_mag_ohm[resonance] == 0.0
+    assert np.all(np.isfinite(result.z_mag_ohm))
 
 
 def test_picard_keeps_superposed_heat_and_device_reference():

@@ -432,10 +432,11 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
             for key, temp in temperatures.items():
                 delta = max(delta, abs(temp - previous[2][key]))
         elif any(r.verdict != Verdict.SKIPPED for r in fields.dc_rails):
-            ambient = board.thermal_boundary.ambient_temp_mk / 1000
-            delta = abs(mean - ambient)
+            # The first DC solve uses the stackup's reference resistivity.
+            reference = board.stackup.copper_rho_ref_temp_mk / 1000.0
+            delta = abs(mean - reference)
             for temp in temperatures.values():
-                delta = max(delta, abs(temp - ambient))
+                delta = max(delta, abs(temp - reference))
         # The first junction residual compares against ambient, not a prior solve.
         # A changed heat source must reach B4 even if that residual is zero.
         power_shift = False
@@ -625,7 +626,7 @@ def _physics_metrics(physics, states):
 def _pdn_parameter_bounds(port, contract, unit, value):
     """Propagate B4's fractional extraction uncertainty to each static parameter."""
     bounds = port.impedance_error_bounds
-    if bounds is None or value is None:
+    if bounds is None or value is None or port.r_dc_ohm is None or not 0 < port.r_dc_ohm < math.inf:
         return None
     if bounds.unit == "%":
         reference = 100.0
@@ -634,9 +635,11 @@ def _pdn_parameter_bounds(port, contract, unit, value):
         # make a static L/C uncertainty depend on the choice of capacitors.
         from field_extractor.extractor import _bare_peak
 
-        if not contract or not port.l_loop_h or not port.c_diff_f or port.r_dc_ohm is None:
+        if not contract or not port.l_loop_h or not port.c_diff_f:
             return None
         reference = _bare_peak(contract, port.r_dc_ohm, port.l_loop_h, port.c_diff_f)
+        if not math.isfinite(reference) or reference <= 0:
+            return None
     else:
         return None
     return ErrorDecomposition(
