@@ -33,6 +33,9 @@ from .clipper2_bridge import (
 
 PLATED = {"via", "pth_pad", "slot_pth"}
 _CHORD_SAGITTA_NM = 45
+_MAX_GEOM_CACHE_RINGS = 64
+_MAX_GEOM_CACHE_VERTICES = 4_096
+_MAX_GEOM_CACHE_ENTRIES = 8_192
 # Common azimuths for concentric lands, bores and inward plating.
 FAB_CIRCLE_SIDES = 48
 
@@ -49,19 +52,35 @@ def xy(p):
     return p.x_nm, p.y_nm
 
 
+def _fits_geometry_cache(poly):
+    exterior, holes = (poly, ()) if isinstance(poly, tuple) else (poly.exterior, poly.holes)
+    if 1 + len(holes) > _MAX_GEOM_CACHE_RINGS:
+        return False
+    return len(exterior) + sum(map(len, holes)) <= _MAX_GEOM_CACHE_VERTICES
+
+
 def geometry(poly):
+    # Avoid building or hashing a coordinate key for dense hatched planes.
+    cache = compile_cache() if _fits_geometry_cache(poly) else None
+    if cache is None:
+        if isinstance(poly, tuple):
+            return Polygon(poly)
+        return Polygon(map(xy, poly.exterior), [map(xy, h) for h in poly.holes])
+
     paths = (
         (poly, ())
         if isinstance(poly, tuple)
         else (tuple(map(xy, poly.exterior)), tuple(tuple(map(xy, h)) for h in poly.holes))
     )
-    cache = compile_cache()
-    if cache is None:
-        return Polygon(*paths)
     key = ("geometry", paths)
-    if key not in cache:
-        cache[key] = Polygon(*paths)
-    return cache[key]
+    if (cached := cache.get(key)) is not None:
+        return cached
+    shape = Polygon(*paths)
+    entries = getattr(cache, "geometry_entries", 0)
+    if entries < _MAX_GEOM_CACHE_ENTRIES:
+        cache[key] = shape
+        cache.geometry_entries = entries + 1
+    return shape
 
 
 def _check_precision(points, margin=0):
