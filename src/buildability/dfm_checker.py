@@ -3,7 +3,8 @@
 from collections import defaultdict
 from math import cos, hypot, inf, pi, radians, sin
 
-from shapely import Point, Polygon, STRtree, LineString, box, prepare, union_all, get_parts
+from shapely import GeometryCollection, LineString, Point, Polygon, STRtree
+from shapely import box, get_parts, prepare, union_all
 from shapely.affinity import rotate, translate
 
 from schemas.board_ir import BoardIR
@@ -238,7 +239,10 @@ def _body_collisions(items, tree, report):
             else:
                 report("body_collision", component_ids=[a.component_id, b.component_id])
                 continue
-            if can.height_nm <= part.height_nm:
+            if can.height_nm <= 0 or part.height_nm <= 0:
+                # Zero denotes unknown height, so no clearance can be inferred.
+                report("body_collision", component_ids=[can.component_id, part.component_id])
+            elif can.height_nm <= part.height_nm:
                 report(
                     "body_collision",
                     can.height_nm,
@@ -257,7 +261,12 @@ def _holes(board, view, copper, report):
     by_drill = {p.drill_id: c for c in board.components for p in c.pads if p.drill_id}
     for c in board.components:
         if c.body_outline:
-            bodies[c.side].append((c, Polygon(coords(c.body_outline))))
+            body = Polygon(coords(c.body_outline))
+        elif len(c.pads) >= 2:
+            body = GeometryCollection([pad_geometry(p) for p in c.pads]).convex_hull
+        else:
+            continue
+        bodies[c.side].append((c, body))
     trees = {side: STRtree([shape for _, shape in items]) for side, items in bodies.items()}
     for side, tree in trees.items():
         _body_collisions(bodies[side], tree, report)

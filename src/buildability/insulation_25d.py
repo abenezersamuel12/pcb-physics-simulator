@@ -525,11 +525,11 @@ def _substrate(outline, drills):
     rim = Polygon(coords(outline.outer_ring))
     cuts = [(s.slot_id, s.polygon, s.plated) for s in outline.milled_slots]
     milled_count = len(cuts)
-    cuts.extend(
-        (d.drill_id, d.slot_outline, False) for d in drills if d.kind == "slot_npth" and d.slot_outline
-    )
+    cuts.extend((d.drill_id, d.slot_outline, False) for d in drills if d.kind == "slot_npth")
     voids, plated, seen = [], [], set()
     for i, (key, path, conductive) in enumerate(cuts + [(None, c, False) for c in outline.cutouts]):
+        if len(path) < 3:
+            raise AssumptionViolation(HypothesisId.H08, f"Invalid slot {key}: fewer than three vertices")
         shape = Polygon(coords(path))
         if not shape.is_valid or not shape.area:
             raise AssumptionViolation(HypothesisId.H08, f"Invalid slot {key}")
@@ -549,14 +549,14 @@ def _substrate(outline, drills):
     @lru_cache(maxsize=4)
     def for_degree(degree):
         minimum = GROOVE_X_NM[degree]
-        removed, shortcuts, effective, rejected = [], [], [], []
+        removed, shortcuts, effective, rejected = [], [], set(), set()
         for key, shape, width, conductive, split in slots:
             if conductive or width >= minimum:
                 removed.append(shape)
             if conductive:
                 continue
             if key is not None:
-                (effective if width >= minimum else rejected).append(key)
+                (effective if width >= minimum else rejected).add(key)
             if split or width < minimum:
                 shortcuts.append(shape.boundary)
         return solid, rim - sh.union_all(removed), shortcuts, plated, effective, rejected

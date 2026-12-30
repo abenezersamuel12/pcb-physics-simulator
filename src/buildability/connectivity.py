@@ -226,7 +226,7 @@ def _audit_pad_nets(board, islands, opens, violations):
         ViolationRecord(
             code=CV.CV_SCHEMA,
             severity="advisory",
-            rule_id="pad_net_audit",
+            rule_id="pad_net_audit_without_expected_net_pins" if groups else "pad_net_audit",
             message=(
                 f"No schematic expected_net_pins or DC rails. Audited {total} pads on {len(groups)} nets."
                 if groups
@@ -370,8 +370,8 @@ def check_connectivity(board: BoardIR, canonical: CanonicalBoard) -> Connectivit
     verdict = Verdict.VERIFIED
     if not links and not contract.dc_rails and (board.components or board.copper or board.drills):
         total, connected = _audit_pad_nets(board, islands, opens, violations)
-        if not total:
-            verdict = Verdict.INCONCLUSIVE
+        # Physical continuity alone cannot establish schematic intent.
+        verdict = Verdict.INCONCLUSIVE
     if any(v.severity == "fatal" for v in violations):
         verdict = Verdict.FAILED
     return ConnectivityFact(

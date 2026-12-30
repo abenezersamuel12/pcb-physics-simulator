@@ -8,7 +8,7 @@ from shapely import LineString, Point, Polygon, STRtree, union_all
 from schemas.board_ir import BoardIR
 from schemas.build_facts import RfKeepoutFact, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
-from schemas.errors import CandidateViolationCode as CV, Verdict
+from schemas.errors import CandidateViolation, CandidateViolationCode as CV, Verdict
 
 from .dfm_checker import coords, copper_polygons, pad_geometry, rounded_buffer
 
@@ -42,12 +42,13 @@ def _pad_mask(pad):
 
 
 def _primitive_shape(p, *, launch=False):
-    if p.kind in ("track", "arc") and p.start and p.end and p.width_nm:
-        path = (
-            _arc_path(p.start, p.mid, p.end)
-            if p.kind == "arc" and p.mid
-            else LineString(coords([p.start, p.end]))
-        )
+    if p.kind == "arc" and p.mid is None:
+        raise CandidateViolation(CV.CV_SCHEMA, f"Arc {p.primitive_id} requires a midpoint")
+    if p.start and p.end and p.width_nm and p.kind in ("track", "arc"):
+        if p.kind == "track":
+            path = LineString(coords([p.start, p.end]))
+        else:
+            path = _arc_path(p.start, p.mid, p.end)
         return _stroke(path, p.width_nm / 2) if launch else rounded_buffer(path, p.width_nm / 2, launch=False)
     if p.polygon:
         return Polygon(coords(p.polygon), [coords(h) for h in p.holes])
