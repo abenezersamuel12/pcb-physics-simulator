@@ -9,7 +9,7 @@ import tempfile
 from typing import Literal
 
 from schemas.errors import Verdict
-from schemas.part_bundle import SpiceModelSpec, SourceProvenance
+from schemas.part_bundle import SpiceModelSpec, SourceProvenance, PackagePinSpec, SubcktPinBinding
 from .parts_query import read_source, receipt
 
 
@@ -71,12 +71,114 @@ def _entry(text, symbol):
         if symbol and m[2].lower() != symbol.lower():
             continue
         if m[1].lower() == "subckt":
-            pins = re.split(r"(?i)\s+(?:params:|\w+\s*=)", m[3])[0].split()
-            return m[2], "X", len(pins)
+            header = re.split(r"(?i)(?:^|\s)(?:params\s*:|[\w.]+\s*=)", m[3])[0]
+            return m[2], "X", header.replace(",", " ").strip(" ()\t").split()
         kind = re.match(r"\w+", m[3])
         if kind:
-            return m[2], kind[0].upper(), 0
-    return symbol or "unresolved", "", 0
+            device = kind[0].upper()
+            return m[2], device, list(_MODEL_PINS.get(device, ()))
+    return symbol or "unresolved", "", []
+
+
+_MODEL_PINS = {"D": "AK", "NPN": "CBE", "PNP": "CBE", "NMOS": "DGS", "PMOS": "DGS", "VDMOS": "DGS"}
+
+# Each row is the electrical order used by the fixture, never a package pin order.
+_DIODE = {"anode": ("a",), "cathode": ("k", "c")}
+_ROLES = {
+    "diode": _DIODE,
+    "zener_tvs": _DIODE,
+    "mosfet": {"drain": ("d",), "gate": ("g",), "source": ("s",)},
+    "bjt": {"collector": ("c",), "base": ("b",), "emitter": ("e",)},
+    "ldo_reg": {"input": ("in", "vin"), "ground": ("gnd", "g"), "output": ("out", "vout")},
+    "shunt_ref": {"cathode": ("k",), "anode": ("a",), "reference": ("ref", "r")},
+    "opamp": {
+        "non_inverting": ("in+", "+in", "plus", "noninverting", "noninvertinginput"),
+        "inverting": ("in-", "-in", "minus", "invertinginput"),
+        "positive_supply": ("vcc", "vdd", "v+", "vs+", "vcc+", "p"),
+        "negative_supply": ("vee", "vss", "v-", "vs-", "vcc-", "n", "gnd", "ground"),
+        "output": ("out", "vout"),
+    },
+}
+
+
+def _role(category, value):
+    key = value.casefold().replace(" ", "").replace("_", "")
+    for role, names in _ROLES.get(category, {}).items():
+        if key == role.replace("_", "") or key in names:
+            return role
+    return None
+
+
+def _terminal_roles(category, terminals, declared):
+    if declared and set(declared) != set(terminals):
+        raise ValueError("terminal_roles must cover exactly the selected subcircuit terminals")
+    roles = []
+    for terminal in terminals:
+        known = _role(category, terminal)
+        role = _role(category, declared[terminal]) if declared else known
+        if known and role != known:
+            raise ValueError(f"terminal_roles conflicts with {terminal}")
+        roles.append(role)
+    expected = _ROLES.get(category, {})
+    if len(set(map(str.casefold, terminals))) != len(terminals):
+        return []
+    return roles if len(roles) == len(expected) and set(roles) == set(expected) else []
+
+
+def _bindings(category, terminals, roles, package_pin_map, pin_count):
+    """Require a complete, non-overlapping physical map before emitting any bindings."""
+    if not roles or not package_pin_map:
+        return []
+    pins = [PackagePinSpec.model_validate(p) for p in package_pin_map]
+    if pin_count is not None and pin_count != len(pins):
+        return []
+    if len({p.pin_number.strip().casefold() for p in pins}) != len(pins):
+        return []
+    by_role = {}
+    for pin in pins:
+        if pin.role.casefold() in {"nc", "no_connect", "not_connected"}:
+            continue
+        name = pin.pin_name
+        if category == "opamp":
+            # Unit membership must be declared, never inferred from a name alone.
+            name = name.removeprefix(str(pin.unit_index))
+        named = _role(category, name)
+        role = _role(category, pin.role) or named
+        if not role or (named and named != role):
+            return []
+        by_role.setdefault((pin.unit_index, role), []).append(pin)
+    units = {idx for idx, _ in by_role}
+    if not units or units != set(range(1, len(units) + 1)):
+        return []
+    if len(units) > 1 and category not in ("opamp", "diode", "zener_tvs"):
+        return []
+    shared = {"positive_supply", "negative_supply"} if category == "opamp" else set()
+    if category in ("diode", "zener_tvs"):
+        # A common anode/cathode has a single physical pad across declared units.
+        shared = {r for r in roles if sum(role == r for _, role in by_role) == 1}
+    bindings = []
+    used = set()
+    for unit in sorted(units):
+        for terminal, role in zip(terminals, roles):
+            group = by_role.get((unit, role))
+            if not group and role in shared:
+                group = by_role.get((1, role))
+            if not group:
+                return []
+            if len(group) > 1 and not (
+                category == "mosfet"
+                and role in ("drain", "source")
+                and len({p.pin_name.casefold() for p in group}) == 1
+            ):
+                return []
+            numbers = [p.pin_number for p in group]
+            used.update(numbers)
+            bindings.append(
+                SubcktPinBinding(
+                    subckt_terminal=terminal, role=role, package_pin_numbers=numbers, unit_index=unit
+                )
+            )
+    return bindings if used == {p.pin_number for group in by_role.values() for p in group} else []
 
 
 _VALID_CATEGORIES = {"diode", "zener_tvs", "mosfet", "bjt", "shunt_ref", "ldo_reg", "opamp", "cm_choke"}
@@ -133,10 +235,23 @@ def _fixture(
     mosfet_channel=None,
     vin_v=None,
     breakdown_sweep_v=None,
+    roles=None,
+    expected_z_cm_ohm=None,
+    test_freq_hz=1e8,
+    max_r_dc_ohm=None,
+    vgs_test_v=None,
+    rds_on_max_ohm=20.0,
+    if_test_a=0.01,
+    vf_max_v=3.5,
+    beta_max=2000.0,
+    load_current_a=0.01,
 ):
     """Return deck, named observables and acceptance predicate, or hold."""
 
     def instance(tag, pins, device):
+        if roles and kind == "X":
+            nodes = dict(zip(_ROLES[category], pins.split(), strict=True))
+            pins = " ".join(nodes[r] for r in roles)
         return f"{'X' if kind == 'X' else device}{tag} {pins} {name}\n"
 
     if category == "cm_choke" and (kind, n) == ("X", 5):
@@ -148,23 +263,26 @@ def _fixture(
             + instance("cm", "cm 0 cm 0 0", "X")
             + "Ia 0 a DC 1\nIb 0 b DC 1\nIcm 0 cm DC 0 AC 1"
         )
-        probes = {"r_dc_ohm": "v(a)", "r_dc_2_ohm": "v(b)", "z_cm_100mhz_ohm": "mag(v(cm))"}
+        if not expected_z_cm_ohm or not max_r_dc_ohm:
+            return None
+        z_key = "z_cm_100mhz_ohm" if test_freq_hz == 1e8 else "z_cm_ohm"
+        probes = {"r_dc_ohm": "v(a)", "r_dc_2_ohm": "v(b)", z_key: "mag(v(cm))"}
         return (
             deck,
             probes,
             lambda m: (
-                0 < m["r_dc_ohm"] <= 0.35
-                and 0 < m["r_dc_2_ohm"] <= 0.35
-                and abs(m["z_cm_100mhz_ohm"] - 90) <= 27
+                0 < m["r_dc_ohm"] <= max_r_dc_ohm
+                and 0 < m["r_dc_2_ohm"] <= max_r_dc_ohm
+                and abs(m[z_key] - expected_z_cm_ohm) <= 0.30 * expected_z_cm_ohm
             ),
         )
     if category in ("diode", "zener_tvs") and (kind == "D" or (kind, n) == ("X", 2)):
         deck = instance("f", "f 0", "D") + instance("r", "r 0", "D")
         if category == "diode":
             return (
-                deck + "If 0 f 10m\nVr r 0 -1",
+                deck + f"If 0 f {if_test_a}\nVr r 0 -1",
                 {"vf_v": "v(f)", "reverse_a": "i(vr)"},
-                lambda m: 0.025 < m["vf_v"] < 3.5 and abs(m["reverse_a"]) < 1e-3,
+                lambda m: 0.025 < m["vf_v"] <= vf_max_v and abs(m["reverse_a"]) < 1e-3,
             )
         # Sweep mirrored polarities with identical 1k ballasts and compare
         # both branches at the same current before naming either voltage.
@@ -207,7 +325,7 @@ def _fixture(
         sign = -1 if pmos else 1
         # VDMOS computes exp((Vgs - Vto)/Ksubthres). Stay inside
         # floating-point range without altering any model parameter.
-        drive = 10
+        drive = abs(vgs_test_v) if vgs_test_v is not None else 10.0
         for device, params in models:
             if device == "vdmos":
                 values = {
@@ -217,7 +335,10 @@ def _fixture(
                     )
                 }
                 if "vto" in values and values.get("ksubthres", 0) > 0:
-                    drive = min(drive, abs(values["vto"]) + 600 * values["ksubthres"])
+                    safe = abs(values["vto"]) + 600 * values["ksubthres"]
+                    if vgs_test_v is not None and drive > safe:
+                        return None
+                    drive = min(drive, safe)
         gate = sign * drive
         bulk = " 0" if kind in ("NMOS", "PMOS") else ""
         deck = instance("on", "d g 0" + bulk, "M") + instance("off", "o 0 0" + bulk, "M")
@@ -226,7 +347,11 @@ def _fixture(
         def switch(m):
             m["gate_v"] = gate
             m["rds_on_ohm"] = m["on_v"] * 100 / (sign - m["on_v"]) if m["on_v"] != sign else 0
-            return 0 < sign * m["threshold_v"] < drive and 0 < m["rds_on_ohm"] < 20 and abs(m["off_a"]) < 1e-5
+            return (
+                0 < sign * m["threshold_v"] < drive
+                and 0 < m["rds_on_ohm"] <= rds_on_max_ohm
+                and abs(m["off_a"]) < 1e-5
+            )
 
         return (
             deck,
@@ -243,7 +368,7 @@ def _fixture(
 
         def gain(m):
             m["beta"] = -sign * m["supply_a"] / 1e-4
-            return 5 < m["beta"] < 2000 and 0.25 < sign * m["base_v"] < 1.1
+            return 5 < m["beta"] <= beta_max and 0.25 < sign * m["base_v"] < 1.1
 
         return deck, {"supply_a": "i(vc)", "base_v": "v(b)"}, gain
     if (kind, n) == ("X", 3) and category in ("shunt_ref", "ldo_reg"):
@@ -266,9 +391,9 @@ def _fixture(
             if shunt:
                 deck += f"R{i} in{i} {out} {1000 if not i else 470}\n"
             else:
-                deck += f"R{i} {out} 0 {target / (0.01 if i == 2 else 0.001)}\nC{i} {out} 0 1u\n"
+                deck += f"R{i} {out} 0 {target / (load_current_a if i == 2 else load_current_a / 10)}\nC{i} {out} 0 1u\n"
         if not shunt:
-            deck += "Istep out0 0 PULSE(0 9m 100u 1u 1u 200u 500u)\n"
+            deck += f"Istep out0 0 PULSE(0 {load_current_a * 0.9} 100u 1u 1u 200u 500u)\n"
             probes.update(load_v="v(out2)", step_v="find v(out0) at=290u", recovery_v="find v(out0) at=490u")
         return deck, probes, lambda m: all(abs(v - target) <= 0.05 * target for v in m.values())
 
@@ -313,6 +438,18 @@ def qualify_spice(
     mosfet_channel: Literal["nmos", "pmos"] | None = None,
     vin_v: float | None = None,
     breakdown_sweep_v: float | None = None,
+    package_pin_map: list[PackagePinSpec | dict] | None = None,
+    pin_count: int | None = None,
+    terminal_roles: dict[str, str] | None = None,
+    expected_z_cm_ohm: float | None = None,
+    test_freq_hz: float = 1e8,
+    max_r_dc_ohm: float | None = None,
+    vgs_test_v: float | None = None,
+    rds_on_max_ohm: float = 20.0,
+    if_test_a: float = 0.01,
+    vf_max_v: float = 3.5,
+    beta_max: float = 2000.0,
+    load_current_a: float = 0.01,
     timeout_s: float = 15,
 ) -> SpiceModelSpec:
     """Qualify a declared fixture or a structurally recognized device.
@@ -320,6 +457,24 @@ def qualify_spice(
     All opamp checks require documented rails. Regulators require an explicit
     target and input voltage. Only the pinned solver can promote a model.
     """
+    biases = dict(
+        test_freq_hz=test_freq_hz,
+        rds_on_max_ohm=rds_on_max_ohm,
+        if_test_a=if_test_a,
+        vf_max_v=vf_max_v,
+        beta_max=beta_max,
+        load_current_a=load_current_a,
+    )
+    for key, value in (("expected_z_cm_ohm", expected_z_cm_ohm), ("max_r_dc_ohm", max_r_dc_ohm)):
+        if value is not None:
+            biases[key] = value
+    for key, value in biases.items():
+        if not _finite(value) or value <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+    if vgs_test_v is not None and (not _finite(vgs_test_v) or not vgs_test_v):
+        raise ValueError("vgs_test_v must be finite and nonzero")
+    if pin_count is not None and (type(pin_count) is not int or pin_count <= 0):
+        raise ValueError("pin_count must be a positive integer")
     if not isinstance(category, str) or (category != "" and category not in _VALID_CATEGORIES):
         raise ValueError("Invalid SPICE category")
     if mosfet_channel not in (None, "nmos", "pmos"):
@@ -352,7 +507,8 @@ def qualify_spice(
         local_name, local_kind, _ = _entry(raw.decode("latin1"), None)
         if local_kind:
             entry_symbol = local_name
-    name, kind, n = _entry(text, entry_symbol)
+    name, kind, terminals = _entry(text, entry_symbol)
+    n = len(terminals)
     if not category:
         category = {
             "D": "diode",
@@ -364,6 +520,10 @@ def qualify_spice(
         }.get(kind, "unknown")
         if kind == "X" and n == 3 and _mos_models(text, name, kind):
             category = "mosfet"
+    roles = _terminal_roles(category, terminals, terminal_roles)
+    if kind == "X" and len(re.findall(r"(?im)^\.subckt\s+" + re.escape(name) + r"(?=\s|$)", text)) != 1:
+        roles = []
+    bindings = [] if flags else _bindings(category, terminals, roles, package_pin_map, pin_count)
     measurements = {}
     version = "unavailable"
 
@@ -371,6 +531,9 @@ def qualify_spice(
         return SpiceModelSpec(
             model_provenance=source,
             subckt_name=name,
+            subckt_terminals=terminals,
+            pin_bindings=bindings,
+            pin_binding_verified=bool(bindings),
             transitive_closure_files=files,
             security_scan_passed=not flags,
             security_flags=flags,
@@ -398,6 +561,9 @@ def qualify_spice(
         mosfet_channel=mosfet_channel,
         vin_v=vin_v,
         breakdown_sweep_v=breakdown_sweep_v,
+        roles=roles,
+        vgs_test_v=vgs_test_v,
+        **biases,
     )
     if not binary:
         return result("syntax_only_held", Verdict.INCONCLUSIVE)
@@ -420,7 +586,12 @@ def qualify_spice(
             # so ngspice can interpolate it even at the clamp limit.
             commands = [f"dc Vs 0 -{(breakdown_sweep_v or 200) + 10} -0.1"]
         elif category == "cm_choke":
-            commands = ["op", "print v(a) v(b)", "ac lin 1 100meg 100meg", "print mag(v(cm))"]
+            commands = [
+                "op",
+                "print v(a) v(b)",
+                f"ac lin 1 {test_freq_hz} {test_freq_hz}",
+                "print mag(v(cm))",
+            ]
         else:
             commands = ["op", *("print " + v for v in probes.values() if not v.startswith("find "))]
         if category == "opamp":
@@ -463,6 +634,11 @@ def qualify_spice(
         or len(measurements) != len(probes)
     ):
         return result("failed", Verdict.FAILED)
-    if check(measurements):
+    passed = check(measurements)
+    for key in {"cm_choke": ("test_freq_hz",), "diode": ("if_test_a",), "ldo_reg": ("load_current_a",)}.get(
+        category, ()
+    ):
+        measurements[key] = biases[key]
+    if passed:
         return result("pass_behavioral", Verdict.VERIFIED)
     return result("failed", Verdict.FAILED)

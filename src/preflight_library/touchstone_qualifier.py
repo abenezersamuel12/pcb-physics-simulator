@@ -1,6 +1,7 @@
 """Direct frequency-domain verification for real, fixed port references."""
 
 from pathlib import Path
+import re
 import tempfile
 import numpy as np
 import skrf
@@ -28,12 +29,67 @@ def bilinear_error(s, z0):
     return float(max(delta.max(), np.abs(roundtrip - a).max()))
 
 
-def qualify_touchstone(path: str | Path, provenance: SourceProvenance | None = None) -> TouchstoneSpec:
+def _header_fields(comments, ports, measurement_topology, dc_bias_v, temp_c, dielectric_class):
+    comments = comments.replace("_", " ")
+
+    def reading(label, unit):
+        hits = re.findall(
+            rf"\b(?:{label})\s*[:=]?\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*\[?\s*({unit})\b",
+            comments,
+            re.I,
+        )
+        values = {float(v) * (0.001 if u.lower() == "mv" else 1) for v, u in hits}
+        return values.pop() if len(values) == 1 else None
+
+    if ports != 2:
+        inferred = "one_port" if ports == 1 else "multi_port_coupled"
+        if measurement_topology not in (None, "unspecified", inferred):
+            raise ValueError("Measurement topology conflicts with port count")
+        measurement_topology = inferred
+    elif measurement_topology is None:
+        modes = set(
+            re.findall(
+                r"\b(series|shunt)(?:[\s-]+(?:thru|through|mode|connection|fixture)\b|(?=\s*$))",
+                comments.lower(),
+            )
+        )
+        measurement_topology = f"two_port_{modes.pop()}_thru" if len(modes) == 1 else "unspecified"
+    elif measurement_topology in ("multi_port_coupled", "one_port"):
+        raise ValueError("Measurement topology conflicts with port count")
+    if dielectric_class is None:
+        classes = {x.upper() for x in re.findall(r"\b(?:C0G|NP0|X5R|X7[RS]|Y5V)\b", comments, re.I)}
+        if classes & {"C0G", "NP0"}:
+            classes = (classes - {"C0G", "NP0"}) | {"C0G_NP0"}
+        dielectric_class = classes.pop() if len(classes) == 1 else "na"
+    if dielectric_class.upper() in ("C0G", "NP0", "C0G/NP0"):
+        dielectric_class = "C0G_NP0"
+    return dict(
+        measurement_topology=measurement_topology,
+        dc_bias_v=dc_bias_v
+        if dc_bias_v is not None
+        else reading(r"(?:dc[\s_-]*)?bias(?:\s*voltage)?|vdc", "m?V"),
+        temp_c=temp_c if temp_c is not None else reading(r"temp(?:erature)?", r"(?:°|deg\s*)?C"),
+        dielectric_class=dielectric_class,
+    )
+
+
+def qualify_touchstone(
+    path: str | Path,
+    provenance: SourceProvenance | None = None,
+    *,
+    measurement_topology: str | None = None,
+    dc_bias_v: float | None = None,
+    temp_c: float | None = None,
+    dielectric_class: str | None = None,
+) -> TouchstoneSpec:
     path = Path(path)
     data, source = read_source(path, provenance)
     lines = []
+    comments = []
     for line in data.splitlines(keepends=True):
         body, sep, comment = line.partition(b"!")
+        if sep:
+            comments.append(comment.decode("utf8", "replace"))
         lines.append(body.decode("utf8") + sep.decode() + comment.decode("utf8", "replace"))
     clean = "".join(lines).encode()
     with tempfile.TemporaryDirectory() as tmp:
@@ -56,6 +112,9 @@ def qualify_touchstone(path: str | Path, provenance: SourceProvenance | None = N
     return TouchstoneSpec(
         touchstone_provenance=source,
         port_count=net.nports,
+        **_header_fields(
+            "\n".join(comments), net.nports, measurement_topology, dc_bias_v, temp_c, dielectric_class
+        ),
         port_z0_ohm=z.tolist(),
         freq_count=len(net.f),
         freq_min_hz=float(net.f[0]),

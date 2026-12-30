@@ -18,8 +18,15 @@ def unique_keys(items):
     return result
 
 
-def read_source(path: Path, provenance: SourceProvenance | None, *, visual_sha256: str | None = None):
-    data = path.read_bytes()
+def read_source(
+    path: Path,
+    provenance: SourceProvenance | None,
+    *,
+    visual_sha256: str | None = None,
+    data: bytes | None = None,
+):
+    if data is None:
+        data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if visual_sha256 is not None and digest != visual_sha256:
         raise AssumptionViolation(
@@ -88,6 +95,7 @@ def query_parts(
             not search
             or search.casefold()
             in " ".join((e.part_id, e.mpn, e.manufacturer, e.category, e.package_name)).casefold()
+            or any(search.casefold() in a.casefold() for a in _read_bundle(catalog_path, e).aliases)
         )
         and (not category or e.category.casefold() == category.casefold())
         and (not verdict or e.overall_verdict == verdict.upper())
@@ -101,12 +109,24 @@ def query_parts(
 
 def get_part_bundle(catalog_path: str | Path, part_id: str) -> PartBundle:
     entries = load_catalog(catalog_path).entries
-    matches = [e for e in entries if e.part_id == part_id] or [
-        e for e in entries if e.mpn.casefold() == part_id.casefold()
+    key = part_id.casefold()
+    for entry in entries:
+        if entry.part_id.casefold() == key:
+            return _read_bundle(catalog_path, entry)
+    matches = [
+        entry
+        for entry in entries
+        if any(alias.casefold() == key for alias in _read_bundle(catalog_path, entry).aliases)
     ]
+    if not matches:
+        matches = [entry for entry in entries if entry.mpn.casefold() == key]
     if len(matches) != 1:
         raise KeyError(f"Expected one match for {part_id}, found {len(matches)}")
-    entry = matches[0]
+    return _read_bundle(catalog_path, matches[0])
+
+
+def _read_bundle(catalog_path, entry):
+    """Return the full checked pin map, notes, aliases and directional IBIS resistances."""
     root = _manifest(catalog_path).resolve().parent
     target = (root / entry.bundle_relpath).resolve()
     if not target.is_relative_to(root):
