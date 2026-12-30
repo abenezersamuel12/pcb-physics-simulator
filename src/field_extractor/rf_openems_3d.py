@@ -553,6 +553,7 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
         port_id=p.port_id,
         observable_key=f"rf:{p.port_id}",
         fidelity_mode=mode,
+        executed_fidelity_mode=mode,
         solver_backend="openEMS 0.0.35",
         fixed_timestep_cap=p.max_timesteps,
         shunt_dc_short_allowed=allowed,

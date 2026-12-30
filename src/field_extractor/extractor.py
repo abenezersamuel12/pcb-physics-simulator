@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 import math
-import platform
 
 import shapely as sh
 
@@ -28,15 +27,14 @@ from schemas.field_model import (
     RfExtraction,
     SiLineExtraction,
 )
-from schemas.tokens import DcConductanceModel, Deterministic3DFieldModel, QualifiedFieldModel
 from . import pdn_palace_3d, roi_crop, thermal_2d
 from .dc_2d import Superposition, heat_cells, solve_rail, solve_rail_group
-from .gmsh_mesher import backend
+from .gmsh_mesher import GMSH_LOCKS, backend
 from .pdn_palace_3d import extract_pdn_ports
 from .rf_openems_3d import extract_rf_ports
 from .si_2d_tem import extract_si_lines
 from .thermal_2d import extract_thermal_2d
-from .thermal_elmer_3d import extract_thermal_elmer_3d
+from .thermal_elmer_3d import ELMER_BACKEND, extract_thermal_elmer_3d
 
 
 class _Connectivity:
@@ -75,6 +73,7 @@ def _skip(item, mode, connectivity):
         skip_reason=SkipReason.SKIPPED_BY_CONNECTIVITY_FAILURE,
         solver_backend="skipped_connectivity",
         fidelity_mode=mode,
+        executed_fidelity_mode=mode,
     )
     if isinstance(item, SiRouteContract):
         if item.net_id not in blocked and item.companion_net_id not in blocked:
@@ -165,7 +164,7 @@ def _copper_loss_estimate(board, canonical, port, notes):
     return resistance
 
 
-def _bare_peak(port, resistance, inductance, capacitance):
+def bare_pdn_peak_ohm(port, resistance, inductance, capacitance):
     """Maximum of |(R + jwL) / (1 - w²LC + jwRC)| over the requested band."""
     # The stationary point in x = w²LC satisfies (x + q)² = 1 + 2q.
     q = resistance**2 * capacitance / inductance
@@ -203,7 +202,7 @@ def _pdn_handoff(board, canonical, port, row, rails):
     if bounds and bounds.unit == "%":
         if not row.l_loop_h or not row.c_diff_f:
             raise AssumptionViolation(HypothesisId.H10, "Missing Palace L or C")
-        peak = _bare_peak(port, resistance, row.l_loop_h, row.c_diff_f)
+        peak = bare_pdn_peak_ohm(port, resistance, row.l_loop_h, row.c_diff_f)
         notes.append(f"Palace bounds {bounds.model_dump_json()} scaled by bare in-band peak {peak:.12g} ohm.")
         bounds = ErrorDecomposition(
             unit="ohm",
@@ -347,6 +346,14 @@ def extract_fields(
         or any(not isinstance(mode, FidelityMode) for mode in overrides.values())
     ):
         raise AssumptionViolation(HypothesisId.H06, "Invalid fidelity mode or domain")
+    for domain in ("dc", "si"):
+        mode = overrides.get(domain, FidelityMode.TWO_D_ONLY)
+        if mode != FidelityMode.TWO_D_ONLY:
+            raise AssumptionViolation(
+                HypothesisId.H06,
+                f"Unsupported 3D fidelity override for {domain}: {mode.value}; 2d_only is required",
+            )
+    thermal_2d.validate_thermal_inputs(board)
     if coupled_state is not None and coupled_state.board_id != board.board_id:
         raise AssumptionViolation(HypothesisId.H04, "Coupled state belongs to another board")
 
@@ -396,7 +403,8 @@ def extract_fields(
             load_current_a=rail.load_current_ua * 1e-6,
             barrel_only=barrel_only,
             via_polygon_sides=via_polygon_sides,
-            fidelity_mode=_mode("dc"),
+            fidelity_mode=FidelityMode.TWO_D_ONLY,
+            executed_fidelity_mode=FidelityMode.TWO_D_ONLY,
         )
         if (
             status.verdict == Verdict.FAILED
@@ -450,7 +458,7 @@ def extract_fields(
     skipped = sum(r.verdict == Verdict.SKIPPED for r in rows)
     thermal = _thermal(board, canonical, _mode("thermal"), coupled_state, rows, superposed)
     connectivity = _Connectivity(board, canonical, build_facts.connectivity)
-    si = _dispatch(board, canonical, "si_routes", _mode("si"), extract_si_lines, connectivity)
+    si = _dispatch(board, canonical, "si_routes", FidelityMode.TWO_D_ONLY, extract_si_lines, connectivity)
     pdn = _dispatch(board, canonical, "pdn_ports", _mode("pi"), extract_pdn_ports, connectivity)
     pdn = [
         _pdn_handoff(board, canonical, port, row, rows)
@@ -458,19 +466,18 @@ def extract_fields(
     ]
     rf = _dispatch(board, canonical, "rf_ports", _mode("rf"), extract_rf_ports, connectivity)
     thermal_rows = [thermal] if thermal is not None else []
-    token_3d = None
-    if any(
-        row.verdict == Verdict.VERIFIED and row.fidelity_mode != FidelityMode.TWO_D_ONLY
-        for row in [*thermal_rows, *pdn, *rf]
-    ):
-        # Only Palace reports a percentage. Elmer and openEMS report K and |S| respectively.
-        max_conv = max((r.convergence_delta_pct for r in pdn if r.verdict == Verdict.VERIFIED), default=0.0)
-        token_3d = Deterministic3DFieldModel(platform_arch=platform.machine(), convergence_delta_pct=max_conv)
     verdict = _overall([*rows, *thermal_rows, *si, *pdn, *rf])
     kcl = max((r.kcl_residual or 0.0 for r in rows), default=0.0)
     solved = any(r.adaptive_passes for r in rows)
+    mesher = backend() if solved else "unused"
+    gmsh_3d = (thermal is not None and thermal.solver_backend == ELMER_BACKEND) or any(
+        row.solver_backend == pdn_palace_3d.PALACE_BACKEND for row in pdn
+    )
+    used_gmsh = mesher in ("gmsh", "gmsh_2d") or gmsh_3d
     diagnostics = ExtractionDiagnostics(
-        mesher_backend=backend() if solved else "unused",
+        mesher_backend="gmsh_3d" if gmsh_3d and not solved else mesher,
+        gmsh_random_seed=GMSH_LOCKS["Mesh.RandomSeed"] if used_gmsh else None,
+        gmsh_num_threads=GMSH_LOCKS["General.NumThreads"] if used_gmsh else None,
         total_mesh_elements=total_elements,
         max_kcl_residual=kcl,
         max_joule_residual=max((r.joule_residual or 0.0 for r in rows), default=0.0),
@@ -482,17 +489,11 @@ def extract_fields(
         board_id=board.board_id,
         board_ir_sha256=canonical.board_ir_sha256,
         fidelity_mode=fidelity_mode,
-        field_token=QualifiedFieldModel(fidelity_mode=fidelity_mode.value),
-        field_3d_token=token_3d,
+        requested_fidelity_mode=fidelity_mode,
         thermal_field=thermal,
         si_lines=si,
         pdn_ports=pdn,
         rf_ports=rf,
-        dc_token=DcConductanceModel(
-            barrel_only=barrel_only, via_polygon_sides=via_polygon_sides, max_kcl_residual=kcl
-        )
-        if solved
-        else None,
         dc_rails=rows,
         superposed_via_currents=sorted(total.vias, key=lambda v: v.drill_id),
         superposed_rail_voltage_drops_v=dict(total.drops),

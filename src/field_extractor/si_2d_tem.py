@@ -429,7 +429,7 @@ def _reference(board, canonical, signal, paths, nets):
     return h * 1e-9, other[0] * 1e-9 if other else None, d, discontinuous
 
 
-def _extract(board, canonical, route, mode):
+def _extract(board, canonical, route):
     signal = next(
         (
             layer
@@ -501,7 +501,8 @@ def _extract(board, canonical, route, mode):
         net_id=route.net_id,
         companion_net_id=route.companion_net_id,
         verdict=Verdict.INCONCLUSIVE if broken else Verdict.VERIFIED,
-        fidelity_mode=mode,
+        fidelity_mode=FidelityMode.TWO_D_ONLY,
+        executed_fidelity_mode=FidelityMode.TWO_D_ONLY,
         solver_backend="scikit-fem quasi-TEM",
         z0_ohm=z,
         z_odd_ohm=section.z_odd_ohm,
@@ -531,4 +532,4 @@ def _extract(board, canonical, route, mode):
 
 
 def extract_si_lines(board, canonical, *, fidelity_mode=FidelityMode.TWO_D_ONLY) -> list[SiLineExtraction]:
-    return [_extract(board, canonical, r, fidelity_mode) for r in board.contract.si_routes]
+    return [_extract(board, canonical, r) for r in board.contract.si_routes]

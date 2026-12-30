@@ -13,7 +13,6 @@ from field_extractor import roi_crop as roi
 from scipy.constants import epsilon_0
 
 from schemas import board_ir as ir, canonical_board as cb
-from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken
 from schemas.errors import (
     AssumptionViolation,
     CandidateViolation,
@@ -230,8 +229,6 @@ def coupon(*, gap=False, pair=False, overetch=0, loss=0, rf=False, line=False, d
         board_id="coupon",
         board_ir_sha256=sha,
         stackup=stack,
-        input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
-        metal_token=CanonicalMetalBoard(board_sha256=sha),
         exact_fab_view=cb.ExactFabView(outline=outline, post_drill_copper=regions),
         topology=cb.PhysicalTopologyGraph(
             resolved_terminals=pads,
@@ -329,17 +326,14 @@ def test_roundrect_footprint_matches_fab_dfm_and_thermal(radius):
     footprint = roi.pad_footprint(pad)
     assert footprint.equals(roi.polygon(pad_polygon(pad)))
     assert footprint.equals(pad_geometry(pad))
-    # Thermal uses 16 facets per quadrant vs. 10 on fab copper. Bound the
-    # difference by the coarser chord's sagitta plus 1 nm for grid snapping.
     thermal = scale(thermal_2d._pad(pad), MM, MM, origin=(0, 0))
-    effective_radius = min(pad.width_nm, pad.height_nm) / 4 if radius is None else radius
-    assert footprint.hausdorff_distance(thermal) <= effective_radius * (1 - math.cos(math.pi / 40)) + 1
+    assert footprint.equals_exact(thermal, tolerance=1e-6)
 
 
 def test_roundrect_footprint_rejects_oversize_radius():
     template = coupon()[0].components[0].pads[0]
     pad = template.model_copy(update=dict(shape="roundrect", corner_radius_nm=500_001))
-    with pytest.raises(AssumptionViolation):
+    with pytest.raises(CandidateViolation, match="corner_radius_nm"):
         roi.pad_footprint(pad)
 
 
@@ -382,6 +376,7 @@ def test_plane_and_pair():
 def test_planes_and_via_mutual():
     b, k = coupon()
     (r,) = pdn.extract_pdn_ports(b, k, fidelity_mode=TWO)
+    assert r.fidelity_mode == r.executed_fidelity_mode == TWO
     assert r.port_decap_ids == r.plane_r_matrix_ohm == r.plane_l_matrix_h == []
     assert r.c_diff_f == pytest.approx(epsilon_0 * 4.3 * 4e-6 / 0.0002, abs=1e-19)
     assert r.l_loop_h > 0 and r.r_dc_ohm > 0 and r.impedance_error_bounds.e_dimensional >= 40
@@ -438,6 +433,7 @@ def test_short_and_skip():
     b, k = coupon(rf=True)
     k.topology.cross_net_shorts.append(cb.NetShortPair(net_a_id=1, net_b_id=2))
     (r,) = rf.extract_rf_ports(b, k, fidelity_mode=TWO)
+    assert r.fidelity_mode == r.executed_fidelity_mode == TWO
     assert (
         r.verdict == Verdict.SKIPPED and r.skip_reason == SkipReason.FIDELITY_MODE_EXCLUDED and not r.s11_db
     )
@@ -608,6 +604,7 @@ def test_palace_adaptive_refinement(monkeypatch, tmp_path, converges_at, driftin
     else:
         (result,) = pdn.extract_pdn_ports(*coupon())
         assert result.convergence_delta_pct == 0
+        assert result.fidelity_mode == result.executed_fidelity_mode == FidelityMode.TWO_D_PLUS_3D_ROI
 
     count = converges_at or 5
     orders = [1, 2, 2, 2, 2][:count]
@@ -622,13 +619,7 @@ def revised_coupon(board, canonical):
     """Rebind the synthetic geometry to the serialized board after a fixture edit."""
     raw = ir.dumps_canonical_board_ir(board)
     sha = hashlib.sha256(raw).hexdigest()
-    return board, canonical.model_copy(
-        update=dict(
-            board_ir_sha256=sha,
-            input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
-            metal_token=CanonicalMetalBoard(board_sha256=sha),
-        )
-    )
+    return board, canonical.model_copy(update={"board_ir_sha256": sha})
 
 
 def elongated(length):

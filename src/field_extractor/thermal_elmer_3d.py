@@ -31,7 +31,9 @@ from schemas.errors import (
     InfraViolationCode,
 )
 from schemas.field_model import ThermalFieldExtraction
+from .gmsh_mesher import GMSH_LOCKS
 from .thermal_2d import (
+    validate_thermal_inputs,
     _temperature_cells,
     _film_h,
     SIGMA,
@@ -43,12 +45,12 @@ from .thermal_2d import (
     _sheet_weights,
 )
 
+ELMER_BACKEND = "elmer_3d_conformal"
 _MAX_TETS = 1_200_000
 _LOCK = threading.Lock()
 _OPTIONS = {
-    "General.NumThreads": 1,
+    **GMSH_LOCKS,
     "General.Terminal": 0,
-    "Mesh.RandomSeed": 1,
     "Mesh.RandomFactor": 1e-9,
     "Mesh.Algorithm": 6,
     "Mesh.ElementOrder": 1,
@@ -506,6 +508,7 @@ def extract_thermal_elmer_3d(
     crop_box=None,
     elmer_bin="ElmerSolver",
 ) -> ThermalFieldExtraction:
+    validate_thermal_inputs(board)
     binary = shutil.which(elmer_bin)
     if not binary:
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, "ElmerSolver binary unavailable")
@@ -522,9 +525,9 @@ def extract_thermal_elmer_3d(
     )
     return _result(
         d,
-        fidelity_mode,
+        fidelity_mode if crop_box is not None else FidelityMode.FULL_3D,
         crop_box,
-        "elmer_3d_conformal",
+        ELMER_BACKEND,
         peak,
         mean,
         out,

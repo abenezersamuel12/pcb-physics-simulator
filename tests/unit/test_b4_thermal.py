@@ -15,7 +15,6 @@ from field_extractor import thermal_2d as th
 from schemas import board_ir as ir, canonical_board as cb
 from schemas.errors import AssumptionViolation, FidelityMode, InfraViolation, CandidateViolation
 from schemas.field_model import CropBoxNm, SpatialHeatCell
-from schemas.tokens import CanonicalMetalBoard, StrictBoardIRToken
 
 MM = 1_000_000
 
@@ -160,8 +159,6 @@ def case(
     canonical = cb.CanonicalBoard(
         board_id=board.board_id,
         board_ir_sha256=sha,
-        input_token=StrictBoardIRToken(canonical_sha256=sha, byte_length=len(raw)),
-        metal_token=CanonicalMetalBoard(board_sha256=sha),
         stackup=stack,
         exact_fab_view=cb.ExactFabView(outline=board.outline, post_drill_copper=sheets),
         topology=cb.PhysicalTopologyGraph(cw_h1_witness=witness),
@@ -477,7 +474,7 @@ def test_far_via_area_conserved():
 
 def compiled_case(planes=2, *, blind=False, hole=None, bc=None, power=0.1, antipad=False):
     """Exercise B2 with physical drill cuts, two ICs and a single-net DC path."""
-    from geometry_compiler.compiler import compile_board
+    from geometry_compiler.compiler import compile_board_bytes
 
     board, _ = case(bc or cold(), pads=((1, 4, 2, 6),), power=power)
     top = 2 * planes - 1
@@ -584,9 +581,7 @@ def compiled_case(planes=2, *, blind=False, hole=None, bc=None, power=0.1, antip
             contract=ir.SchematicAndTerminalContract(terminals=terminals, dc_rails=[rail]),
         )
     )
-    raw = ir.dumps_canonical_board_ir(board)
-    token = StrictBoardIRToken(canonical_sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
-    return board, compile_board(board, token)
+    return compile_board_bytes(ir.dumps_canonical_board_ir(board))
 
 
 @pytest.mark.parametrize("planes", [2, 4])
@@ -813,7 +808,7 @@ def test_large_unpowered_tim_plate():
 
 
 def test_compiled_pth_rim_contact():
-    from geometry_compiler.compiler import compile_board
+    from geometry_compiler.compiler import compile_board_bytes
 
     board, _ = case(cold(), pads=((3.5, 3.5, 6.5, 6.5),))
     component = board.components[0]
@@ -844,9 +839,7 @@ def test_compiled_pth_rim_contact():
             copper=cuts,
         )
     )
-    raw = ir.dumps_canonical_board_ir(board)
-    token = StrictBoardIRToken(canonical_sha256=hashlib.sha256(raw).hexdigest(), byte_length=len(raw))
-    canonical = compile_board(board, token)
+    board, canonical = compile_board_bytes(ir.dumps_canonical_board_ir(board))
     d = th._domain(board, canonical)
     corner = sh.Point(5.972, 5.064)
     assert d.contacts[0].shape.covers(corner)
@@ -913,7 +906,10 @@ def test_pad_corner_radius():
     pad = case()[0].components[0].pads[0]
     for radius in (0, 1, 3):
         rounded = pad.model_copy(update=dict(shape="roundrect", corner_radius_nm=radius * MM))
-        assert th._pad(rounded).area == pytest.approx(100 - (4 - math.pi) * radius**2, rel=1e-3)
+        # Four 10-segment corners form a regular 40-gon. Allow 1 nm of
+        # coordinate rounding along the original 40 mm perimeter.
+        corner_area = 20 * math.sin(math.tau / 40) * radius**2
+        assert th._pad(rounded).area == pytest.approx(100 - 4 * radius**2 + corner_area, abs=40 / MM)
 
 
 @pytest.mark.parametrize("mode", ["natural_churchill_chu", "forced_flat_plate"])
@@ -969,3 +965,27 @@ def test_elmer_spatial_output_reorders_nodes_and_checks_peak(tmp_path):
     assert min(c.temp_k for c in cells if c.layer_id == 3) > max(c.temp_k for c in cells if c.layer_id == 1)
     with pytest.raises(AssumptionViolation, match="nodal temperatures"):
         el._spatial(tmp_path, mesh, d, 350.0)
+
+
+@pytest.mark.parametrize("solver", [th.extract_thermal_2d, el.extract_thermal_elmer_3d])
+@pytest.mark.parametrize("field", ["thermal_capacitance_uj_per_k", "ambient_max_temp_mk"])
+def test_unsupported_thermal_inputs_fail_before_solver_discovery(solver, field):
+    board, canonical = case(cold())
+    if field == "ambient_max_temp_mk":
+        board = board.model_copy(update={"thermal_boundary": cold(ambient_max_temp_mk=320000)})
+    else:
+        board.components[0] = board.components[0].model_copy(update={field: 1000})
+    with pytest.raises(AssumptionViolation, match=f"H-11.*{field}"):
+        solver(board, canonical)
+
+
+def test_nc_pad_excluded_from_thermal_flags_fallback_and_explicit_group():
+    board, canonical = case(cold(), pads=((1, 1, 2, 2), (5, 5, 6, 6)))
+    comp = board.components[0]
+    live, nc = comp.pads
+    comp.pads[1] = nc.model_copy(update=dict(is_nc=True, is_thermal_pad=True, logical_pin_group_id=2))
+    assert th.resolve_pad_group(board, comp) == [live]
+    (contact,) = th._domain(board, canonical).contacts
+    assert contact.shape.equals(th._pad(live))
+    with pytest.raises(AssumptionViolation, match="H-11.*unresolved thermal pad group"):
+        th.resolve_pad_group(board, comp.model_copy(update=dict(thermal_pad_group_id=2)))
