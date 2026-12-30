@@ -1655,3 +1655,64 @@ def test_chained_npth_slots_keep_one_nm_clearance_open():
     assert len(c.topology.components) == 2
     assert c.solver_views.dc_view.witness.passed is True
 
+
+
+@pytest.mark.parametrize(
+    ("count", "pitch", "digest"),
+    [
+        (6, 300_000, "d785f283cba6da229d63d37d0feffbed495b22b78c0c7108237200baf58dfed0"),
+        (18, 300_000, "948989708685828cc1581a0db21a5bcb5e8d439db389014f86dced0cd00f3130"),
+        (34, 205_000, "fc0e4a28e07a3c5ded57bdc31b8e53dd1a7ff256535a5dacde0d00c18e4ef24f"),
+    ],
+)
+def test_hatch_wire_and_independent_loops(count, pitch, digest):
+    # Whole CanonicalBoard reference from 368b4eec, including every cut corner and DC facet.
+    copper = []
+    end = MM + (count - 1) * pitch
+    for layer in (1, 3):
+        for i in range(count):
+            z = MM + i * pitch
+            copper.append(track(len(copper) + 1, (MM, z), (end, z), layer))
+            copper.append(track(len(copper) + 1, (z, MM), (z, end), layer))
+    via = drill(center=p(MM + 3 * pitch, MM + 3 * pitch), drill_diameter_nm=120_000, pad_diameter_nm=200_000)
+    result = compile_fixture(copper, [via])
+    holes = (count - 1) ** 2
+    fab = result.exact_fab_view
+    assert [len(r.polygons[0].holes) for r in fab.pre_drill_copper] == [holes, holes]
+    assert [len(r.polygons[0].holes) for r in fab.post_drill_copper] == [holes + 1, holes + 1]
+    cw = result.topology.cw_h1_witness
+    assert cw.grid_resolution_nm == 1 and cw.independent_graph_matches
+    assert (cw.betti_0_components, cw.betti_1_loops) == (1, 2 * (holes + 1))
+    assert result.solver_views.dc_view.witness.passed
+    assert sha256(result.model_dump_json().encode()).hexdigest() == digest
+    # A consumer mutating one view's ring must never change another view.
+    before = fab.pre_drill_copper[0].polygons[0]
+    after = fab.post_drill_copper[0].polygons[0]
+    ring = next(r for r in after.holes if r == before.holes[0])
+    ring.clear()
+    assert before.holes[0]
+
+
+def test_packed_track_preserves_wide_area_and_mixed_path_order():
+    origin = 2**49
+    stroke = track(1, (origin + 2_000_000_000_000, -origin), (origin, -origin))
+    stroke = stroke.model_copy(update={"width_nm": 20_000_000})
+    (ordinary,) = primitive_polygons(stroke)
+    (packed,) = primitive_polygons(stroke, compact=True)
+    assert isinstance(packed, clip.PackedPath)
+    assert clip.polygon_area_nm2(ordinary) > 2**63
+    assert geometry(packed).equals_exact(geometry(ordinary), 0)
+    cut = IntPolygonNm(exterior=rect(origin, -origin - MM, origin + MM, -origin + MM))
+    assert clip.clipper2_union([packed, cut]) == clip.clipper2_union([cut, ordinary])
+    assert clip.clipper2_difference([packed], [cut]) == clip.clipper2_difference([ordinary], [cut])
+
+
+def test_dense_hatch_overlap_requires_common_interior():
+    from geometry_compiler.lowerer import interiors_overlap
+
+    holes = [list(sh.box(x, 1, x + 1, 2).exterior.coords) for x in range(1, 200, 2)]
+    sheet = sh.Polygon(sh.box(0, 0, 201, 3).exterior, holes)
+    assert not interiors_overlap(sheet, sh.box(1, 1, 2, 2))
+    assert not interiors_overlap(sheet, sh.box(201, 0, 202, 3))
+    assert interiors_overlap(sheet, sh.box(200, 0, 202, 1))
+    assert interiors_overlap(sheet, sheet)

@@ -13,6 +13,7 @@ from functools import lru_cache
 from itertools import chain
 from pathlib import Path
 
+import numpy as np
 from pydantic import TypeAdapter
 from shapely import Polygon, make_valid
 
@@ -100,7 +101,15 @@ def compile_cache():
     return _session.get()
 
 
-def materialize(coords, hole=False):
+def _orient(coords, hole):
+    # Keep products and their sum in Python integers, even for packed strokes.
+    area = sum(x * v - y * u for (x, y), (u, v) in zip(coords, coords[1:] + coords[:1]))
+    if not area:
+        raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Zero-area path")
+    return coords[:1] + coords[:0:-1] if (area < 0) != hole else coords
+
+
+def materialize(coords, hole=False, reference=None):
     """Orient a native int64 path before allocating any schema objects."""
     if len(coords) < 3:
         raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Degenerate path")
@@ -109,15 +118,22 @@ def materialize(coords, hole=False):
     cache = _session.get() if len(coords) <= _MAX_RING_VERTICES else None
     if cache is not None and (points := cache.get((coords, hole))) is not None:
         return list(points)
-    area = sum(x * v - y * u for (x, y), (u, v) in zip(coords, coords[1:] + coords[:1]))
-    if not area:
-        raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Zero-area path")
-    if (area < 0) != hole:
-        coords = coords[:1] + coords[:0:-1]
+    coords = _orient(coords, hole)
     if cache is not None and (points := cache.get((coords, hole))) is not None:
         return list(points)
-    # Pydantic's compiled bulk validator avoids a Python __init__ per point.
-    points = _points.validate_python([{"x_nm": x, "y_nm": y} for x, y in coords])
+    if reference is not None:
+        # Bores can change just a few vertices of a very long boundary.
+        # Share only frozen points with identical integer coordinates.
+        points = list(map(reference.get, coords))
+        missing = [i for i, p in enumerate(points) if p is None]
+        if not missing:
+            return points
+        new = _points.validate_python([{"x_nm": coords[i][0], "y_nm": coords[i][1]} for i in missing])
+        for i, p in zip(missing, new, strict=True):
+            points[i] = p
+    else:
+        # Pydantic's compiled bulk validator avoids a Python __init__ per point.
+        points = _points.validate_python([{"x_nm": x, "y_nm": y} for x, y in coords])
     # Reserve space for both orientations. Existing entries stay usable when full.
     if cache is not None and cache.ring_entries + 2 <= _MAX_RING_ENTRIES:
         cache[coords, hole] = points
@@ -163,8 +179,42 @@ def _pack(paths):
     return _pack_xy([_key(p) for p in paths])
 
 
+class PackedPath:
+    """One validated, canonical CCW stroke. Only temporary inputs use this representation."""
+
+    __slots__ = ("values",)
+
+    def __init__(self, coords):
+        self.values = _flat(coords)
+
+    def __len__(self):
+        return len(self.values) // 2
+
+    def polygon(self):
+        return Polygon(np.frombuffer(self.values, dtype=np.int64).reshape(-1, 2))
+
+
+def _flat(path):
+    if isinstance(path, PackedPath):
+        return path.values
+    values = array("q")
+    for x, y in path:
+        if max(abs(x), abs(y)) >= 1 << 61:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA, "Coordinate outside Clipper2 safe range"
+            )
+        values.append(x)
+        values.append(y)
+    return values
+
+
 def _pack_xy(paths):
     lengths = (_I * len(paths))(*(len(p) for p in paths))
+    if any(isinstance(p, PackedPath) for p in paths):
+        values = array("q")
+        for path in paths:
+            values.extend(_flat(path))
+        return len(paths), lengths, (_L * len(values)).from_buffer(values)
     values = list(chain.from_iterable(chain.from_iterable(paths)))
     if any(abs(v) >= 1 << 61 for v in values):
         raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Coordinate outside Clipper2 safe range")
@@ -209,12 +259,28 @@ def _simple_parts(poly):
     return parts
 
 
-def _read(lib, fn, *args):
+def _read(lib, fn, *args, compact=False, reference=None):
     length = _L()
     ptr = fn(*args, C.byref(length))
     try:
         if not ptr or length.value < 1:
             raise InfraViolation(InfraViolationCode.IV_OUTAGE, "Clipper2 returned no result")
+        # A single simple exterior needs no schema objects until it survives
+        # the Boolean. Pinches, holes and split outputs take the usual path.
+        if (
+            compact
+            and length.value >= 9
+            and ptr[0] == 1
+            and 3 + 2 * ptr[1] == length.value
+            and ptr[length.value - 1] == 0
+        ):
+            values = iter(ptr[2 : length.value - 1])
+            coords = tuple(zip(values, values))
+            start = coords.index(min(coords))
+            coords = _orient(coords[start:] + coords[:start], False)
+            x0, y0 = coords[0]
+            if Polygon([(x - x0, y - y0) for x, y in coords]).is_valid:
+                return [PackedPath(coords)]
         data = iter(ptr[: length.value])
 
         def count():
@@ -224,7 +290,7 @@ def _read(lib, fn, *args):
             return n
 
         def path(hole=False):
-            return materialize(tuple((next(data), next(data)) for _ in range(count())), hole)
+            return materialize(tuple((next(data), next(data)) for _ in range(count())), hole, reference)
 
         polygons = []
         for _ in range(count()):
@@ -255,7 +321,7 @@ def _fits_boolean_output(polygons):
     return True
 
 
-def _boolean(op, subjects, clips=()):
+def _boolean(op, subjects, clips=(), reference=None):
     lib = _library(os.getenv("CLIPPER2_LIB_PATH"))
     cache = _session.get()
 
@@ -270,11 +336,14 @@ def _boolean(op, subjects, clips=()):
         out = []
         for p in polys:
             # Generated disc templates are already CCW and canonical.
-            if isinstance(p, tuple):
+            if isinstance(p, (tuple, PackedPath)):
                 out.append(p)
                 continue
             out.append(oriented(p.exterior, False))
             out.extend(oriented(h, True) for h in p.holes)
+        # Flattening pairs preserves signed numeric lexicographic order.
+        if any(isinstance(path, PackedPath) for path in out):
+            return tuple(sorted(out, key=_flat))
         return tuple(sorted(out))
 
     def _copy_polygons(polys):
@@ -288,13 +357,16 @@ def _boolean(op, subjects, clips=()):
     key = None
     if (
         cache is not None
+        and not any(isinstance(p, PackedPath) for p in chain(left, right))
         and 32 < len(left) + len(right) <= _MAX_BOOLEAN_RINGS
         and sum(map(len, chain(left, right))) <= _MAX_BOOLEAN_VERTICES
     ):
         key = ("boolean", op, left, right)
         if (cached := cache.get(key)) is not None:
             return _copy_polygons(cached)
-    result = _read(lib, lib.clipper2_boolean_polytree64, op, 0, *_pack_xy(left), *_pack_xy(right))
+    result = _read(
+        lib, lib.clipper2_boolean_polytree64, op, 0, *_pack_xy(left), *_pack_xy(right), reference=reference
+    )
     if key is not None and cache.boolean_entries < _MAX_BOOLEAN_ENTRIES and _fits_boolean_output(result):
         cache[key] = result
         cache.boolean_entries += 1
@@ -306,8 +378,14 @@ def clipper2_union(polygons: list[IntPolygonNm]) -> list[IntPolygonNm]:
     return _boolean(0, polygons)
 
 
-def clipper2_difference(subjects: list[IntPolygonNm], clips: list[IntPolygonNm]) -> list[IntPolygonNm]:
-    return _boolean(1, subjects, clips)
+def clipper2_difference(subjects, clips, *, pre_drill=()) -> list[IntPolygonNm]:
+    # Bound the point index to one region, even after the ring cache fills.
+    reference = None
+    if pre_drill:
+        reference = {
+            (p.x_nm, p.y_nm): p for poly in pre_drill for ring in (poly.exterior, *poly.holes) for p in ring
+        }
+    return _boolean(1, subjects, clips, reference)
 
 
 def clipper2_intersection(subjects: list[IntPolygonNm], clips: list[IntPolygonNm]) -> list[IntPolygonNm]:
@@ -321,7 +399,8 @@ def clipper2_inflate_paths(
     end_type: int = 1,
     join_type: int = 0,
     arc_tolerance_nm: float = 50.0,
-) -> list[IntPolygonNm]:
+    compact: bool = False,
+) -> list[IntPolygonNm | PackedPath]:
     lib = _library(os.getenv("CLIPPER2_LIB_PATH"))
     if (
         type(delta_nm) is not int
@@ -333,5 +412,12 @@ def clipper2_inflate_paths(
     ):
         raise CandidateViolation(CandidateViolationCode.CV_SCHEMA, "Invalid Clipper2 offset parameters")
     return _read(
-        lib, lib.clipper2_inflate_polytree64, *_pack(paths), delta_nm, join_type, end_type, arc_tolerance_nm
+        lib,
+        lib.clipper2_inflate_polytree64,
+        *_pack(paths),
+        delta_nm,
+        join_type,
+        end_type,
+        arc_tolerance_nm,
+        compact=compact,
     )
