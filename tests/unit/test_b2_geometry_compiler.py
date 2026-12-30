@@ -17,13 +17,16 @@ from geometry_compiler import clipper2_bridge as clip
 from geometry_compiler import topology_witness as topology
 from geometry_compiler.compiler import compile_board, compile_board_bytes, decode_board_ir
 from geometry_compiler.lowerer import (
+    _region,
     barrel,
     bore,
+    disc,
     drill_path,
     geometry,
     lower_board,
     pad_polygon,
     primitive_polygons,
+    pth_contacts,
 )
 from schemas.board_ir import BoardIR, CopperPrimitive, DrillHole, PadSpec, PointNm, dumps_canonical_board_ir
 from schemas.canonical_board import IntPolygonNm
@@ -217,6 +220,99 @@ def test_pth_closed_set_before_cut(gap):
     assert not fab.post_drill_copper[-1].polygons
     assert all(h.min_distance_nm == 0 and h.drill_outer_radius_nm == 150000 for h in fab.pre_drill_pth_shorts)
     assert canonical.topology.cross_net_shorts == canonical.topology.cw_h1_witness.cross_net_short_pairs
+
+
+def perforated_plane():
+    # 18,000 exterior vertices plus 500 rectangular anti-pads on a 220 µm grid.
+    outer = disc(p(5 * MM, 4 * MM), 3_800_000, 18_000).exterior
+    holes, drills = [], []
+    for i in range(500):
+        x = 5 * MM + (i % 25 - 12) * 220_000
+        y = 4 * MM + (i // 25 - 10) * 220_000
+        holes.append(rect(x - 90_000, y - 90_000, x + 90_000, y + 90_000)[::-1])
+        drills.append(drill(drill_id=i + 1, center=p(x, y), drill_diameter_nm=100_000, pad_diameter_nm=0))
+    plane = IntPolygonNm(exterior=outer, holes=holes)
+    return fixture(drills=drills), _region(1, (1, 2), [plane])
+
+
+def test_pth_large_plane_nm_boundary():
+    board, region = perforated_plane()
+    # Move toward the right wall so its distance is r-1, r, r+1 nm, respectively.
+    for i, gap in enumerate((-1, 0, 1)):
+        d = board.drills[i]
+        center = p(d.center.x_nm + 40_000 - gap, d.center.y_nm)
+        board.drills[i] = d.model_copy(update={"center": center})
+    hits = pth_contacts(board, [region])
+    assert [(h.drill_id, h.layer_id, h.contacted_net_id) for h in hits] == [(1, 1, 2), (2, 1, 2)]
+
+
+def test_pth_corner_just_beyond_radius_rounds_to_tangency():
+    # sqrt(r**2 + 1) rounds to r in binary64. Only the first drill touches.
+    r = 100 * MM
+    copper = IntPolygonNm(exterior=rect(r, 1, r + MM, MM))
+    board = fixture(
+        drills=[
+            drill(drill_id=i, center=p(0, y), drill_diameter_nm=2 * r, pad_diameter_nm=0)
+            for i, y in enumerate((1, 0), 1)
+        ]
+    )
+    hits = pth_contacts(board, [_region(1, (1, 2), [copper])])
+    assert [h.drill_id for h in hits] == [1]
+
+
+def test_pth_tiny_drill_near_long_edge_false_vertex_clamp():
+    # GEOS 3.13.1 clamps the projection to B (sqrt(10) nm), but AB is only 0.9184 nm away.
+    copper = IntPolygonNm(
+        exterior=[
+            p(-4494592428115814, 3184525836263403),
+            p(4494592428115813, -3184525836263403),
+            p(4494592429115813, -3184525835263403),
+        ]
+    )
+    center = p(4494592428115810, -3184525836263402)
+    board = fixture(drills=[drill(center=center, drill_diameter_nm=2, pad_diameter_nm=0)])
+    hits = pth_contacts(board, [_region(1, (1, 2), [copper])])
+    assert [(h.drill_id, h.layer_id, h.contacted_net_id) for h in hits] == [(1, 1, 2)]
+
+
+@pytest.mark.parametrize("diameter", (1, 2, 3, 4))
+def test_pth_tiny_drill_in_copper_hole_and_at_wall(diameter):
+    copper = IntPolygonNm(exterior=rect(0, 0, 100, 100), holes=[rect(30, 30, 70, 70)[::-1]])
+    # Deep in copper, deep in the hole, then at most one radius from the left hole wall.
+    board = fixture(
+        drills=[
+            drill(drill_id=i, center=p(x, 50), drill_diameter_nm=diameter, pad_diameter_nm=0)
+            for i, x in enumerate((15, 50, 30 + diameter // 2), 1)
+        ]
+    )
+    hits = pth_contacts(board, [_region(1, (1, 2), [copper])])
+    assert [h.drill_id for h in hits] == [1, 3]
+
+
+@pytest.mark.parametrize("diameter, contact", [(9007199254642604, False), (9007199254642606, True)])
+def test_pth_near_precision_limit(diameter, contact):
+    # The first edge is 4503599627321302.03583... nm away. GEOS can round down by over 2 nm.
+    copper = IntPolygonNm(
+        exterior=[
+            p(4500295658587492, -263325927006180),
+            p(4256282100289310, -2633286170004761),
+            p(4503599627370486, -4503599627370486),
+        ]
+    )
+    board = fixture(drills=[drill(center=p(11, -107), drill_diameter_nm=diameter, pad_diameter_nm=0)])
+    hits = pth_contacts(board, [_region(1, (1, 2), [copper])])
+    assert [(h.drill_id, h.layer_id, h.contacted_net_id) for h in hits] == ([(1, 1, 2)] if contact else [])
+
+
+def test_pth_perforated_plane_performance():
+    board, region = perforated_plane()
+    assert geometry(region.polygons[0]).is_valid
+    start = perf_counter()
+    hits = pth_contacts(board, [region])
+    elapsed = perf_counter() - start
+    print(f"20,000 vertices, 500 cross-net anti-pads: pth_contacts {elapsed:.6f}s")
+    assert hits == []
+    assert elapsed < 0.5
 
 
 @pytest.mark.parametrize("sides", [8, 9, 12, 16])
