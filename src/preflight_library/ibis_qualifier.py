@@ -401,10 +401,46 @@ def _electrical(blocks):
     )
 
 
-def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -> list[IbisEndpointSpec]:
+def _select_component(names, mpn, package_name):
+    """Match one ordering code, allowing TI family wildcards and reel suffixes."""
+    if len(names) == 1 and not mpn:
+        return names[0]
+
+    def compact(value):
+        return re.sub("[^A-Z0-9]", "", value.upper())
+
+    order = compact(mpn or "")
+    # Some TI files omit SN74, and some separate the package with an underscore.
+    codes = {order, order.removeprefix("SN74")}
+    tokens = re.findall(r"[A-Z0-9]+", (package_name or "").upper())
+    matches = []
+    for name in names:
+        component = compact(name)
+        # X between digits denotes a family member, never a package wildcard.
+        pattern = re.sub(r"(?<=\d)X(?=\d)", "[0-9]", component)
+        if any(re.fullmatch(pattern + "[RT]?", code) for code in codes):
+            matches.append(name)
+        elif any(re.fullmatch(pattern, code + token) for code in codes for token in tokens):
+            matches.append(name)
+        elif len(names) == 1 and re.match(pattern, order):
+            # A single family model may omit the full ordering suffix.
+            matches.append(name)
+    if len(matches) != 1:
+        raise ValueError(f"Expected one IBIS component for {mpn!r} / {package_name!r}, got {matches}")
+    return matches[0]
+
+
+def qualify_ibis(
+    path: str | Path,
+    provenance: SourceProvenance | None = None,
+    *,
+    mpn: str | None = None,
+    package_name: str | None = None,
+) -> list[IbisEndpointSpec]:
     path = Path(path)
     raw, source = read_source(path, provenance)
     blocks = _sections(raw.decode("latin1"))
+    target = _select_component([a[0] for k, a, _ in blocks if k == "component"], mpn, package_name)
     headers = {k: a[0] for k, a, _ in blocks if a}
     filename = headers.get("file name", path.name)
     check = _check(raw, source, filename if "__ibis__" in path.name else path.name)
@@ -412,6 +448,7 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
     selectors = {}
     pins = []
     models = {}
+    model_blocks = {}
     # Differential declarations refer to [Pin] rows. Keep the two pin
     # identities, and never interpret the offset column as a model.
     signal_pins = set()
@@ -420,6 +457,8 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
     for i, (key, args, rows) in enumerate(blocks):
         if key == "component":
             component = args[0]
+        elif key in ("pin", "series pin mapping", "diff pin", "series switch groups") and component != target:
+            continue
         elif key in ("pin", "series pin mapping"):
             for row in rows:
                 if row[2].lower() in ("power", "gnd", "nc", "na"):
@@ -441,8 +480,9 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
                 (j for j in range(i + 1, len(blocks)) if blocks[j][0] in ("model", "end", "submodel")),
                 len(blocks),
             )
-            models[args[0]] = _electrical(blocks[i:end])
+            model_blocks[args[0]] = blocks[i:end]
     endpoints = []
+    passive = []
     missing_peers = {
         (part, pin)
         for part, a, b in differential
@@ -451,10 +491,13 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
     }
     for component, pin, selector, group in pins:
         for name in selectors.get(selector, [selector]):
+            if name not in models:
+                models[name] = _electrical(model_blocks[name])
             failed, electrical = models[name]
-            if (component, pin.split(":")[0]) in missing_peers or (
+            invalid_mapping = (component, pin.split(":")[0]) in missing_peers or (
                 group and (component, group) not in groups
-            ):
+            )
+            if invalid_mapping:
                 electrical = {**electrical, "vi_vt_consistency_passed": False}
             verdict = Verdict.INCONCLUSIVE
             if check["ibischk_errors"] or failed:
@@ -465,6 +508,12 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
                 and electrical["vi_vt_consistency_passed"]
             ):
                 verdict = Verdict.VERIFIED
+            if (
+                electrical["direction"] == "terminator"
+                and not invalid_mapping
+                and verdict == Verdict.INCONCLUSIVE
+            ):
+                passive.append(len(endpoints))
             endpoints.append(
                 IbisEndpointSpec(
                     ibis_provenance=source,
@@ -479,4 +528,10 @@ def qualify_ibis(path: str | Path, provenance: SourceProvenance | None = None) -
             )
     if not endpoints:
         raise ValueError(f"No mapped signal endpoints: {path}")
+    # Active VERIFIED endpoints require successful IBISCHK7 and electrical checks.
+    # Passive pins have no drive waveform. Do not fabricate a V-T measurement.
+    active = [e for e in endpoints if e.direction != "terminator"]
+    if active and all(e.verdict == Verdict.VERIFIED for e in active):
+        for i in passive:
+            endpoints[i] = endpoints[i].model_copy(update={"verdict": Verdict.VERIFIED})
     return endpoints

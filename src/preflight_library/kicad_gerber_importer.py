@@ -23,6 +23,7 @@ from schemas.tokens import PreFlightBoardToken
 from .preflight_audit import (
     MM,
     Assembly,
+    VoltageRegime,
     audit,
     circular,
     complete_layers,
@@ -436,6 +437,9 @@ def import_kicad_pcb_to_board_ir(
     *,
     voltage_domains: VoltageDomainMap | None = None,
     explicit_voltage_mv: Mapping[str, int] | None = None,
+    voltage_regime: VoltageRegime = "UNSPECIFIED",
+    selv_max_voltage_mv: int = 5_000,
+    galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
     contract: SchematicAndTerminalContract | None = None,
     board_id: str | None = None,
     fab_process_calibration: ir.FabProcessCalibration | None = None,
@@ -555,6 +559,9 @@ def import_kicad_pcb_to_board_ir(
         fab_process_calibration=fab_process_calibration,
         thermal_boundary=thermal_boundary,
         explicit_voltage_mv=explicit_voltage_mv,
+        voltage_regime=voltage_regime,
+        selv_max_voltage_mv=selv_max_voltage_mv,
+        galvanic_barriers=galvanic_barriers,
         contract=contract,
     )
 
@@ -736,6 +743,9 @@ def import_gerber_dir_to_board_ir(
     stackup: StackupSpec | None = None,
     voltage_domains: VoltageDomainMap | None = None,
     explicit_voltage_mv: Mapping[str, int] | None = None,
+    voltage_regime: VoltageRegime = "UNSPECIFIED",
+    selv_max_voltage_mv: int = 5_000,
+    galvanic_barriers: list[ir.GalvanicBarrierSpec] | None = None,
     board_id: str | None = None,
     fab_process_calibration: ir.FabProcessCalibration | None = None,
     thermal_boundary: ir.ThermalBoundarySpec | None = None,
@@ -899,4 +909,7 @@ def import_gerber_dir_to_board_ir(
         fab_process_calibration=fab_process_calibration,
         thermal_boundary=thermal_boundary,
         explicit_voltage_mv=explicit_voltage_mv,
+        voltage_regime=voltage_regime,
+        selv_max_voltage_mv=selv_max_voltage_mv,
+        galvanic_barriers=galvanic_barriers,
     )

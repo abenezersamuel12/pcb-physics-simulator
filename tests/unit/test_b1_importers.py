@@ -31,7 +31,18 @@ from preflight_library.kicad_gerber_importer import (
     import_gerber_dir_to_board_ir,
     import_kicad_pcb_to_board_ir,
 )
-from preflight_library.preflight_audit import MM, Terminals, audit, certify, fail, outline, point, stack, xy
+from preflight_library.preflight_audit import (
+    MM,
+    Terminals,
+    audit,
+    build_domains,
+    certify,
+    fail,
+    outline,
+    point,
+    stack,
+    xy,
+)
 from schemas.errors import AssumptionViolation
 from schemas.tokens import PreFlightBoardToken
 
@@ -278,6 +289,7 @@ def test_no_benchmark_dependencies_in_production():
 
 def test_l2_unrated_by_default(l2):
     assert {"VCC5V", "VCC_12_4", "GND"} <= {net.name for net in l2.nets}
+    assert l2.voltage_domains.voltage_regime == "UNSPECIFIED"
     (domain,) = l2.voltage_domains.domains
     assert domain.name == "UNRATED"
     assert domain.min_voltage_mv == domain.max_voltage_mv == domain.nominal_voltage_mv == 0
@@ -305,6 +317,67 @@ def test_l2_explicit_ratings(l2):
             assert net.is_ground == (mv == 0)
             assert net.is_power == bool(mv)
     assert build_l2_50_contract(board).voltage_domains == board.voltage_domains
+
+
+def test_easyeda_selv_keeps_explicit_rails_and_signal_flags():
+    board, token = import_easyeda_to_board_ir(
+        BOARDS / "l2_50.epro2",
+        voltage_regime="SELV_NO_BARRIER",
+        selv_max_voltage_mv=12000,
+        explicit_voltage_mv={"GND": 0, "VCC5V": 5000, "VCC_12_4": 12000},
+    )
+    check(board, token)
+    assert board.voltage_domains.voltage_regime == "SELV_NO_BARRIER"
+    domains = {d.name: d for d in board.voltage_domains.domains}
+    assert set(domains) == {"0 mV", "5000 mV", "12000 mV", "SELV_12000mV"}
+    envelope = domains["SELV_12000mV"]
+    assert not envelope.is_mains_or_hv and envelope.min_voltage_mv == 0
+    assert envelope.max_voltage_mv == envelope.nominal_voltage_mv == 12000
+    assert domains["12000 mV"].min_voltage_mv == 12000
+    assert not any(e.code == "UNRATED" for e in board.preflight_audit)
+    assert envelope.net_ids == [n.net_id for n in board.nets if not n.is_ground and not n.is_power]
+
+
+@pytest.mark.parametrize("mv", [0, -1, 60001, True, 3.5, "5000"])
+def test_invalid_selv_envelope(mv):
+    with pytest.raises(ValueError, match="selv_max_voltage_mv"):
+        build_domains([], [], voltage_regime="SELV_NO_BARRIER", selv_max_voltage_mv=mv)
+
+
+def test_kicad_selv_and_barrier_declarations(tmp_path):
+    path = tmp_path / "ratings.kicad_pcb"
+    path.write_text('(kicad_pcb(net 1 "A")(net 2 "B")(gr_rect(start 0 0)(end 1 1)(layer "Edge.Cuts")))')
+    board, _ = import_kicad_pcb_to_board_ir(path, voltage_regime="SELV_NO_BARRIER")
+    assert board.voltage_domains.voltage_regime == "SELV_NO_BARRIER"
+    (domain,) = board.voltage_domains.domains
+    assert domain.name == "SELV_5000mV" and domain.net_ids == [1, 2]
+    assert not any(e.code == "UNRATED" for e in board.preflight_audit)
+    barrier = ir.GalvanicBarrierSpec(
+        barrier_id=1,
+        domain_a_id=1,
+        domain_b_id=2,
+        min_clearance_nm=100000,
+        min_creepage_nm=200000,
+        min_dti_nm=50000,
+        working_voltage_peak_mv=24000,
+    )
+    partial, _ = import_kicad_pcb_to_board_ir(path, explicit_voltage_mv={"A": 0}, galvanic_barriers=[barrier])
+    assert partial.voltage_domains.voltage_regime == "UNSPECIFIED"
+    assert any(e.code == "UNRATED" for e in partial.preflight_audit)
+    rated, _ = import_kicad_pcb_to_board_ir(
+        path, explicit_voltage_mv={"A": 0, "B": 24000}, galvanic_barriers=[barrier]
+    )
+    assert rated.voltage_domains.voltage_regime == "BARRIER_RATED"
+    assert rated.voltage_domains.galvanic_barriers == [barrier]
+    override = rated.voltage_domains.model_copy(update={"voltage_regime": "UNSPECIFIED"})
+    assert import_kicad_pcb_to_board_ir(path, voltage_domains=override)[0] == rated
+    assert override.voltage_regime == "UNSPECIFIED"
+    with pytest.raises(ValueError, match="conflicts"):
+        import_kicad_pcb_to_board_ir(path, voltage_regime="SELV_NO_BARRIER", galvanic_barriers=[barrier])
+    with pytest.raises(ValueError, match="BARRIER_RATED"):
+        import_kicad_pcb_to_board_ir(path, voltage_regime="BARRIER_RATED")
+    with pytest.raises(ValueError, match="voltage_regime"):
+        import_kicad_pcb_to_board_ir(path, voltage_regime="TYPO")
 
 
 def test_kicad_ratings_group_by_value_and_preserve_explicit_zero(tmp_path):
@@ -365,6 +438,11 @@ def test_gerber_voltage_options_do_not_create_nets(tmp_path):
     by_name, _ = import_gerber_dir_to_board_ir(tmp_path, explicit_voltage_mv={})
     by_id, _ = import_gerber_dir_to_board_ir(tmp_path, voltage_domains=empty)
     assert default == by_name == by_id and by_id.voltage_domains == empty
+    selv, _ = import_gerber_dir_to_board_ir(
+        tmp_path, voltage_regime="SELV_NO_BARRIER", selv_max_voltage_mv=60000
+    )
+    assert selv.voltage_domains == ir.VoltageDomainMap(voltage_regime="SELV_NO_BARRIER")
+    assert not selv.nets and all(c.net_id == 0 for c in selv.copper)
     assert not by_id.nets and all(c.net_id == 0 for c in by_id.copper)
     with pytest.raises(ValueError, match="only one"):
         import_gerber_dir_to_board_ir(tmp_path, voltage_domains=empty, explicit_voltage_mv={})

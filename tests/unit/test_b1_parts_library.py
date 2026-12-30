@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import pytest
 
-from schemas.errors import InfraViolation, Verdict
+from schemas.errors import AssumptionViolation, InfraViolation, Verdict
 from preflight_library import ibis_qualifier as ibis
 from preflight_library import datasheet_b2 as b2
 from preflight_library import spice_qualifier as spice
@@ -114,7 +114,7 @@ def test_transitive_closure_and_wrong_polarity(tmp_path):
 
 def test_live_spice(bundles):
     specs = [s for b in bundles for s in b.spice_models]
-    assert len(specs) == 74
+    assert len(specs) == 75
     if not PINNED_SPICE:
         assert all(s.verdict == Verdict.INCONCLUSIVE for s in specs)
         return
@@ -126,34 +126,30 @@ def test_live_spice(bundles):
         "zener_tvs",
         "diode",
         "bjt",
+        "cm_choke",
+        "opamp",
+        "shunt_ref",
+        "ldo_reg",
     }
+    assert len(verified) == len(specs)
     assert all(
         s.security_scan_passed and s.qualification_status == "pass_behavioral" and s.behavioral_measurements
         for s in verified
     )
-    held = [s for s in specs if s.qualification_status == "syntax_only_held"]
-    assert Counter(s.behavioral_fixture for s in held) == {
+    assert Counter(s.behavioral_fixture for s in specs) == {
         "opamp": 8,
         "shunt_ref": 2,
         "ldo_reg": 2,
-        "unknown": 2,
+        "mosfet": 6,
+        "diode": 27,
+        "bjt": 8,
+        "cm_choke": 1,
+        "zener_tvs": 21,
     }
-    assert all(s.verdict == Verdict.INCONCLUSIVE and not s.behavioral_measurements for s in held)
-    for s in held:
-        if s.behavioral_fixture not in {"ldo_reg", "shunt_ref"}:
-            continue
-        target = 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
-        source = s.model_provenance
-        result = qualify_spice(
-            DATA / source.source_path,
-            source,
-            category=s.behavioral_fixture,
-            entry_symbol=s.subckt_name,
-            expected_voltage_v=target,
-            vin_v=9,
-        )
-        assert result.verdict == Verdict.VERIFIED
-        assert result.behavioral_measurements["vout_v"] == pytest.approx(target, rel=0.02)
+    for s in specs:
+        if s.behavioral_fixture in {"ldo_reg", "shunt_ref"}:
+            target = 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
+            assert s.behavioral_measurements["vout_v"] == pytest.approx(target, rel=0.02)
 
 
 def test_clamp_axis_and_load_line():
@@ -187,16 +183,34 @@ def test_live_ibis(bundles):
     assert len(eps) == len(
         {(e.ibis_provenance.sha256, e.component_name, e.pin_name, e.model_name) for e in eps}
     )
-    assert {k for k, g in groups.items() if any(e.direction == "series" for e in g)} == {
-        "FSUSB74UMX",
-        "TS3USB221RSER",
-    }
-    held = [e for e in groups["ADS1256IDBR"] if e.c_comp_f and e.c_comp_f <= 1e-18]
-    assert held and all(e.verdict != Verdict.VERIFIED for e in held)
+    assert {k for k, g in groups.items() if any(e.direction == "series" for e in g)} == {"FSUSB74UMX"}
+    # Only the sibling DRC section declares [Series Pin Mapping].
+    mux_source = groups["TS3USB221RSER"][0].ibis_provenance
+    drc = ibis.qualify_ibis(DATA / mux_source.source_path, mux_source, mpn="TS3USB221DRCR")
+    assert {e.component_name for e in drc} == {"TS3USB221_DRC"}
+    assert len([e for e in drc if e.direction == "series" and e.load_line_r_on_ohm]) == 8
+    assert all(len({e.component_name for e in group}) == 1 for group in groups.values())
+    for mpn, component in {
+        "SN74AXC1T45DCKR": "SN74AXC1T45DCK",
+        "SN74LVC1T45DCKR": "SN74LVC1T45_DCK",
+        "ADS1256IDBR": "ADS1256",
+        "ADS1115IDGSR": "ADS1X15IDGS",
+        "TS3USB221RSER": "TS3USB221_RSE",
+        "SN74LVC14ADR": "LVC14A_D",
+        "SN74LVC2G125DCUR": "LVC2G125_DCU",
+        "SN74LVC1G14DCKR": "LVC1G14_DCK",
+    }.items():
+        assert groups[mpn][0].component_name == component
+    for mpn in ("ADS1256IDBR", "ADS1115IDGSR"):
+        passive = [e for e in groups[mpn] if e.direction == "terminator"]
+        assert passive and all(e.load_line_r_on_ohm is None for e in passive)
+        if ibis.find_ibischk():
+            assert all(e.verdict == Verdict.VERIFIED for e in groups[mpn])
+            assert next(b for b in bundles if b.mpn == mpn).overall_verdict == Verdict.VERIFIED
     for mpn in ("SN74AXC1T45DCKR", "SN74LVC1T45DCKR"):
         assert len({e.model_name for e in groups[mpn] if e.direction == "io"}) >= 3
     leakage = [e for e in groups["SN74AXC1T45DCKR"] if e.model_name in {"io_0p7", "io_1p8"}]
-    assert len(leakage) == 20
+    assert len(leakage) == 4
     assert all(e.power_clamp_vcc_minus_vpin_verified and e.load_line_r_on_ohm for e in leakage)
     if ibis.find_ibischk():
         for name in ("FSUSB74UMX", "TS3USB221RSER", "SN74AXC1T45DCKR", "MAX232ESE+T"):
@@ -256,13 +270,15 @@ def test_live_routing_and_package_columns(bundles):
     sheets = [b for b in bundles if b.category == "datasheet"]
     assert len(sheets) >= 21
     reports = [json.loads(b.notes[-1]) for b in sheets]
-    assert sum(len(r["pages_routed"]) for r in reports) < 0.3 * sum(len(r["scores"]) for r in reports)
-    sim8070 = next(b for b in sheets if b.mpn == "SIM8070_GCT")
-    assert sim8070.overall_verdict == Verdict.INCONCLUSIVE and not sim8070.datasheets
-    a7683e = next(b for b in sheets if b.mpn == "A7683E_SIMCom_HW_Design")
+    sidecar = RAW / "datasheets_mb4/visual_metadata.json"
+    digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+    assert sum(r["visual_metadata_sha256"] == digest for r in reports) == 21
+    sim8070 = next(b for b in sheets if b.mpn == "SIM8070")
+    assert sim8070.overall_verdict == Verdict.VERIFIED and sim8070.manufacturer == "GCT"
+    a7683e = next(b for b in sheets if b.mpn == "A7683E")
     assert a7683e.overall_verdict == Verdict.VERIFIED and a7683e.datasheets[0].package_name == "LGA"
     assert a7683e.datasheets[0].pin_count == 85
-    tlv = next(b for b in sheets if b.mpn == "TLV757P_TI")
+    tlv = next(b for b in sheets if b.mpn == "TLV757P")
     by_pkg = {s.package_name: s for s in tlv.datasheets}
     assert by_pkg["DRV"].pin_count == 6 and by_pkg["DBV"].pin_count == 5
     assert by_pkg["DBV"].r_theta_jc_bot_k_per_w is None
@@ -270,6 +286,19 @@ def test_live_routing_and_package_columns(bundles):
     assert by_pkg["DYD"].r_theta_jb_k_per_w == 45.8
     assert by_pkg["DYD"].tj_max_k == 423.15
     assert any("Multiple packages" in s for s in tlv.notes)
+    assert tlv.manufacturer == "Texas Instruments"
+    assert by_pkg["DRV"].pages_routed == [4, 5, 35]
+    mismatch = next(b for b in sheets if b.part_id.endswith("Diodes_clean"))
+    assert mismatch.overall_verdict == mismatch.datasheets[0].verdict == Verdict.FAILED
+    assert (mismatch.mpn, mismatch.manufacturer, mismatch.package_name) == (
+        "1N4148",
+        "Vishay Semiconductors",
+        "DO-35",
+    )
+    assert any("mismatch" in note and "Vishay" in note for note in mismatch.notes)
+    guide = next(b for b in sheets if b.part_id.endswith("Migration"))
+    assert guide.overall_verdict == Verdict.INCONCLUSIVE and not guide.datasheets
+    assert any("migration guide" in note.lower() and "not a standalone" in note for note in guide.notes)
 
 
 def test_package_families_require_a_pin_count():
@@ -888,12 +917,17 @@ def test_index_requires_and_forwards_fixture_metadata(tmp_path, monkeypatch):
 
 
 def test_tvs_symmetry_is_explicit():
-    values = {"reverse_v": -12, "knee_v": -11, "vf_v": 12}
+    values = {"reverse_v": -12, "knee_v": -11, "positive_v": 12}
     for name in ("deviceCA", "device"):
         _, _, check = spice._fixture(name, "X", 2, "zener_tvs", "")
-        assert not check(values)
+        assert not check(values.copy())
         _, _, check = spice._fixture(name, "X", 2, "zener_tvs", "", bidirectional=True)
-        assert check(values)
+        observed = values.copy()
+        assert check(observed)
+        assert observed["pos_breakdown_v"] == 12 and observed["neg_breakdown_v"] == -12
+        assert observed["bidirectional"] == 1.0 and "vf_v" not in observed
+        assert not check({**values, "positive_v": 0.7})
+        assert not check({**values, "positive_v": 6})
 
 
 def test_conflicting_vision_pin_counts_are_held(tmp_path, monkeypatch):
@@ -1269,6 +1303,13 @@ def test_live_high_voltage_and_pmos_measurements(bundles):
         assert spec.verdict == Verdict.VERIFIED
         m = spec.behavioral_measurements
         assert lower < -m["knee_v"] <= -m["reverse_v"] < upper
+    for name in ("SMBJ100CA", "SMAJ6.5CA", "SMAJ30CA"):
+        m = devices[name].behavioral_measurements
+        assert m["pos_breakdown_v"] > 3 and m["neg_breakdown_v"] == pytest.approx(
+            -m["pos_breakdown_v"], rel=0.02
+        )
+        assert m["bidirectional"] == 1.0 and "vf_v" not in m
+    assert 0.05 < devices["SMBJ33A"].behavioral_measurements["vf_v"] < 1.8
     part = devices["AOD4185"]
     assert part.verdict == Verdict.VERIFIED
     m = part.behavioral_measurements
@@ -1332,3 +1373,225 @@ def test_tvs_200v_sweep_headroom(tmp_path, ibv_ma, expected):
     clamp = -spec.behavioral_measurements["reverse_v"]
     assert clamp == pytest.approx(200) if ibv_ma == 5 else clamp > 200
     assert spec.verdict == expected
+
+
+def test_visual_metadata_pins_pdf_and_sidecar_before_publication(tmp_path, monkeypatch):
+    root = tmp_path / "raw_models/datasheets_mb4"
+    root.mkdir(parents=True)
+    pdf = root / "fixture.pdf"
+    pdf.write_bytes(b"source bytes")
+    package = dict(
+        package_name="QFN",
+        pin_count=16,
+        body_length_nm=4000000,
+        body_width_nm=3000000,
+        height_nm=850000,
+        r_theta_jc_bot_k_per_w=1.5,
+        r_theta_jc_top_k_per_w=4.7,
+        r_theta_jb_k_per_w=3.1,
+        psi_jb_k_per_w=2.3,
+        psi_jt_k_per_w=1.2,
+        tj_max_k=423.15,
+        operating_temp_min_k=233.15,
+        operating_temp_max_k=398.15,
+        max_voltage_v=12.0,
+        max_current_a=2.0,
+        rds_on_ohm=0.1,
+        page_citations={"mechanical": [8, 4], "thermal": [4, 3]},
+    )
+    record = dict(
+        mpn="Example",
+        manufacturer="Example OEM",
+        is_part_datasheet=True,
+        filename_matches_content=True,
+        total_pages=8,
+        sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
+        packages=[{**package, "r_theta_ja_k_per_w": 999, "verdict": "FAILED"}],
+    )
+    sidecar = root / "visual_metadata.json"
+    metadata = dict(schema_version="visual_datasheet_metadata.v1", records={pdf.name: record})
+    sidecar.write_text(json.dumps(metadata))
+    manifest = dict(
+        schema_version="pcb-data-manifest.v1",
+        entries=[
+            dict(
+                relpath=p.relative_to(tmp_path).as_posix(), sha256=hashlib.sha256(p.read_bytes()).hexdigest()
+            )
+            for p in (sidecar, pdf)
+        ],
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    staging = root.parent / "staging"
+    staging.mkdir()
+    (staging / "dummy.s2p").write_bytes(b"")
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    out = tmp_path / "out"
+    before = build_verified_parts_library(tmp_path, out_dir=out)
+    assert before.total_parts == before.verified_parts == 1
+    bundle = get_part_bundle(out, "Example")
+    assert bundle.manufacturer == "Example OEM" and bundle.package_name == "QFN"
+    (spec,) = bundle.datasheets
+    assert spec.extraction_method == "method_b2_hybrid_vision" and spec.pages_routed == [3, 4, 8]
+    assert spec.model_dump(include=set(package)) == package
+    assert "r_theta_ja" not in bundle.model_dump_json().lower()
+    assert spec.pdf_provenance.sha256 == record["sha256"]
+    for path in (out / "catalog_manifest.json", out / before.entries[0].bundle_relpath):
+        assert path.stat().st_mode & 0o777 == 0o644
+
+    pdf.write_bytes(b"replacement bytes")
+    with pytest.raises(AssumptionViolation, match="H-02.*fixture.pdf"):
+        build_verified_parts_library(tmp_path, out_dir=out)
+    pdf.write_bytes(b"source bytes")
+    record["sha256"] = "0" * 64
+    sidecar.write_text(json.dumps(metadata))
+    with pytest.raises(AssumptionViolation, match="H-02.*visual_metadata.json"):
+        build_verified_parts_library(tmp_path, out_dir=out)
+    with pytest.raises(AssumptionViolation, match="H-02.*fixture.pdf"):
+        extract_datasheet(pdf)
+    assert load_catalog(out) == before and get_part_bundle(out, "Example") == bundle
+    record["sha256"] = spec.pdf_provenance.sha256
+    package["page_citations"]["thermal"] = [9]
+    sidecar.write_text(json.dumps(metadata))
+    with pytest.raises(AssumptionViolation, match="H-02.*page citations"):
+        extract_datasheet(pdf)
+
+
+def test_visual_unlisted_pdf_uses_text_router(tmp_path, monkeypatch):
+    path = tmp_path / "synthetic.pdf"
+    path.write_bytes(b"unindexed")
+    (tmp_path / "visual_metadata.json").write_text(
+        json.dumps({"schema_version": "visual_datasheet_metadata.v1", "records": {}})
+    )
+    monkeypatch.setattr(shutil, "which", lambda _: "pdftotext")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess([], 0, b"QFN-16\nBody height: 0.8 mm", b""),
+    )
+    (spec,) = extract_datasheet(path).specs
+    assert spec.extraction_method == "structured_text_routed" and spec.height_nm == 800000
+    assert spec.verdict == Verdict.VERIFIED
+
+
+def test_ibis_component_selection_and_passive_controls(tmp_path, monkeypatch):
+    path = tmp_path / "family.ibs"
+    text = """[IBIS Ver] 5.1
+[Component] ABC1X15_DGS
+[Pin] signal_name model_name
+1 analog pass
+2 data rx
+[Component] ABC1X14_DGS
+[Pin] signal_name model_name
+3 unrelated sibling_only
+[Component] ABC1X15_RUG
+[Pin] signal_name model_name
+4 unrelated sibling_only
+[Model] pass
+Model_type Terminator
+[Voltage Range] 3.3
+[Model] rx
+Model_type Input
+C_comp 2p
+[Voltage Range] 3.3
+[GND Clamp]
+-1 -1m
+0 0
+[End]"""
+    check = dict(
+        ibischk_executed=True, ibischk_version="IBISCHK7 V7.2.1", ibischk_errors=0, ibischk_warnings=1
+    )
+    monkeypatch.setattr(ibis, "_check", lambda *_: check)
+    path.write_text(text)
+    with pytest.raises(ValueError, match="one IBIS component"):
+        ibis.qualify_ibis(path, mpn="ABC1113DGSR")
+    with pytest.raises(ValueError, match="one IBIS component"):
+        ibis.qualify_ibis(path)
+    passive, active = ibis.qualify_ibis(path, mpn="ABC1115", package_name="DGS")
+    assert passive.component_name == active.component_name == "ABC1X15_DGS"
+    assert passive.verdict == active.verdict == Verdict.VERIFIED
+    assert not passive.vi_vt_consistency_passed and active.vi_vt_consistency_passed
+    path.write_text(text.replace("C_comp 2p", "C_comp 0"))
+    assert all(e.verdict == Verdict.INCONCLUSIVE for e in ibis.qualify_ibis(path, mpn="ABC1115DGSR"))
+    path.write_text(text.replace("2 data rx", ""))
+    assert ibis.qualify_ibis(path, mpn="ABC1115DGSR")[0].verdict == Verdict.INCONCLUSIVE
+    path.write_text(text.replace("[Model] rx", "[Rgnd] -5\n[Model] rx"))
+    assert ibis.qualify_ibis(path, mpn="ABC1115DGSR")[0].verdict == Verdict.FAILED
+    path.write_text(text)
+    check["ibischk_errors"] = 1
+    assert all(e.verdict == Verdict.FAILED for e in ibis.qualify_ibis(path, mpn="ABC1115DGSR"))
+
+
+def test_ordering_identity_and_murata_fixture(bundles):
+    parts = {b.mpn: b for b in bundles if b.spice_models}
+    for mpn, package in {
+        "AO3400A": "SOT-23",
+        "TL431BQDBZTG4": "SOT-23",
+        "1N4007": "DO-41",
+        "LM358": "SOP-8",
+        "78L05": "SOT-89",
+        "SMBJ100CA": "SMB",
+    }.items():
+        assert parts[mpn].package_name == package
+    assert parts["AO3400A"].spice_models[0].subckt_name == "AO3400"
+    if list(RAW.glob("ulgp_components_*/ulgp_sqlite_export.json")):
+        assert parts["TL431BQDBZTG4"].manufacturer == "TI"
+        assert parts["AO3400A"].manufacturer == "HUASHUO"
+        assert parts["SS26-E3/52T"].package_name == "SMA"
+    choke = parts["DLW21SN900SQ2L"]
+    assert choke.manufacturer == "Murata" and choke.category == "cm_choke"
+    (model,) = choke.spice_models
+    assert model.subckt_name == "DLW21SN900SQ2_spice" and model.model_provenance.source_kind == "official_oem"
+    assert model.model_provenance.source_path.endswith("DLW21SN900SQ2_murata_official.mod")
+    if PINNED_SPICE:
+        assert choke.overall_verdict == model.verdict == Verdict.VERIFIED
+        assert model.ngspice_version == "ngspice-44.2"
+        m = model.behavioral_measurements
+        assert m["r_dc_ohm"] == pytest.approx(0.231, abs=0.005)
+        assert m["r_dc_2_ohm"] == pytest.approx(0.231, abs=0.005)
+        assert m["z_cm_100mhz_ohm"] == pytest.approx(95.8, abs=1)
+    else:
+        assert model.verdict == Verdict.INCONCLUSIVE
+
+
+def test_choke_qualification_bounds():
+    _, _, check = spice._fixture("choke", "X", 5, "cm_choke", "")
+    good = dict(r_dc_ohm=0.35, r_dc_2_ohm=0.35, z_cm_100mhz_ohm=90.0)
+    assert check(good)
+    for key, value in (
+        ("r_dc_ohm", 0.351),
+        ("r_dc_2_ohm", 0.351),
+        ("z_cm_100mhz_ohm", 62.99),
+        ("z_cm_100mhz_ohm", 117.01),
+    ):
+        assert not check({**good, key: value})
+
+
+def test_ordering_metadata_is_bound_to_model_bytes(tmp_path, monkeypatch):
+    root = tmp_path / "raw_models"
+    root.mkdir()
+    model = root / "switch.lib"
+    model.write_text(".model AO3400 NMOS\n")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    part_id = "libv2_mosfet_ao3400a_sot_23"
+    index = root / "spice_source_index.json"
+    row = dict(filename=model.name, part_id=part_id, entry_symbol="AO3400", closure_sha256=digest)
+    index.write_text(json.dumps([row]))
+    export = root / "ulgp_components_example/ulgp_sqlite_export.json"
+    export.parent.mkdir()
+    order = dict(part_id=part_id, spice_closure_sha256="0" * 64, mpn="Other", manufacturer="Other OEM")
+    export.write_text(json.dumps({"parts": [order]}))
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+
+    def entry():
+        return build_verified_parts_library(tmp_path).entries[0]
+
+    fallback = entry()
+    assert (fallback.mpn, fallback.package_name, fallback.manufacturer) == ("AO3400A", "SOT-23", "unknown")
+    order.update(spice_closure_sha256=digest, mpn="Exact-Order", manufacturer="Example OEM", package="SOP8")
+    export.write_text(json.dumps({"parts": [order]}))
+    exact = entry()
+    assert (exact.mpn, exact.package_name, exact.manufacturer) == ("Exact-Order", "SOP-8", "Example OEM")
+    row.update(mpn="Indexed", manufacturer="Indexed OEM", package="SOT-89")
+    index.write_text(json.dumps([row]))
+    indexed = entry()
+    assert (indexed.mpn, indexed.package_name, indexed.manufacturer) == ("Indexed", "SOT-89", "Indexed OEM")

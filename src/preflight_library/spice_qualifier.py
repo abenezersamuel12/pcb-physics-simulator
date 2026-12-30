@@ -79,7 +79,7 @@ def _entry(text, symbol):
     return symbol or "unresolved", "", 0
 
 
-_VALID_CATEGORIES = {"diode", "zener_tvs", "mosfet", "bjt", "shunt_ref", "ldo_reg", "opamp"}
+_VALID_CATEGORIES = {"diode", "zener_tvs", "mosfet", "bjt", "shunt_ref", "ldo_reg", "opamp", "cm_choke"}
 
 
 def _finite(value):
@@ -139,6 +139,25 @@ def _fixture(
     def instance(tag, pins, device):
         return f"{'X' if kind == 'X' else device}{tag} {pins} {name}\n"
 
+    if category == "cm_choke" and (kind, n) == ("X", 5):
+        # Ports 1-2 and 3-4 are the windings, 5 is reference. Use separate
+        # 1 A DC tests, then drive both windings in parallel with 1 A AC total.
+        deck = (
+            instance("a", "a 0 open1 0 0", "X")
+            + instance("b", "open2 0 b 0 0", "X")
+            + instance("cm", "cm 0 cm 0 0", "X")
+            + "Ia 0 a DC 1\nIb 0 b DC 1\nIcm 0 cm DC 0 AC 1"
+        )
+        probes = {"r_dc_ohm": "v(a)", "r_dc_2_ohm": "v(b)", "z_cm_100mhz_ohm": "mag(v(cm))"}
+        return (
+            deck,
+            probes,
+            lambda m: (
+                0 < m["r_dc_ohm"] <= 0.35
+                and 0 < m["r_dc_2_ohm"] <= 0.35
+                and abs(m["z_cm_100mhz_ohm"] - 90) <= 27
+            ),
+        )
     if category in ("diode", "zener_tvs") and (kind == "D" or (kind, n) == ("X", 2)):
         deck = instance("f", "f 0", "D") + instance("r", "r 0", "D")
         if category == "diode":
@@ -147,22 +166,30 @@ def _fixture(
                 {"vf_v": "v(f)", "reverse_a": "i(vr)"},
                 lambda m: 0.025 < m["vf_v"] < 3.5 and abs(m["reverse_a"]) < 1e-3,
             )
-        # A 1k ballast limits reverse current. Measure the knee and
-        # clamp along one continuous branch instead of two independent OPs.
-        deck += "If 0 f 5m\nVs drive 0 0\nRs drive r 1k"
+        # Sweep mirrored polarities with identical 1k ballasts and compare
+        # both branches at the same current before naming either voltage.
+        deck += "Vs drive 0 0\nRs drive r 1k\nEp pos 0 0 drive 1\nRp pos sense 1k\nVp sense f 0"
 
         def breakdown(m):
             v = -m["reverse_v"]
+            pos = m.pop("positive_v")
+            symmetric = min(pos, v) > 3 and 0.8 * v < pos < 1.2 * v
+            if symmetric:
+                m.update(pos_breakdown_v=pos, neg_breakdown_v=-v, bidirectional=1.0)
+            elif 0.05 < pos < 1.8:
+                m["vf_v"] = pos
+            else:
+                m["positive_v"] = pos
             return (
                 1.2 < v <= (breakdown_sweep_v or 200)
                 and 0.55 * v <= -m["knee_v"] <= v + 1e-4
-                and (0.8 * v < m["vf_v"] < 1.2 * v if bidirectional else 0.05 < m["vf_v"] < 1.8)
+                and (symmetric if bidirectional else "vf_v" in m)
             )
 
         return (
             deck,
             {
-                "vf_v": "find v(f) at=0",
+                "positive_v": "find v(f) when i(vp)=5m",
                 "reverse_v": "find v(r) when i(vs)=5m",
                 "knee_v": "find v(r) when i(vs)=1m",
             },
@@ -392,6 +419,8 @@ def qualify_spice(
             # The ballast drops 5 V at 5 mA. Sweep beyond the crossing
             # so ngspice can interpolate it even at the clamp limit.
             commands = [f"dc Vs 0 -{(breakdown_sweep_v or 200) + 10} -0.1"]
+        elif category == "cm_choke":
+            commands = ["op", "print v(a) v(b)", "ac lin 1 100meg 100meg", "print mag(v(cm))"]
         else:
             commands = ["op", *("print " + v for v in probes.values() if not v.startswith("find "))]
         if category == "opamp":
