@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from itertools import product
+from itertools import groupby, product
 from math import ceil, ldexp
 
 from shapely import Point, Polygon, STRtree, box, dwithin, linestrings, prepare, union_all
@@ -29,6 +29,7 @@ from schemas.canonical_board import (
 from schemas.errors import CandidateViolation, CandidateViolationCode
 
 from .clipper2_bridge import (
+    PackedPath,
     canonical_polygon,
     clipper2_difference,
     clipper2_inflate_paths,
@@ -61,6 +62,8 @@ def _fits_geometry_cache(poly):
 
 
 def geometry(poly):
+    if isinstance(poly, PackedPath):
+        return poly.polygon()
     # Avoid building or hashing a coordinate key for dense hatched planes.
     cache = compile_cache() if _fits_geometry_cache(poly) else None
     if cache is None:
@@ -131,7 +134,7 @@ def outline_polygons(outline):
     return result
 
 
-def primitive_polygons(prim):
+def primitive_polygons(prim, *, compact=False):
     if prim.kind not in ("track", "arc"):
         return [checked(prim.polygon, prim.holes)]
     if not prim.start or not prim.end or not prim.width_nm or prim.width_nm < 2:
@@ -148,7 +151,7 @@ def primitive_polygons(prim):
     if xy(path[0]) > xy(path[-1]):
         path.reverse()
     result = clipper2_inflate_paths(
-        [path], prim.width_nm // 2, end_type=1, arc_tolerance_nm=min(40, prim.width_nm / 100)
+        [path], prim.width_nm // 2, end_type=1, arc_tolerance_nm=min(40, prim.width_nm / 100), compact=compact
     )
     if not result:
         invalid(f"Stroke {prim.primitive_id} disappeared")
@@ -371,8 +374,12 @@ def pth_contacts(board, regions):
                     query.intersects(trees[layer].geometries[i])
                     if d.slot_outline
                     else _touches_disc(
-                        p, trees[layer].geometries[i], d.center, d.drill_diameter_nm,
-                        pt=pt, edge_trees=edge_trees,
+                        p,
+                        trees[layer].geometries[i],
+                        d.center,
+                        d.drill_diameter_nm,
+                        pt=pt,
+                        edge_trees=edge_trees,
                     )
                 ):
                     seen.add(key)
@@ -399,9 +406,7 @@ def _region(index, key, polys):
     )
 
 
-def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
-    fab_outline = expanded_outline(board.outline)
-    mask = outline_polygons(fab_outline)
+def prepare_sources(board, sources):
     raw = defaultdict(list)
     arcs = list(board.outline.analytic_arcs)
     pads = {}
@@ -424,8 +429,12 @@ def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
             ):
                 invalid(f"Unresolved pad primitive {prim.primitive_id}")
             continue
-        shapes = primitive_polygons(prim)
-        if sources is not None:
+        # Dense hatches need their original tessellations again for H-05.
+        if prim.kind == "track" and len(board.copper) > 32:
+            shapes = primitive_polygons(prim, compact=True)
+        else:
+            shapes = primitive_polygons(prim)
+        if sources is not None and prim.kind in ("track", "arc"):
             sources[prim.primitive_id] = shapes
         raw[prim.layer_id, prim.net_id].extend(shapes)
         if prim.kind == "arc":
@@ -441,27 +450,43 @@ def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
             cuts[layer].append(hole)
             if land:
                 raw[layer, d.net_id].append(land)
-    # Clip individual sources only at the board boundary. Difference uses
-    # NonZero winding on both sets, so overlapping subjects are unioned in
-    # the same sweep that cuts the bores, without an intermediate snap.
+    return raw, cuts, arcs
+
+
+def clip_sources(items, outline, mask):
+    clipped = []
+    for poly in items:
+        if outline.covers(geometry(poly)):
+            clipped.append(poly)
+        else:
+            clipped.extend(clipper2_intersection([poly], mask))
+    return clipped
+
+
+def lower_board(board: BoardIR, *, sources=None) -> ExactFabView:
+    fab_outline = expanded_outline(board.outline)
+    mask = outline_polygons(fab_outline)
+    raw, cuts, arcs = prepare_sources(board, sources)
     outline = union_all([geometry(poly) for poly in mask])
     prepare(outline)
-    pre = []
-    subjects = {}
-    for i, (key, items) in enumerate(sorted(raw.items()), 1):
-        clipped = []
-        for poly in items:
-            if outline.covers(geometry(poly)):
-                clipped.append(poly)
-            else:
-                clipped.extend(clipper2_intersection([poly], mask))
-        polys = clipper2_union(clipped)
-        if not polys and not any(outline.touches(geometry(poly)) for poly in items):
-            raise CandidateViolation(CandidateViolationCode.CV_DFM, f"Copper outside board on {key}")
-        pre.append(_region(i, key, polys))
-        subjects[key] = clipped
+    pre, post = [], []
+    for layer, keys in groupby(sorted(raw), key=lambda key: key[0]):
+        first = len(pre)
+        subjects = {}
+        for key in keys:
+            items = raw.pop(key)
+            subjects[key] = clip_sources(items, outline, mask)
+            polys = clipper2_union(subjects[key])
+            if not polys and not any(outline.touches(geometry(poly)) for poly in items):
+                raise CandidateViolation(CandidateViolationCode.CV_DFM, f"Copper outside board on {key}")
+            pre.append(_region(len(pre) + 1, key, polys))
+            del items
+        # Difference must consume the individual clipped sources. Cutting
+        # the union would introduce an extra snap at each intersection.
+        post.extend(cut_sheets(pre[first:], cuts, subjects))
+        del subjects
+        cuts.pop(layer, None)
     hits = pth_contacts(board, pre)
-    post = cut_sheets(pre, cuts, subjects)
     return ExactFabView(
         outline=fab_outline,
         pre_drill_copper=pre,
@@ -532,11 +557,22 @@ def cut_sheets(pre, cuts, subjects):
                 relevant.update(trees[layer].query(geometry(poly)))
             holes = [holes[i] for i in sorted(relevant)]
         inputs = subjects[layer, reg.net_id]
-        polys = clipper2_difference(inputs, holes) if holes else reg.polygons
+        polys = clipper2_difference(inputs, holes, pre_drill=reg.polygons) if holes else reg.polygons
         if holes and polys:
             _preserve_cut_corners(polys, holes, inputs)
         result.append(_region(reg.region_id, (layer, reg.net_id), polys))
     return result
+
+
+def interiors_overlap(left, right):
+    """DE-9IM 2******** for polygon pairs, including dense hatch sheets."""
+    if len(left.interiors) > _MAX_GEOM_CACHE_RINGS:
+        # A point strictly inside both polygons proves an open intersection.
+        # A boundary hit, or no proof, still needs the full relation.
+        probe = left.representative_point()
+        if left.contains(probe) and right.contains(probe):
+            return True
+    return left.relate_pattern(right, "2********")
 
 
 def solver_sheets(fab, bores, subjects):
@@ -552,7 +588,7 @@ def solver_sheets(fab, bores, subjects):
         kept = []
         for poly in sheet.polygons:
             shape = geometry(poly)
-            if any(shape.relate_pattern(live.geometries[j], "2********") for j in live.query(shape)):
+            if any(interiors_overlap(shape, live.geometries[j]) for j in live.query(shape)):
                 kept.append(poly)
         if len(kept) != len(sheet.polygons):
             sheets[i] = _region(sheet.region_id, (sheet.layer_id, sheet.net_id), kept)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import groupby
 from math import ceil
 
 import numpy as np
@@ -31,6 +32,7 @@ from .lowerer import (
     circle_xy,
     drill_path,
     geometry,
+    interiors_overlap,
     outline_polygons,
     pad_polygon,
     primitive_polygons,
@@ -201,6 +203,14 @@ def _cut_chord_matches(source, sheet, bore, tolerance=_GRID_DIAGONAL_NM):
     return False
 
 
+def _intersections(shapes, a, b):
+    # A prepared left operand can retain scratch space proportional to the
+    # right boundary. Avoid storing a whole hatch in every small neighbor.
+    size = sh.get_num_coordinates(shapes)
+    swap = size[a] < size[b]
+    return sh.intersects(shapes[np.where(swap, b, a)], shapes[np.where(swap, a, b)])
+
+
 def _adjacency(metals, pre, bores, cut_edges=None, cut_tolerance=_GRID_DIAGONAL_NM):
     graph, same = _Sets(), _Sets()
     drills = {}
@@ -222,18 +232,18 @@ def _adjacency(metals, pre, bores, cut_edges=None, cut_tolerance=_GRID_DIAGONAL_
         # Large planes must be the prepared (left) operand.
         select = a < b
         a, b = a[select], b[select]
-        hit = sh.intersects(shapes[a], shapes[b])
-        misses = np.flatnonzero(~hit)
+        hit = _intersections(shapes, a, b)
+        # Only a sheet/wall miss can be bridged. Do not build persistent
+        # prepared-distance indexes for unrelated pairs or later layers.
+        wall_node = np.array([metals[i].drill is not None for i in ids])
+        misses = np.flatnonzero(~hit & ~wall_node[a] & wall_node[b])
         close = sh.dwithin(shapes[a[misses]], shapes[b[misses]], cut_tolerance)
+        sh.destroy_prepared(shapes)
         for pos in misses[close]:
             # Sheets precede all wall nodes in every reconstruction.
             i, other = ids[a[pos]], ids[b[pos]]
             sheet, wall = metals[i], metals[other]
-            if (
-                sheet.drill is None
-                and wall.drill is not None
-                and _cut_contact(sheet, wall, pre, bores, tolerance=cut_tolerance)
-            ):
+            if _cut_contact(sheet, wall, pre, bores, tolerance=cut_tolerance):
                 hit[pos] = True
                 if cut_edges is not None:
                     cut_edges.append((other, i))
@@ -263,9 +273,10 @@ def _raw_sources(board, sources):
     for prim in board.copper:
         key = prim.layer_id, prim.net_id
         if prim.kind in ("track", "arc"):
-            if prim.primitive_id not in sources:
-                sources[prim.primitive_id] = primitive_polygons(prim)
-            parts = sources[prim.primitive_id]
+            # Transfer the shared tessellation into this independent enumeration.
+            parts = sources.pop(prim.primitive_id, None)
+            if parts is None:
+                parts = primitive_polygons(prim)
             if not parts:
                 _fail("Missing source stroke", primitive=prim.primitive_id)
         elif prim.polygon:
@@ -290,6 +301,11 @@ def _raw_sources(board, sources):
 
 def _positive_parts(shapes):
     """Drop line and point tangencies, including mixed clipping results."""
+    # GEOS get_parts clones even simple polygons. Preserve the same owner
+    # indices and positive-area test when there is nothing to explode.
+    if isinstance(shapes, np.ndarray) and np.all(sh.get_type_id(shapes) == sh.GeometryType.POLYGON):
+        keep = sh.area(shapes) > 0
+        return shapes[keep], np.flatnonzero(keep)
     parts, owners = sh.get_parts(shapes, return_index=True)
     while np.any(sh.get_type_id(parts) >= sh.GeometryType.MULTIPOLYGON):
         parts, indices = sh.get_parts(parts, return_index=True)
@@ -350,58 +366,74 @@ def _raw_check(board, fab, sources, walls):
         _fail("Missing raw copper layer or net")
     bores = _bore_index(cuts)
     subjects = {}
-    clipped = defaultdict(list)
     raw_metals = []
     raw_pre = {}
     surviving_routes = {}
-    for key, items in raw.items():
-        layer, net = key
-        shapes = np.asarray(list(map(geometry, items)), dtype=object)
-        outside = ~sh.covers(mask, shapes)
-        if outside.any():
-            shapes[outside] = sh.intersection(shapes[outside], mask)
-        shapes, owners = _positive_parts(shapes)
-        pre = _union_parts(shapes)
-        _compare_coverage(pre, before[key])
-        raw_pre[key] = pre
-        cut = _cut_raw_shapes(shapes, bores[layer].tree) if layer in bores else shapes
-        # Use integer-clipped sources for half-nm contact ties. Preserve all
-        # pre-drill contacts, but never project a fully removed source (such
-        # as a zero-ring land) into crescents around an inscribed DC bore.
-        live = set(owners[sh.area(cut) > 0])
-        subjects[key] = []
-        for i, item in enumerate(items):
-            parts = clipper2_intersection([item], outline) if outside[i] else [item]
-            clipped[layer].extend((net, geometry(p)) for p in parts)
-            if i in live:
-                subjects[key].extend(parts)
-        if board.components and key in routes:
-            routed = cut[np.isin(owners, routes[key])]
-            pieces, _ = _positive_parts(routed)
-            if len(pieces):
-                surviving_routes[key] = pieces
-        parts = _union_parts(cut) if cut is not shapes else pre
-        _compare_coverage(parts, after[key])
-        raw_metals.extend(_Metal(layer, net, g) for g in parts)
-    # Independent, analytic pre-cut predicate on the clipped source objects.
-    contacts = set()
-    indexed = {layer: sh.STRtree([g for _, g in row]) for layer, row in clipped.items()}
-    nets = {layer: {n for n, _ in row} for layer, row in clipped.items()}
+    queries = defaultdict(list)
     for d in board.drills:
         if d.kind not in PLATED:
             continue
         query, limit = (
             (geometry(bore(d)), 0) if d.slot_outline else (sh.Point(xy(d.center)), d.drill_diameter_nm / 2)
         )
-        ring, _ = walls[d.drill_id]
         for layer in span(board, d):
-            raw_metals.append(_Metal(layer, d.net_id, ring, d.drill_id))
-            if layer not in indexed or nets[layer] == {d.net_id}:
-                continue
-            for i in indexed[layer].query(query, predicate="dwithin", distance=limit):
-                net = clipped[layer][i][0]
-                if net != d.net_id:
-                    contacts.add((d.drill_id, layer, d.net_id, net))
+            queries[layer].append((d, query, limit))
+    contacts = set()
+    for layer, keys in groupby(sorted(raw), key=lambda key: key[0]):
+        clipped = []
+        for key in keys:
+            items = raw.pop(key)
+            net = key[1]
+            shapes = np.asarray(list(map(geometry, items)), dtype=object)
+            outside = ~sh.covers(mask, shapes)
+            if outside.any():
+                shapes[outside] = sh.intersection(shapes[outside], mask)
+            originals = shapes
+            shapes, owners = _positive_parts(shapes)
+            pre = _union_parts(shapes)
+            _compare_coverage(pre, before[key])
+            raw_pre[key] = pre
+            cut = _cut_raw_shapes(shapes, bores[layer].tree) if layer in bores else shapes
+            # Use integer-clipped sources for half-nm contact ties. Preserve all
+            # pre-drill contacts, but never project a fully removed source (such
+            # as a zero-ring land) into crescents around an inscribed DC bore.
+            live = set(owners[sh.area(cut) > 0])
+            subjects[key] = []
+            for i, item in enumerate(items):
+                if outside[i]:
+                    parts = clipper2_intersection([item], outline)
+                    clipped.extend((net, geometry(p)) for p in parts)
+                else:
+                    parts = [item]
+                    clipped.append((net, originals[i]))
+                if i in live:
+                    subjects[key].extend(parts)
+            if board.components and key in routes:
+                routed = cut[np.isin(owners, routes[key])]
+                pieces, _ = _positive_parts(routed)
+                if len(pieces):
+                    surviving_routes[key] = pieces
+            parts = _union_parts(cut) if cut is not shapes else pre
+            _compare_coverage(parts, after[key])
+            raw_metals.extend(_Metal(layer, net, g) for g in parts)
+        # Independent, analytic pre-cut predicate on this layer's sources.
+        if clipped and queries[layer]:
+            tree = sh.STRtree([g for _, g in clipped])
+            nets = {n for n, _ in clipped}
+            for d, query, limit in queries[layer]:
+                if nets == {d.net_id}:
+                    continue
+                for i in tree.query(query, predicate="dwithin", distance=limit):
+                    net = clipped[i][0]
+                    if net != d.net_id:
+                        contacts.add((d.drill_id, layer, d.net_id, net))
+            del tree
+        del clipped
+    for d in board.drills:
+        if d.kind in PLATED:
+            ring, _ = walls[d.drill_id]
+            for layer in span(board, d):
+                raw_metals.append(_Metal(layer, d.net_id, ring, d.drill_id))
     actual = [(h.drill_id, h.layer_id, h.drill_net_id, h.contacted_net_id) for h in fab.pre_drill_pth_shorts]
     if sorted(contacts) != sorted(actual):
         _fail("Independent pre-drill contact mismatch")
@@ -439,7 +471,10 @@ def _coverage_matches(raw, fab, message):
     area_ok = np.abs(sh.area(raw)[i] - sh.area(fab)[j]) <= sh.length(raw)[i] + 1
     keep = bounds_ok & area_ok
     i, j = i[keep], j[keep]
-    overlap = sh.relate_pattern(raw[i], fab[j], "2********")
+    if np.any(sh.get_num_interior_rings(raw) > 0):
+        overlap = np.array([interiors_overlap(raw[u], fab[v]) for u, v in zip(i, j)], dtype=bool)
+    else:
+        overlap = sh.relate_pattern(raw[i], fab[j], "2********")
     i, j = i[overlap], j[overlap]
     if len(i) < len(raw):
         raw_hits = np.bincount(i, minlength=len(raw))
@@ -450,9 +485,7 @@ def _coverage_matches(raw, fab, message):
         fab_ids = np.flatnonzero(fab_hits == 0)
         # An unmatched polygon on either side can also match a fast-path partner.
         a, b = tree.query(raw[raw_ids])
-        keep_fb = np.array(
-            [_acute_snap_matches(raw[raw_ids[u]], fab[v]) for u, v in zip(a, b)], dtype=bool
-        )
+        keep_fb = np.array([_acute_snap_matches(raw[raw_ids[u]], fab[v]) for u, v in zip(a, b)], dtype=bool)
         i = np.concatenate((i, raw_ids[a[keep_fb]]))
         j = np.concatenate((j, b[keep_fb]))
         fast_raw_ids = np.flatnonzero(raw_hits == 1)
@@ -546,7 +579,7 @@ def _conformal_cells(metals, ids, tree):
     a, b = tree.query(shapes)
     take = a < b
     a, b = a[take], b[take]
-    hit = sh.intersects(shapes[a], shapes[b])
+    hit = _intersections(shapes, a, b)
     wall_pairs = set(zip(a[hit], b[hit]))
     if any(
         metals[ids[i]].drill is not None
@@ -602,8 +635,10 @@ def _complex(metals, groups, expected, pre, bridges):
     for layer, ids in _indices(metals).items():
         shapes = [metals[i].shape for i in ids]
         tree = sh.STRtree(shapes)
+        sh.prepare(tree.geometries)
         fast = _conformal_cells(metals, ids, tree)
         if fast is not None:
+            sh.destroy_prepared(tree.geometries)
             v, e, f, joins = fast
             extra_vertices += v - len(ids)
             edges += e
@@ -627,11 +662,18 @@ def _complex(metals, groups, expected, pre, bridges):
 
         coords, owners = sh.get_coordinates(sh.get_parts(lines), return_index=True)
         path = list(map(vertex, coords.tolist()))
+        del coords
         for j in np.flatnonzero(owners[1:] == owners[:-1]):
             vertices.join(path[j], path[j + 1])
             edges += 1
-        for face in sh.get_parts(sh.polygonize(sh.get_parts(lines))):
-            if not len(tree.query(face.representative_point(), predicate="within")):
+        del path, owners
+        faces_on_layer = sh.get_parts(sh.polygonize(sh.get_parts(lines)))
+        del lines
+        for face in faces_on_layer:
+            # Invert "point within sheet" to use the prepared sheet for
+            # every face. Keep strict containment (boundary is excluded).
+            probe = face.representative_point()
+            if not any(shapes[j].contains(probe) for j in tree.query(probe)):
                 continue
             faces += 1
             start = vertex(face.exterior.coords[0])
@@ -640,6 +682,8 @@ def _complex(metals, groups, expected, pre, bridges):
                 if vertices.root(start) != vertices.root(hole_v):
                     vertices.join(start, hole_v)
                     edges += 1
+        del faces_on_layer
+        sh.destroy_prepared(tree.geometries)
         for i in ids:
             m = metals[i]
             anchor = vertex(m.shape.exterior.coords[0])
@@ -695,7 +739,14 @@ def _pad_contacts(board, metals, groups, same, routes):
     routed = set()
     for key, shapes in routes.items():
         if key in trees:
-            for i in trees[key].query(shapes, predicate="intersects")[1]:
+            # Intersects is symmetric. For dense hatches prepare each sheet
+            # once, instead of scanning all its rings for every short track.
+            tree = trees[key]
+            if len(shapes) > len(tree.geometries):
+                hits = sh.STRtree(shapes).query(tree.geometries, predicate="intersects")[0]
+            else:
+                hits = tree.query(shapes, predicate="intersects")[1]
+            for i in hits:
                 index = by_key[key][i]
                 # A route must reach surviving sheet copper. A plated wall
                 # alone is a terminal contact, not evidence of routing.
@@ -804,6 +855,7 @@ def _dc_view(board, fab, metals, reference, sides, pre_copper, physical_pairs, s
         for layer in span(board, d):
             cuts[layer][d.drill_id] = hole
     sheets = solver_sheets(fab, cuts, subjects)
+    subjects.clear()
     projected = _metals(
         board,
         sheets,
@@ -890,9 +942,11 @@ def reconstruct(board, fab, sides, *, sources=None):
         shorts = pairs | raw.pre_shorts
         bridges = _bridges(metals, fab, board)
         groups = _join_bridges(groups, bridges)
-        cw = _complex(metals, groups, shorts, raw.pre_shorts, bridges + cut_edges)
+        routes, subjects, pre_shorts = raw.routes, raw.dc_subjects, raw.pre_shorts
+        del raw
+        cw = _complex(metals, groups, shorts, pre_shorts, bridges + cut_edges)
     except sh.errors.GEOSException as exc:
         raise AssumptionViolation(HypothesisId.H05, "Cannot node 1 nm boundary complex") from exc
-    return _graph(board, metals, groups, shorts, cw, same, raw.routes), _dc_view(
-        board, fab, metals, (groups, same, shorts), sides, pre_copper, pairs, raw.dc_subjects
-    )
+    graph = _graph(board, metals, groups, shorts, cw, same, routes)
+    del routes
+    return graph, _dc_view(board, fab, metals, (groups, same, shorts), sides, pre_copper, pairs, subjects)
