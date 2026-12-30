@@ -1,9 +1,12 @@
 """One externally driven, energy-gated Picard step. State keys are reference designators."""
 
+import json
 import math
 from collections import defaultdict
 
-from common_primitives.pads import resolve_thermal_pads
+from shapely import Polygon
+
+from common_primitives.pads import pad_shapely_nm, resolve_thermal_pads
 from schemas.coupled_state import CoupledIterationState, DeviceThermalResult
 from schemas.errors import CandidateViolation, CandidateViolationCode, HypothesisId, Verdict
 from schemas.field_model import SpatialHeatCell
@@ -49,6 +52,62 @@ def _ratings(c, part, heat_pads):
     if heat_pads or bot is not None:
         _check(bot and math.isfinite(bot) and bot > 0, f"{c.refdes}: verified JC_bot required")
     return bot, jb, top, limit
+
+
+def _contact(canonical, component, pads):
+    """Require positive same-net copper area on the mounting face after drilling."""
+    if not pads:
+        return False
+    fab = canonical.exact_fab_view
+    if not fab.post_drill_copper and not fab.pre_drill_copper:
+        # Topology-only legacy fields have no polygon view. Use the per-pad
+        # physical island witness, never the component routing flag.
+        copper = {
+            pid
+            for island in canonical.topology.components
+            if island.total_area_nm2 > 0
+            for pid in island.pad_ids
+        }
+        return all(p.pad_id in copper for p in pads)
+    face = sorted(canonical.stackup.layers, key=lambda layer: layer.z_bottom_nm)[
+        -1 if component.side == "top" else 0
+    ].layer_id
+
+    def ring(points):
+        return [(v.x_nm, v.y_nm) for v in points]
+
+    for pad in pads:
+        footprint = pad_shapely_nm(pad)
+        if face not in pad.layer_ids or not any(
+            footprint.intersection(Polygon(ring(poly.exterior), list(map(ring, poly.holes)))).area > 0
+            for sheet in fab.post_drill_copper
+            if sheet.layer_id == face and sheet.net_id == pad.net_id
+            for poly in sheet.polygons
+        ):
+            return False
+    return True
+
+
+def _partitions(field):
+    # The frozen ThermalFieldExtraction carries versioned energy receipts in notes.
+    result = {}
+    for line in field.notes:
+        if line.startswith("package.v1 "):
+            try:
+                cid, qb, qt, case, conductance = json.loads(line.split(" ", 1)[1])
+                _check(
+                    type(cid) is int
+                    and cid > 0
+                    and cid not in result
+                    and all(map(math.isfinite, (qb, qt, case, conductance)))
+                    and case > 0
+                    and conductance >= 0,
+                    "Invalid package partition",
+                )
+                result[cid] = qb, qt, case, conductance
+            except (TypeError, ValueError, OverflowError) as exc:
+                _check(False, f"Malformed package partition {exc}")
+    return result
 
 
 def _sample(mapping, c, heat_pads):
@@ -150,8 +209,7 @@ def evaluate_thermal_coupling(
     terminals = {
         (t.component_id, t.terminal_group_id): t.logical_pin_group_id for t in board.contract.terminals
     }
-    copper = {p for island in canonical.topology.components for p in island.pad_ids}
-    detached = {a.component_id for a in canonical.topology.component_attachments if not a.attached}
+    partitions = _partitions(field)
     results, violations = [], []
     temps, powers = {}, {}
     residual = 0.0
@@ -175,9 +233,7 @@ def evaluate_thermal_coupling(
         bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id), heat_pads)
         pad = _sample(field.pad_temperatures_k, c, heat_pads)
         _check(pad is not None and 0 < pad < math.inf, f"{ref}: missing or invalid coupled pad temperature")
-        attached = (
-            bool(heat_pads) and c.component_id not in detached and all(p.pad_id in copper for p in heat_pads)
-        )
+        attached = _contact(canonical, c, heat_pads)
         gb = 1 / jb + (1 / bot if attached else 0)
         sink = _case_sink(c, board.thermal_boundary, top)
         gt = 1 / top if sink is not None else 0.0
@@ -187,6 +243,29 @@ def evaluate_thermal_coupling(
         old = prior_state.temperature_field_k[ref] if prior_state else ambient
         _check(0 <= prev < math.inf and 0 < old < math.inf, f"{ref}: invalid prior state")
         tj = pad + prev / gb if sink is None else pad + (prev + gt * (sink - pad)) / (gb + gt)
+        split = partitions.pop(c.component_id, None)
+        if (
+            field.solver_backend == "thermal_2d_territories"
+            and prev
+            and c.r_theta_jc_top_mk_per_w
+            and c.r_theta_jb_mk_per_w
+        ):
+            fallback = board.source_format == "easyeda" or any(
+                n.code == "COURTYARD_FALLBACK" and c.component_id in n.affected_ids
+                for n in board.preflight_audit
+            )
+            expected = sink is not None or (not fallback and c.height_nm and len(c.body_outline) >= 3)
+            _check(bool(expected) == (split is not None), f"{ref}: missing or unexpected package partition")
+        if split is not None:
+            qb, qt, sink, gt = split
+            tj = pad + qb / gb
+            _check(
+                top
+                and gt <= (1 + 1e-12) / top
+                and math.isclose(qb + qt, prev, rel_tol=1e-8, abs_tol=1e-12)
+                and math.isclose(tj, sink + qt * top, rel_tol=1e-10, abs_tol=1e-8),
+                f"{ref}: inconsistent B4 package partition",
+            )
         coefficient = c.power_temp_coeff_ppm_per_k / 1e6
         factor = 1 + coefficient * (tj - c.power_temp_ref_mk / 1000)
         powers[ref] = (1 - damping_alpha) * prev + damping_alpha * nominal * max(0.0, factor)
@@ -194,6 +273,8 @@ def evaluate_thermal_coupling(
         temps[ref] = tj
         residual = max(residual, abs(tj - old))
         notes = ["JC_bot || JB" if attached else "JB only (no attached bottom thermal pad)"]
+        if split is not None:
+            notes.append(f"Board {qb:.12g} W, package {qt:.12g} W")
         if bot is None:
             notes.append("JC_bot unavailable (open path).")
         if ref in spice:
@@ -201,7 +282,7 @@ def evaluate_thermal_coupling(
                 f"SPICE operating-point power {nominal:.12g} W at {c.power_temp_ref_mk / 1000:g} K reference"
             )
         if top and sink is None:
-            notes.append("Top path open. No cold plate on the component side.")
+            notes.append("Top path open. No case sink or modeled package escape.")
         if field.temp_error_bounds is None:
             notes.append(NUMERIC_ONLY)
         rb = _sample(field.r_theta_board_k_per_w, c, heat_pads)
@@ -244,6 +325,7 @@ def evaluate_thermal_coupling(
                 notes=notes,
             )
         )
+    _check(not partitions, "Unmatched B4 package partition")
     # The first residual is against ambient. Compare only real successive steps.
     if prior_state and prior_state.iteration_idx >= 2 and residual > max(tol_k, prior_state.residual_k):
         runaway("Growing junction residual", prior_k=prior_state.residual_k, residual_k=residual)

@@ -989,3 +989,117 @@ def test_nc_pad_excluded_from_thermal_flags_fallback_and_explicit_group():
     assert contact.shape.equals(th._pad(live))
     with pytest.raises(AssumptionViolation, match="H-11.*unresolved thermal pad group"):
         th.resolve_pad_group(board, comp.model_copy(update=dict(thermal_pad_group_id=2)))
+
+
+def cavity(vent=0, fan=0, **updates):
+    enclosure = ir.EnclosureSpec(
+        **(
+            dict(
+                length_nm=18 * MM,
+                width_nm=18 * MM,
+                height_nm=11070000,
+                top_clearance_nm=5 * MM,
+                bottom_clearance_nm=5 * MM,
+                side_clearance_nm=4 * MM,
+                vent_open_area_ppm=vent,
+                fan_velocity_mm_per_s=fan,
+            )
+            | updates
+        )
+    )
+    return case(ir.ThermalBoundarySpec(enclosure=enclosure), power=0.04, pads=((3, 3, 7, 7),))
+
+
+@pytest.mark.parametrize("solver", [th.extract_thermal_2d, el.extract_thermal_elmer_3d])
+def test_adiabatic_before_meshing_or_solver_discovery(solver):
+    b, c = cavity(wall_h_ext_mw_per_m2k=0)
+    with pytest.raises(AssumptionViolation, match="H-11.*Adiabatic sealed enclosure has no thermal sink"):
+        solver(b, c)
+    with pytest.raises(AssumptionViolation, match="Adiabatic"):
+        solver(b, c, device_power_map_w={"U1": 0}, spatial_joule_heat_map=[heat(3, 3)])
+
+
+def test_exterior_perimeter_and_adiabatic_cut():
+    b, c = case(pads=(), power=0)
+    full = th._network(th._domain(b, c))
+    partial = th._network(th._domain(b, c, crop_box=roi()))
+    assert full.edge_area.sum() == pytest.approx(40 * 1.07e-6)
+    assert partial.edge_area.sum() == pytest.approx((10 + 4 + 4) * 1.07e-6)
+
+
+def test_enclosure_regime_and_mesh_bounds():
+    el._cavity_cap(350000)
+    with pytest.raises(CandidateViolation, match="CV-COMPLEXITY"):
+        el._cavity_cap(350001)
+    with pytest.raises(AssumptionViolation, match="Re="):
+        el.extract_thermal_elmer_3d(*cavity(250000, 4000))
+    with pytest.raises(AssumptionViolation, match="Ra="):
+        el._regime(th._domain(*cavity(height_nm=200 * MM)), 10)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        th.extract_thermal_2d,
+        pytest.param(
+            el.extract_thermal_elmer_3d,
+            marks=pytest.mark.skipif(not shutil.which("ElmerSolver"), reason="ElmerSolver unavailable"),
+        ),
+    ],
+)
+def test_cavity_monotonic(solver):
+    peaks = []
+    for vent, fan in [(0, 0), (250000, 0), (250000, 100)]:
+        result = solver(*cavity(vent, fan))
+        assert result.ambient_temp_k < result.enclosure_internal_air_temp_k < result.max_board_temp_k
+        assert result.energy_balance_residual <= 1e-6
+        if solver == el.extract_thermal_elmer_3d:
+            assert result.air_mass_balance_residual <= 1e-3
+            assert result.air_enthalpy_residual <= 0.05
+            assert "ViewFactors" in " ".join(result.notes)
+        assert "/tmp/" not in result.model_dump_json()
+        peaks.append(result.max_board_temp_k)
+    assert peaks[0] > peaks[1] > peaks[2]
+
+
+@pytest.mark.parametrize(
+    "vent,fan,axis", [(0, 0, "-z"), (250000, 0, "-y"), (250000, 100, "-x"), (250000, 100, "+z")]
+)
+def test_cavity_conformal_mesh_and_sif(monkeypatch, tmp_path, vent, fan, axis):
+    d = th._domain(*cavity(vent, fan, fan_axis=axis, gravity_axis=axis))
+    monkeypatch.setattr(el, "_triangulate", lambda domain, *args: reference_triangles(domain))
+    mesh = el._cavity_mesh(d, 3.0)
+    el._write_cavity(tmp_path, mesh)
+    m = mesh.mesh
+    assert len(m.tets) <= 350000
+    xyz = m.nodes[m.tets - 1]
+    volumes = np.linalg.det(xyz[:, 1:] - xyz[:, :1]) / 6
+    assert (volumes > 0).all()
+    assert volumes[m.body_ids == mesh.air_id].sum() == pytest.approx(
+        (18 * 18 * 11.07 - 10 * 10 * 1.07) * 1e-9
+    )
+    assert set(mesh.board_nodes).issubset(set(m.tets.ravel()))
+    counts = Counter(tuple(sorted(f)) for tet in m.tets for f in combinations(tet, 3))
+    assert max(counts.values()) == 2
+    for tag, parent, face in m.boundary:
+        assert set(face) <= set(m.tets[parent - 1])
+        assert counts[tuple(sorted(face))] == (2 if tag in mesh.emissivities.values() else 1)
+    sif = el._conjugate_sif(d, mesh)
+    assert "FlowSolve" in sif and "HeatSolve" in sif and "Umfpack" not in sif
+    assert "BiCGStabl" in sif and "ILU1" in sif and "Radiation = Diffuse Gray" in sif
+    assert ("Boussinesq = Logical True" in sif) == (not fan)
+    assert (mesh.reference is None) == bool(vent)
+    if vent:
+        assert "External Pressure = 0" in sif
+    else:
+        assert "Pressure = 0" in sif and " 101 " in (tmp_path / "mesh.boundary").read_text()
+
+
+def test_zero_load_sealed_control_and_wall_emissivity():
+    b, c = cavity(wall_h_ext_mw_per_m2k=0)
+    r = th.extract_thermal_2d(b, c, device_power_map_w={"U1": 0})
+    assert r.max_board_temp_k == r.enclosure_internal_air_temp_k == r.ambient_temp_k
+    assert r.energy_balance_residual == 0
+    reflective = th.extract_thermal_2d(*cavity(wall_emissivity_ppm=0))
+    black = th.extract_thermal_2d(*cavity(wall_emissivity_ppm=1000000))
+    assert reflective.max_board_temp_k > black.max_board_temp_k
