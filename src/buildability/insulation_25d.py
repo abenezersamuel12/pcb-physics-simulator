@@ -27,6 +27,7 @@ from .outline import expanded_outline
 
 GRID = 1.0  # nm, for incidence predicates only. Never move the substrate or round a length.
 SELV_LIMIT_MV = 60_000
+GROOVE_X_NM = {1: 250_000, 2: 1_000_000, 3: 1_500_000, 4: 2_500_000}
 
 
 @lru_cache(maxsize=128)
@@ -410,8 +411,8 @@ def _routes(solid, surface, contacts, height, count):
     return a, c, c < creep[0, 1] or a < air[0, 1]
 
 
-def _measure(spec, domains, stack, copper, floating, geometry, groove_min):
-    solid, surface, voids, plated, effective, rejected = geometry
+def _measure(spec, domains, stack, copper, floating, geometry):
+    solid, surface, shortcuts, plated, effective, rejected = geometry
     origin = stack[0].z_bottom_nm + stack[0].thickness_nm
     height = max(0, stack[-1].z_bottom_nm - origin)
     layers = {layer.layer_id: layer for layer in stack}
@@ -446,8 +447,6 @@ def _measure(spec, domains, stack, copper, floating, geometry, groove_min):
     bridged = False
     if {0, 1} <= {i for i, _, _ in contacts}:
         air, creep, bridged = _routes(solid, surface, contacts, height, count)
-    minimum = max(groove_min, spec.min_clearance_nm)
-    shortcuts = [v.boundary for v, width, split, conductive in voids if not conductive and (split or width < minimum)]
     banks = [{lid: sh.union_all(parts) for lid, parts in bank.items()} for bank in metal]
     dti = _dti(banks, layers, outer, solid, shortcuts, plated)
     violations = []
@@ -522,6 +521,49 @@ def _validate_barriers(mapping, domains):
         raise AssumptionViolation(HypothesisId.H08, "Unbarriered voltage span exceeds 60 V")
 
 
+def _substrate(outline, drills):
+    rim = Polygon(coords(outline.outer_ring))
+    cuts = [(s.slot_id, s.polygon, s.plated) for s in outline.milled_slots]
+    milled_count = len(cuts)
+    cuts.extend(
+        (d.drill_id, d.slot_outline, False) for d in drills if d.kind == "slot_npth" and d.slot_outline
+    )
+    voids, plated, seen = [], [], set()
+    for i, (key, path, conductive) in enumerate(cuts + [(None, c, False) for c in outline.cutouts]):
+        shape = Polygon(coords(path))
+        if not shape.is_valid or not shape.area:
+            raise AssumptionViolation(HypothesisId.H08, f"Invalid slot {key}")
+        # Compare in board coordinates before translating for the width cache.
+        normalized = sh.normalize(sh.simplify(shape, 0))
+        if i >= milled_count and normalized in seen:
+            continue
+        seen.add(normalized)
+        width = _groove_diameter(sh.transform(normalized, lambda xy: xy - xy[0]))
+        if conductive:
+            plated.append(shape.boundary)
+        voids.append((key, shape, width, conductive))
+    solid = rim - sh.union_all([g for _, g, _, _ in voids])
+    pieces = sh.get_parts(solid)
+    slots = [(k, g, w, c, sum(sh.intersects(pieces, g)) > 1) for k, g, w, c in voids]
+
+    @lru_cache(maxsize=4)
+    def for_degree(degree):
+        minimum = GROOVE_X_NM[degree]
+        removed, shortcuts, effective, rejected = [], [], [], []
+        for key, shape, width, conductive, split in slots:
+            if conductive or width >= minimum:
+                removed.append(shape)
+            if conductive:
+                continue
+            if key is not None:
+                (effective if width >= minimum else rejected).append(key)
+            if split or width < minimum:
+                shortcuts.append(shape.boundary)
+        return solid, rim - sh.union_all(removed), shortcuts, plated, effective, rejected
+
+    return for_degree
+
+
 def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFact:
     mapping = board.voltage_domains
     if any(d.name.strip().upper() == "UNRATED" for d in mapping.domains):
@@ -546,27 +588,8 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
             verdict=Verdict.SKIPPED,
         )
     view = canonical.exact_fab_view
-    outline = expanded_outline(view.outline)
-    rim = Polygon(coords(outline.outer_ring))
-    groove_min = board.fab_rules.min_slot_groove_width_nm
-    voids, effective, rejected, plated = [], [], [], []
-    cuts = [(s.slot_id, s.polygon, s.plated) for s in outline.milled_slots]
-    for key, path, conductive in cuts + [(None, c, False) for c in outline.cutouts]:
-        shape = Polygon(coords(path))
-        if not shape.is_valid or not shape.area:
-            raise AssumptionViolation(HypothesisId.H08, f"Invalid slot {key}")
-        # Translation and winding do not affect width. Preserve every non-collinear vertex.
-        normalized = sh.normalize(sh.simplify(shape, 0))
-        width = _groove_diameter(sh.transform(normalized, lambda xy: xy - xy[0]))
-        if conductive:
-            plated.append(shape.boundary)
-        elif key is not None:
-            (effective if width >= groove_min else rejected).append(key)
-        voids.append((shape, width, conductive))
-    solid = rim - sh.union_all([g for g, _, _ in voids])
-    surface = rim - sh.union_all([g for g, w, c in voids if c or w >= groove_min])
-    pieces = sh.get_parts(solid)
-    voids = [(g, w, sum(sh.intersects(pieces, g)) > 1, c) for g, w, c in voids]
+    substrate = _substrate(expanded_outline(view.outline), board.drills)
+    degrees = {d.domain_id: d.pollution_degree for d in mapping.domains}
     conductors = (layer for layer in board.stackup.layers if layer.kind == "copper")
     stack = sorted(conductors, key=lambda layer: layer.z_bottom_nm)
     if not stack:
@@ -577,15 +600,19 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
         if net == 0:
             unassigned[lid].append(shape)
     for c in board.components:
-        if c.is_shield and c.body_outline and not any(p.net_id for p in c.pads):
+        if (
+            (c.is_shield or c.is_conductive_floating_body)
+            and c.body_outline
+            and not any(p.net_id for p in c.pads)
+        ):
             unassigned[stack[-1 if c.side == "top" else 0].layer_id].append(Polygon(coords(c.body_outline)))
     groups = defaultdict(list)
     for lid, part, root in floating_parts(board, canonical.topology, unassigned):
         groups[root].append((lid, part))
     facts, errors = [], []
     for spec in mapping.galvanic_barriers:
-        geometry = solid, surface, voids, plated, effective, rejected
-        fact, issues = _measure(spec, domains, stack, copper, list(groups.values()), geometry, groove_min)
+        geometry = substrate(max(degrees[spec.domain_a_id], degrees[spec.domain_b_id]))
+        fact, issues = _measure(spec, domains, stack, copper, list(groups.values()), geometry)
         facts.append(fact)
         errors.extend(issues)
     margins = (

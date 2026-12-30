@@ -1,7 +1,7 @@
 """Exact fabrication geometry and spatially indexed DFM checks."""
 
 from collections import defaultdict
-from math import cos, hypot, inf, pi
+from math import cos, hypot, inf, pi, radians, sin
 
 from shapely import Point, Polygon, STRtree, LineString, box, prepare, union_all, get_parts
 from shapely.affinity import rotate, translate
@@ -9,7 +9,7 @@ from shapely.affinity import rotate, translate
 from schemas.board_ir import BoardIR
 from schemas.build_facts import DfmFact, ViolationRecord
 from schemas.canonical_board import CanonicalBoard
-from schemas.errors import CandidateViolationCode as CV, Verdict
+from schemas.errors import CandidateViolation, CandidateViolationCode as CV, Verdict
 
 from .outline import expanded_outline
 
@@ -26,10 +26,31 @@ def rounded_buffer(shape, radius, *, launch):
     return shape.buffer(radius, quad_segs=q)
 
 
+def _roundrect(pad, x, y, r):
+    """Match B2's ten chords per quadrant and snap after rotation, before translation."""
+    theta = radians((pad.rotation_mdeg % 360000) / 1000)
+    c, s = cos(theta), sin(theta)
+    vertices = []
+    for k, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        for j in range(11 if r else 1):
+            angle = (k + j / 10) * pi / 2
+            dx, dy = sx * (x - r) + r * cos(angle), sy * (y - r) + r * sin(angle)
+            vertices.append(
+                (pad.center.x_nm + round(dx * c - dy * s), pad.center.y_nm + round(dx * s + dy * c))
+            )
+    return Polygon(list(dict.fromkeys(vertices)))
+
+
 def pad_geometry(pad, *, launch=False):
+    x, y = pad.width_nm / 2, pad.height_nm / 2
+    if pad.shape == "roundrect":
+        r = min(x, y) / 2 if pad.corner_radius_nm is None else pad.corner_radius_nm
+        if not 0 <= r <= min(x, y):
+            raise CandidateViolation(CV.CV_SCHEMA, f"Invalid corner_radius_nm for pad {pad.pad_id}")
+        if not launch and not pad.polygon:
+            return _roundrect(pad, x, y, r)
     if pad.polygon:
         return Polygon(coords(pad.polygon))
-    x, y = pad.width_nm / 2, pad.height_nm / 2
     if pad.shape in ("circle", "oval"):
         r = min(x, y)
         shape = rounded_buffer(LineString([(r - x, r - y), (x - r, y - r)]), r, launch=launch)
@@ -37,8 +58,8 @@ def pad_geometry(pad, *, launch=False):
         margin = int(launch)
         shape = box(-x - margin, -y - margin, x + margin, y + margin)
     elif pad.shape == "roundrect":
-        r = min(x, y) / 2
-        shape = rounded_buffer(box(r - x, r - y, x - r, y - r), r, launch=launch)
+        core = box(r - x, r - y, x - r, y - r).convex_hull
+        shape = rounded_buffer(core, r, launch=True)
     else:
         return Polygon()
     return translate(rotate(shape, pad.rotation_mdeg / 1000, origin=(0, 0)), pad.center.x_nm, pad.center.y_nm)
@@ -119,6 +140,7 @@ def floating_parts(board, topology, unassigned):
 def _mask_dams(board, outer, report):
     layers = defaultdict(list)
     limit = board.fab_rules.min_mask_dam_nm
+    expansion = 2 * board.fab_rules.soldermask_expansion_per_side_nm
     for component in board.components:
         for pad in component.pads:
             for lid in outer.intersection(pad.layer_ids):
@@ -126,11 +148,11 @@ def _mask_dams(board, outer, report):
     for layer, items in layers.items():
         tree = STRtree([g for _, g in items])
         for i, (pad, g) in enumerate(items):
-            for j in sorted(tree.query(g, predicate="dwithin", distance=limit)):
+            for j in sorted(tree.query(g, predicate="dwithin", distance=limit + expansion)):
                 other, h = items[j]
                 if j <= i or (pad.net_id and pad.net_id == other.net_id):
                     continue
-                gap = g.distance(h)
+                gap = max(0, g.distance(h) - expansion)
                 if gap < limit:
                     report(
                         "min_mask_dam",
@@ -201,6 +223,30 @@ def _bounds(shape, r):
     return box(x - r, y - r, u + r, v + r)
 
 
+def _body_collisions(items, tree, report):
+    for i, (a, left) in enumerate(items):
+        for j in sorted(tree.query(left, predicate="intersects")):
+            if j <= i:
+                continue
+            b, right = items[j]
+            if left.touches(right):
+                continue
+            if a.is_shield and left.covers(right) and not (b.is_shield and left.equals(right)):
+                can, part = a, b
+            elif b.is_shield and right.covers(left) and not (a.is_shield and left.equals(right)):
+                can, part = b, a
+            else:
+                report("body_collision", component_ids=[a.component_id, b.component_id])
+                continue
+            if can.height_nm <= part.height_nm:
+                report(
+                    "body_collision",
+                    can.height_nm,
+                    part.height_nm + 1,
+                    component_ids=[can.component_id, part.component_id],
+                )
+
+
 def _holes(board, view, copper, report):
     drills = board.drills
     rules = board.fab_rules
@@ -211,8 +257,10 @@ def _holes(board, view, copper, report):
     by_drill = {p.drill_id: c for c in board.components for p in c.pads if p.drill_id}
     for c in board.components:
         if c.body_outline:
-            bodies[c.side].append((c.component_id, Polygon(coords(c.body_outline))))
+            bodies[c.side].append((c, Polygon(coords(c.body_outline))))
     trees = {side: STRtree([shape for _, shape in items]) for side, items in bodies.items()}
+    for side, tree in trees.items():
+        _body_collisions(bodies[side], tree, report)
     layers = sorted(
         (layer.z_bottom_nm, layer.layer_id) for layer in board.stackup.layers if layer.kind == "copper"
     )
@@ -251,7 +299,7 @@ def _holes(board, view, copper, report):
             if owner and owner.side == side:
                 continue
             for j in sorted(tree.query(shape, predicate="dwithin", distance=radius)):
-                cid = bodies[side][j][0]
+                cid = bodies[side][j][0].component_id
                 collisions += 1
                 report(
                     "tht_cross_side_collision",

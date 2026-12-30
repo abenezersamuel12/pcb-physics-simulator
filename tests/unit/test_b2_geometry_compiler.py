@@ -321,6 +321,24 @@ def test_arc_rotation_slot_and_cutouts():
         )
 
 
+@pytest.mark.parametrize("radius", [None, 0, 1, 75_123, 300_000])
+def test_roundrect_exact_corner_tangent(radius):
+    spec = pad(1, 2 * MM, 3 * MM, shape="roundrect", corner_radius_nm=radius)
+    expected = 150_000 if radius is None else radius
+    shape = geometry(pad_polygon(spec))
+    assert shape.bounds == (1_650_000, 2_700_000, 2_350_000, 3_300_000)
+    assert (2_350_000 - expected, 3_300_000) in shape.exterior.coords
+    assert (2_350_000, 3_300_000 - expected) in shape.exterior.coords
+    # At 1 nm the diagonal sample snaps back to the corner.
+    assert shape.covers(Point(2_350_000, 3_300_000)) == (expected <= 1)
+
+
+def test_roundrect_rejects_oversize_radius():
+    spec = pad(1, MM, MM, shape="roundrect", corner_radius_nm=300_001)
+    with pytest.raises(CandidateViolation, match="CV-SCHEMA.*corner_radius_nm"):
+        compile_fixture(pads=[spec])
+
+
 def test_decode_strict_limits_and_token():
     raw = dumps_canonical_board_ir(example())
     start = perf_counter()
