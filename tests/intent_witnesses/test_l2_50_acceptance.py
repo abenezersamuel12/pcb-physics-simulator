@@ -106,6 +106,8 @@ def _build_l2_50_board() -> BoardIR:
         L2_50_PATH,
         board_id="L2-50",
         explicit_voltage_mv={"GND": 0, "VCC5V": 5000, "VCC_12_4": 12000},
+        voltage_regime="SELV_NO_BARRIER",
+        selv_max_voltage_mv=12_000,
     )
     ports = Terminals(board)
     for rail_id, mv in (("VCC5V", 5000), ("VCC_12_4", 12000)):
@@ -134,6 +136,7 @@ def _build_b12_board() -> BoardIR:
         B12_PATH,
         board_id="B12-OLED",
         explicit_voltage_mv={"GND": 0, "3.3V": 3300},
+        voltage_regime="SELV_NO_BARRIER",
     )
     net_names = {n.net_id: n.name for n in board.nets}
     gnd_id = next(nid for nid, name in net_names.items() if name.upper() == "GND")
@@ -259,6 +262,7 @@ def _build_padne_pure_copper_board(readings: dict[str, list[dict]]) -> BoardIR:
         PADNE_DIR / "design/test_set_1/test_set_1.kicad_pcb",
         board_id="atx_padne_pure_copper",
         explicit_voltage_mv={"GND": 0},
+        voltage_regime="SELV_NO_BARRIER",
     )
     ports = Terminals(board)
     pure_ports = sorted({r["port"] for r in readings["aisler"] if not r["is_resistor_chain"]})
@@ -327,6 +331,8 @@ def test_c1_intact_l2_50_and_3run_cold_replay(tmp_path: Path):
         assert bundle.supervisor_token.network_disabled == (mode == "docker")
         assert bundle.supervisor_token.orphan_processes_detected == 0
         assert "build:connectivity" in bundle.accounting.verified_ids
+        assert "build:insulation" in bundle.accounting.contract_excluded_ids
+        assert bundle.accounting.skip_reasons.get("build:insulation") == SkipReason.NOT_APPLICABLE_SELV
         assert "dc:VCC5V" in bundle.accounting.verified_ids
         assert "dc:VCC_12_4" in bundle.accounting.verified_ids
         assert bundle.field_model is not None
@@ -567,6 +573,7 @@ def test_c5_malformed_non_canonical_inputs_rejected_fast(tmp_path: Path):
         },
         "nets": [{"net_id": 1, "name": "VCC"}],
         "voltage_domains": {
+            "voltage_regime": "SELV_NO_BARRIER",
             "domains": [
                 {
                     "domain_id": 1,
@@ -755,21 +762,29 @@ def test_hardware_atx_padne_74_kelvin_rows(tmp_path: Path):
 
 
 def test_verified_parts_library_and_query_cli(tmp_path: Path):
-    """Track B: Verify offline-built parts library catalog (129 assets, 0 skipped, 0 vector_fit.py) and CLI."""
+    """Track B: Verify offline-built zero-guesswork parts library (0 skipped, 0 vector_fit.py) and CLI."""
     assert not list((ROOT / "src").rglob("*vector_fit*"))
     if not (PARTS_DIR / "catalog_manifest.json").is_file():
         pytest.skip("Pre-built pcb-data/parts_library/catalog_manifest.json not staged in this environment")
     manifest = load_catalog(PARTS_DIR)
-    assert manifest.total_parts >= 129
-    assert manifest.verified_parts >= 90
+    assert manifest.total_parts >= 2_400
+    assert manifest.verified_parts >= 2_200
     assert manifest.failed_parts >= 1
     assert manifest.verified_parts + manifest.failed_parts + manifest.inconclusive_parts == manifest.total_parts
     counts = Counter(e.overall_verdict for e in manifest.entries)
     assert counts[Verdict.SKIPPED] == 0
 
-    # Known non-passive Murata DLW21SN900SQ2L must be flagged FAILED in catalog search.
-    hits = query_parts(PARTS_DIR, search="DLW21")
-    assert len(hits) == 1 and hits[0].overall_verdict == Verdict.FAILED
+    # Official Murata DLW21SN900SQ2L SPICE CM choke is VERIFIED while non-passive .s4p is quarantined.
+    dlw_hits = query_parts(PARTS_DIR, search="DLW21SN900SQ2L")
+    assert any(h.overall_verdict == Verdict.VERIFIED and h.has_behavioral_spice for h in dlw_hits)
+    quarantine = json.loads((PARTS_DIR / "quarantine_manifest.json").read_text(encoding="utf-8"))
+    assert any(
+        "DLW21SN900SQ2.s4p" in entry["source_path"] and "Non-passive" in entry["reason"]
+        for entry in quarantine["entries"]
+    )
+    # Defective reversed TL431 SPICE subcircuit must remain FAILED in catalog search.
+    bad_tl431 = query_parts(PARTS_DIR, search="TL431BQDBZTG4")
+    assert any(h.part_id == "libv2_diode_tl431bqdbztg4_sot_23" and h.overall_verdict == Verdict.FAILED for h in bad_tl431)
 
     res = subprocess.run(
         [sys.executable, "-m", "preflight_library.parts_query_cli", "--catalog", str(PARTS_DIR), "stats"],
@@ -778,5 +793,5 @@ def test_verified_parts_library_and_query_cli(tmp_path: Path):
         check=True,
     )
     stats = json.loads(res.stdout)
-    assert stats["total_parts"] >= 129 and stats["verified_parts"] >= 90 and stats["skipped_parts"] == 0
+    assert stats["total_parts"] >= 2_400 and stats["verified_parts"] >= 2_200 and stats["skipped_parts"] == 0
     _write_receipt(tmp_path, "parts_library_stats", stats)

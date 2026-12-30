@@ -12,7 +12,7 @@ supervisor (`blank-slate-pcb-sim:m2`, `--network none`) across:
   5. Live 3D Palace 0.20 PDN + direct scikit-rf Murata Touchstone & cut-decap
   6. Live 3D openEMS 0.0.35 + nf2ff RF (radiating patch + shunt-fed antenna)
      & real gerber2ems/stub_short aux-origin drill registration
-  7. Expanded offline verified parts library (116/130) & portable manifest hygiene
+  7. Expanded offline verified parts library (2,457 assets) & portable manifest hygiene
   8. 3-run cold byte-identical multiphysics replay & dense-via L6-150 (1,716 vias)
 
 Zero internal solver or hypothesis-ID imports.
@@ -50,6 +50,7 @@ from schemas.board_ir import (
     FabProcessCalibration,
     FabRuleDeck,
     LayerSpec,
+    NetPinLink,
     NetSpec,
     PadSpec,
     PdnPortContract,
@@ -142,6 +143,7 @@ def _pt(x_mm: float, y_mm: float) -> PointNm:
 
 def _basic_domains(net_ids: list[int], max_mv: int = 5_000) -> VoltageDomainMap:
     return VoltageDomainMap(
+        voltage_regime="SELV_NO_BARRIER",
         domains=[
             VoltageDomainSpec(
                 domain_id=1,
@@ -151,7 +153,7 @@ def _basic_domains(net_ids: list[int], max_mv: int = 5_000) -> VoltageDomainMap:
                 max_voltage_mv=max_mv,
                 nominal_voltage_mv=max_mv,
             )
-        ]
+        ],
     )
 
 
@@ -218,6 +220,7 @@ def _build_padne_board(readings: dict[str, list[dict]], fab_cal: FabProcessCalib
         PADNE_DIR / "design/test_set_1/test_set_1.kicad_pcb",
         board_id="padne_v1_m2",
         explicit_voltage_mv={"GND": 0},
+        voltage_regime="SELV_NO_BARRIER",
     )
     ports = Terminals(board)
     pure_ports = sorted({r["port"] for r in readings["aisler"] if not r["is_resistor_chain"]})
@@ -350,7 +353,11 @@ def test_m2_1_atx_padne_adr009_calibration(tmp_path: Path):
 
 
 def _prepare_an50019(filename: str, bc: ThermalBoundarySpec) -> BoardIR:
-    board, _ = import_kicad_pcb_to_board_ir(AN50019_DIR / filename, board_id=filename.removesuffix(".kicad_pcb"))
+    board, _ = import_kicad_pcb_to_board_ir(
+        AN50019_DIR / filename,
+        board_id=filename.removesuffix(".kicad_pcb"),
+        voltage_regime="SELV_NO_BARRIER",
+    )
     q1 = next(c for c in board.components if c.refdes == "Q1")
     # Identify the large MOSFET drain thermal tab (largest pad area) so gate/source pins aren't forced onto pour.
     tab_pad = max(q1.pads, key=lambda p: p.width_nm * p.height_nm)
@@ -634,6 +641,13 @@ def _coupled_electrothermal_coupon(*, dissipation_uw: int, power_tcr_ppm: int, i
         copper=copper,
         components=comps,
         contract=SchematicAndTerminalContract(
+            expected_net_pins=[
+                NetPinLink(component_id=1, logical_pin_group_id=1, net_id=1),
+                NetPinLink(component_id=1, logical_pin_group_id=2, net_id=2),
+                NetPinLink(component_id=2, logical_pin_group_id=1, net_id=1),
+                NetPinLink(component_id=2, logical_pin_group_id=2, net_id=2),
+                NetPinLink(component_id=3, logical_pin_group_id=1, net_id=1),
+            ],
             terminals=terms,
             dc_rails=dc_rails,
             thermal=ThermalContract(
@@ -746,7 +760,11 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
     mode, host = _exec_mode()
 
     # Real gerber2ems/differential Gerber+Excellon import verification
-    g_board, _ = import_gerber_dir_to_board_ir(GERBER2EMS_DIR / "differential/fab", board_id="gerber2ems_diff")
+    g_board, _ = import_gerber_dir_to_board_ir(
+        GERBER2EMS_DIR / "differential/fab",
+        board_id="gerber2ems_diff",
+        voltage_regime="SELV_NO_BARRIER",
+    )
     g_codes = [a.code for a in g_board.preflight_audit]
     assert "EXCELLON_AUX_ORIGIN_ALIGNED" in g_codes and len(g_board.drills) == 31
 
@@ -779,8 +797,10 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
         ],
         voltage_domains=_basic_domains([1, 2, 3, 4], max_mv=3_300),
         copper=[
-            # 1.08 mm CBCPW trace on L1 + solid GND plane on L3
+            # 1.08 mm CBCPW trace on L1 with physical L1 coplanar GND pours at 0.30 mm gap + solid L3 GND plane
             CopperPrimitive(primitive_id=1, layer_id=1, net_id=1, kind="region", polygon=_rect(2.0, 4.46, 28.0, 5.54)),
+            CopperPrimitive(primitive_id=5, layer_id=1, net_id=4, kind="region", polygon=_rect(1.0, 1.0, 29.0, 4.16)),
+            CopperPrimitive(primitive_id=6, layer_id=1, net_id=4, kind="region", polygon=_rect(1.0, 5.84, 29.0, 9.0)),
             # 0.70 mm differential pair (0.25 mm spacing) on L1
             CopperPrimitive(primitive_id=2, layer_id=1, net_id=2, kind="region", polygon=_rect(2.0, 12.0, 28.0, 12.70)),
             CopperPrimitive(primitive_id=3, layer_id=1, net_id=3, kind="region", polygon=_rect(2.0, 12.95, 28.0, 13.65)),
@@ -823,7 +843,12 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
     )
     b, _ = _sim(board, SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=180.0), mode, host)
     assert not b.infra_events and not b.assumption_violations
-    assert b.overall_verdict == Verdict.VERIFIED
+    assert not b.accounting.failed_ids
+    assert b.overall_verdict == Verdict.INCONCLUSIVE
+    assert "si:ro4350b_cbcpw_50" in b.accounting.verified_ids
+    assert "si:ro4350b_diff_100" in b.accounting.verified_ids
+    assert "build:connectivity" in b.accounting.held_ids
+    assert "build:insulation" in b.accounting.contract_excluded_ids
     by_id = {s.route_id: s for s in b.field_model.si_lines}
     cb = by_id["ro4350b_cbcpw_50"]
     df = by_id["ro4350b_diff_100"]
@@ -854,7 +879,11 @@ def test_m2_4_si_2d_tem_cbcpw_differential_and_gerber2ems(tmp_path: Path):
         mode,
         host,
     )
-    assert not b_thin.infra_events and not b_thin.assumption_violations and b_thin.overall_verdict == Verdict.VERIFIED
+    assert not b_thin.infra_events and not b_thin.assumption_violations
+    assert not b_thin.accounting.failed_ids
+    assert b_thin.overall_verdict == Verdict.INCONCLUSIVE
+    assert "si:ro4350b_cbcpw_50" in b_thin.accounting.verified_ids
+    assert "build:connectivity" in b_thin.accounting.held_ids
     cb_thin = next(s for s in b_thin.field_model.si_lines if s.route_id == "ro4350b_cbcpw_50")
     cb_thin_err_pct = abs(cb_thin.z0_ohm - cb_thin.cbcpw_2h_z0_ohm) / cb_thin.z0_ohm * 100.0
     assert cb_thin_err_pct < 1.5
@@ -999,6 +1028,10 @@ def _pdn_palace_coupon(*, attach_decap: bool) -> BoardIR:
         drills=drills,
         components=comps,
         contract=SchematicAndTerminalContract(
+            expected_net_pins=[
+                NetPinLink(component_id=1, logical_pin_group_id=1, net_id=1),
+                NetPinLink(component_id=1, logical_pin_group_id=2, net_id=2),
+            ],
             terminals=[
                 TerminalGroupSpec(
                     terminal_group_id=1, name="VDD_PORT", component_id=1, logical_pin_group_id=1, net_id=1, role="source"
@@ -1169,6 +1202,10 @@ def _rf_openems_coupon(*, shunt_fed: bool) -> BoardIR:
                 )
             ],
             contract=SchematicAndTerminalContract(
+                expected_net_pins=[
+                    NetPinLink(component_id=1, logical_pin_group_id=1, net_id=1),
+                    NetPinLink(component_id=1, logical_pin_group_id=2, net_id=1),
+                ],
                 terminals=[
                     TerminalGroupSpec(
                         terminal_group_id=1, name="RF_FEED", component_id=1, logical_pin_group_id=1, net_id=1, role="rf_port"
@@ -1245,6 +1282,10 @@ def _rf_openems_coupon(*, shunt_fed: bool) -> BoardIR:
             )
         ],
         contract=SchematicAndTerminalContract(
+            expected_net_pins=[
+                NetPinLink(component_id=1, logical_pin_group_id=1, net_id=1),
+                NetPinLink(component_id=1, logical_pin_group_id=2, net_id=2),
+            ],
             terminals=[
                 TerminalGroupSpec(
                     terminal_group_id=1, name="RF_FEED", component_id=1, logical_pin_group_id=1, net_id=1, role="rf_port"
@@ -1277,7 +1318,11 @@ def test_m2_6_live_openems_3d_rf_shunt_and_gerber2ems_stub_short(tmp_path: Path)
     mode, host = _exec_mode()
 
     # Real gerber2ems/stub_short aux-origin Excellon registration check
-    stub_board, _ = import_gerber_dir_to_board_ir(GERBER2EMS_DIR / "stub_short/fab", board_id="gerber2ems_stub_short")
+    stub_board, _ = import_gerber_dir_to_board_ir(
+        GERBER2EMS_DIR / "stub_short/fab",
+        board_id="gerber2ems_stub_short",
+        voltage_regime="SELV_NO_BARRIER",
+    )
     stub_codes = [a.code for a in stub_board.preflight_audit]
     assert "EXCELLON_AUX_ORIGIN_ALIGNED" in stub_codes and len(stub_board.drills) == 1
 
@@ -1329,13 +1374,13 @@ def test_m2_6_live_openems_3d_rf_shunt_and_gerber2ems_stub_short(tmp_path: Path)
 
 
 def test_m2_7_expanded_parts_library_and_zero_host_paths(tmp_path: Path):
-    """M2-7: Expanded verified parts library (116/130) + zero vector_fit.py + zero personal host paths."""
+    """M2-7: Expanded zero-guesswork visual parts library (2,457 assets) + zero vector_fit.py + zero host paths."""
     assert not list((ROOT / "src").rglob("*vector_fit*"))
     manifest = load_catalog(PARTS_DIR)
-    assert manifest.total_parts == 130
-    assert manifest.verified_parts == 116
-    assert manifest.failed_parts == 2
-    assert manifest.inconclusive_parts == 12
+    assert manifest.total_parts == 2_457
+    assert manifest.verified_parts == 2_217
+    assert manifest.failed_parts == 154
+    assert manifest.inconclusive_parts == 86
     counts = Counter(e.overall_verdict for e in manifest.entries)
     assert counts[Verdict.SKIPPED] == 0
 
@@ -1344,18 +1389,29 @@ def test_m2_7_expanded_parts_library_and_zero_host_paths(tmp_path: Path):
     v_ibis = sum(1 for e in manifest.entries if e.has_verified_ibis and e.overall_verdict == Verdict.VERIFIED)
     v_sxp = sum(1 for e in manifest.entries if e.has_verified_touchstone and e.overall_verdict == Verdict.VERIFIED)
     v_ds = sum(1 for e in manifest.entries if e.has_datasheet and e.overall_verdict == Verdict.VERIFIED)
-    assert v_spice == 74 and v_ibis == 9 and v_sxp == 23 and v_ds == 10
+    assert v_spice == 74 and v_ibis == 12 and v_sxp == 23 and v_ds == 2_109
 
-    # Genuinely defective assets MUST remain FAILED
-    dlw = query_parts(PARTS_DIR, search="DLW21")
-    assert len(dlw) == 1 and dlw[0].overall_verdict == Verdict.FAILED
-    bad_pdf = query_parts(PARTS_DIR, search="1N4148W_CD4148")
-    assert len(bad_pdf) == 1 and bad_pdf[0].overall_verdict == Verdict.FAILED
+    # Official Murata DLW21SN900SQ2L SPICE model is VERIFIED while non-passive .s4p sits in quarantine_manifest.json
+    dlw_hits = query_parts(PARTS_DIR, search="DLW21SN900SQ2L")
+    assert any(h.overall_verdict == Verdict.VERIFIED and h.has_behavioral_spice for h in dlw_hits)
+    quarantine = json.loads((PARTS_DIR / "quarantine_manifest.json").read_text(encoding="utf-8"))
+    assert any(
+        "DLW21SN900SQ2.s4p" in entry["source_path"] and "Non-passive" in entry["reason"]
+        for entry in quarantine["entries"]
+    )
+    # Genuinely defective assets MUST remain FAILED while official Diodes Inc. 1N4148W PDF is VERIFIED
+    bad_tl431 = query_parts(PARTS_DIR, search="TL431BQDBZTG4")
+    assert any(h.part_id == "libv2_diode_tl431bqdbztg4_sot_23" and h.overall_verdict == Verdict.FAILED for h in bad_tl431)
+    d1n4148 = query_parts(PARTS_DIR, search="1N4148W")
+    assert any(h.part_id == "datasheet_1N4148W_SOD123_Diodes_official" and h.overall_verdict == Verdict.VERIFIED for h in d1n4148)
+    assert any(h.part_id == "datasheet_1N4148W_SOD123_Diodes_clean" and h.overall_verdict == Verdict.FAILED for h in d1n4148)
 
-    # Portable path hygiene: zero personal host paths in manifest.json or parts_library/
+    # Zero pdftotext extractions and zero personal host paths across manifest.json and parts_library/
     assert "/Users/" not in (DATA / "manifest.json").read_text(encoding="utf-8")
     for jf in PARTS_DIR.rglob("*.json"):
-        assert "/Users/" not in jf.read_text(encoding="utf-8"), f"Personal path leaked in {jf}"
+        raw_txt = jf.read_text(encoding="utf-8")
+        assert "/Users/" not in raw_txt, f"Personal path leaked in {jf}"
+        assert "pdftotext" not in raw_txt or "pdftotext retired" in raw_txt, f"Legacy pdftotext leaked in {jf}"
 
     _write_receipt(
         tmp_path,
@@ -1369,6 +1425,7 @@ def test_m2_7_expanded_parts_library_and_zero_host_paths(tmp_path: Path):
             "verified_ibis": v_ibis,
             "verified_touchstone": v_sxp,
             "verified_datasheets": v_ds,
+            "quarantined_assets": len(quarantine["entries"]),
             "zero_host_paths": True,
         },
     )
@@ -1431,7 +1488,7 @@ def test_m2_8_cold_byte_identical_multiphysics_replay_and_l6_150_dense_via(tmp_p
     assert shas[0] == shas[1] == shas[2]
 
     # Real dense-via L4-110 (2,379 vias / 2,396 drills) offline import + Docker B2/B3 verification (1,200s cap)
-    l4_board, _ = import_easyeda_to_board_ir(L4_110_ZIP, board_id="L4-110")
+    l4_board, _ = import_easyeda_to_board_ir(L4_110_ZIP, board_id="L4-110", voltage_regime="SELV_NO_BARRIER")
     vias_count = sum(d.kind == "via" for d in l4_board.drills)
     assert vias_count >= 2_300
     t0 = time.perf_counter()
