@@ -310,12 +310,21 @@ def _wall_point(via, ring, tracks):
         if lines:
             nearest = min(lines, key=lambda v: (abs(v - center), v))
             candidates.append((abs(nearest - center), axis, nearest))
+    endpoint = x in tracks[0] and y in tracks[1]
+    walls = []
     rows = [(axis, row) for _, axis, row in sorted(candidates)]
-    for axis, row in [*rows, (0, y), (1, x)]:
+    if not endpoint:
+        rows.extend([(0, y), (1, x)])
+    for axis, row in rows:
         for side in (-1, 1):
             point = (x + side * radius, row) if axis == 0 else (row, y + side * radius)
             if ring.contains(sh.Point(point)):
-                return point
+                if not endpoint:
+                    return point
+                clearance = min(abs(point[axis] - t) for t in tracks[axis])
+                walls.append((clearance, point))
+    if walls:
+        return max(walls, key=lambda wall: wall[0])[1]  # Stable ties prefer axis 0.
     return ring.representative_point().coords[0]
 
 
@@ -447,18 +456,23 @@ def _grid(scene, scale):
                     abs(v - x) >= 0.3 * maximum for x in anchors[i]
                 ):
                     anchors[i].add(v)
-        subdivisions = {}
-        for (d, lo, hi), launch in zip(gaps, scene.launches):
-            width = launch.width if launch else None
-            if d == 2 and i == 2:
+        if i == 2:
+            subdivisions = {}
+            for (d, lo, hi), launch in zip(gaps, scene.launches):
+                if d != 2:
+                    continue
                 for layer in scene.dielectrics:
                     start = layer.z_bottom_nm
                     stop = start + layer.thickness_nm
                     if lo[2] <= start and stop <= hi[2]:
-                        n = max(3, math.ceil((stop - start) / width))
+                        n = max(3, math.ceil((stop - start) / launch.width))
                         _budget(n * 32**2)
                         subdivisions[start, stop] = max(n, subdivisions.get((start, stop), 0))
-            elif d != i:
+            for (start, stop), n in subdivisions.items():
+                anchors[2].update(np.linspace(start, stop, n + 1))
+        for (d, lo, hi), launch in zip(gaps, scene.launches):
+            if d != i:
+                width = launch.width if launch else None
                 pitch = min(
                     maximum * 0.5,
                     3 * width / 8 if width else (hi[d] - lo[d]) / 2,
@@ -470,8 +484,6 @@ def _grid(scene, scale):
                 for v in (lo[i] - pitch, lo[i] + pitch):
                     if all(abs(v - x) >= pitch * 0.75 for x in anchors[i]):
                         anchors[i].add(v)
-        for (start, stop), n in subdivisions.items():
-            anchors[2].update(np.linspace(start, stop, n + 1))
         step = max([maximum * scale] + [b - a for a, b in spans if b - a <= maximum])
         axis = _axis(anchors[i], step, wave / 4)
         widths = np.diff(axis)

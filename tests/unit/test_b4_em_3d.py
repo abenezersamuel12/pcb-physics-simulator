@@ -2257,10 +2257,11 @@ def test_return_edge_inside_overlapping_feed_has_no_transverse_pec_tine(reverse)
 
 
 @pytest.mark.parametrize("axis", [0, 1])
-def test_strip_via_reuses_center_line_after_rotation(axis):
+@pytest.mark.parametrize("position", [5, 6])
+def test_strip_via_reuses_center_line_after_rotation(axis, position):
     def mesh(transverse):
         b, k = _straight_track_coupon(transverse)
-        x, y = (4, 5) if transverse == 0 else (5, 4)
+        x, y = (4, position) if transverse == 0 else (position, 4)
 
         def circle(radius):
             return [
@@ -2289,10 +2290,12 @@ def test_strip_via_reuses_center_line_after_rotation(axis):
 
     wall, grid = mesh(axis)
     assert wall[axis] == 4 * MM
-    assert wall[1 - axis] == 5 * MM - 137500
+    assert wall[1 - axis] == position * MM - 137500
     assert np.diff(grid[axis]).min() >= 185000 * 3 / 8 * 0.75
     _, rotated = mesh(1 - axis)
-    assert np.array_equal(grid[axis], rotated[1 - axis])
+    assert np.diff(grid[1 - axis]).min() >= 50000
+    assert np.array_equal(grid[0], rotated[1])
+    assert np.array_equal(grid[1], rotated[0])
     assert math.prod(len(a) - 1 for a in grid) == math.prod(len(a) - 1 for a in rotated)
 
 
@@ -2304,6 +2307,21 @@ def test_unequal_ports_share_one_uniform_core_grid():
     assert [launch.width for launch in scene.launches] == [MM, 185000]
     z = rf._grid(scene, 0.6)[2]
     assert np.diff(z[(35000 <= z) & (z <= 785000)]).tolist() == [150000] * 5
+
+
+def test_mixed_port_order_preserves_core_spacing():
+    b, k = coupon(rf=True, dual=True)
+    pads = k.topology.resolved_terminals
+    pads[2] = pads[2].model_copy(update=dict(polygon=rect(5, 3.9075, 6, 4.0925)))
+    scene = rf._scene(b, k, b.contract.rf_ports[0], FidelityMode.FULL_3D, False)
+    lo = [2 * MM, 4 * MM, scene.z[1]]
+    scene.gaps[0] = (0, lo, [lo[0] + 300002, *lo[1:]])
+    scene.launches[0] = None
+    z = rf._grid(scene, 0.6)[2]
+    scene.gaps.reverse()
+    scene.launches.reverse()
+    assert np.array_equal(z, rf._grid(scene, 0.6)[2])
+    assert np.diff(z).min() >= 50000
 
 
 def test_overhanging_return_edge_preserves_strip_pitch():
