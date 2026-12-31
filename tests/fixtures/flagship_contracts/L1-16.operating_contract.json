@@ -1,0 +1,269 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 500000,
+      "evidence": {
+        "rationale": "FSV10100V Trench Schottky boost diode (~0.5 V Vf at 1.0 A avg output current -> ~500 mW).",
+        "reference": "L1-16 schematic and BOM, D1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_24a7ceca90d024d07f245acc20024db09d5b44b6a6757f8bbef50846c91be5a9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via C719813, FSV10100V.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_24a7ceca90d024d07f245acc20024db09d5b44b6a6757f8bbef50846c91be5a9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D3 unique verified catalog match via C719813, FSV10100V.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_24a7ceca90d024d07f245acc20024db09d5b44b6a6757f8bbef50846c91be5a9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F1 unique verified catalog match via BSMD1206C-2100T, C41367232.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_664c66ddf6316ab22bec4d4d0b73b9d0342324f35ccc9fcadf79c014a3e319e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F2 unique verified catalog match via BSMD1206C-2100T, C41367232.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_664c66ddf6316ab22bec4d4d0b73b9d0342324f35ccc9fcadf79c014a3e319e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "P1 unique verified catalog match via C8465, WJ500V-5.08-2P.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "P1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "P2 unique verified catalog match via C8465, WJ500V-5.08-2P.",
+        "reference": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "P2"
+    },
+    {
+      "dissipation_uw": 1300000,
+      "evidence": {
+        "rationale": "XL6019E1 (TO-263-5, ~115 mOhm Rds(on), 180 kHz) switching ~2.65 A avg input current at 58% duty for 48 V / 1 A output (~0.5 W conduction + ~0.8 W switching loss).",
+        "reference": "L1-16 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "FCH1365-470M 47 uH inductor (~65 mOhm DCR) carrying ~2.65 A avg input current (~460 mW copper + ~140 mW core loss).",
+        "reference": "L1-16 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_457cb89ecbae5e104534b639112a8614e2a9a91dd11da1e14aa770759464a967",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "48V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 48000,
+      "supply_net_id": 2
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "a572549d8a6b412a5d614b02f5a13ba21616be896ed816dfa82bec67df5da892",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "XL6019E1 non-isolated 180 kHz boost regulator sharing common GND (net 1) between 20 V input P1 and 48 V output P2.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "FCH1365-470M 47 uH non-isolating boost energy-storage inductor.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "FSV10100V (10 A, 100 V) Schottky boost rectifier diode.",
+        "refdes": "D1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Non-isolated 20 V to 48 V DC-DC boost converter staying within 60 V DC SELV limit (max 48 V DC), sharing common GND with zero milled slots and no galvanic isolation."
+  },
+  "notes": [
+    "Feedback divider verified: R2=75k / R3=2k with XL6019E1 Vfb=1.25 V yields 48.125 V output.",
+    "Design defect flag (RC snubber): C3=100 nF (50 V) + R1=4.7 Ohm (0805) directly on the 48 V, 180 kHz SW node has C*V^2*f > 40 W; C3 is ~100x too large for a switch-node snubber and would overheat R1 unless depopulated or resized to <= 1 nF.",
+    "Component rating flag: output fuse F2 (BSMD1206C-2100T) is rated 32 V DC on a 48 V output rail, and C3 is rated 50 V on a 48 V+ ringing switch node.",
+    "Boosted 48 V DC output rail from output fuse F2 to output terminal block P2 (net 2 '48V', return net 1 'GND'); 1.0 A nominal load (48 W) keeps XL6019E1 peak switch current (~3.4 A at 20 V->48 V) comfortably under its 5 A switch limit.",
+    "Source return taken at C4 ground on the pre-fuse output reservoir."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L1-16-XL6019E1 20 V to 48 V Boost Power Supply.zip",
+    "archive_sha256": "fd18ebe31bc30966b1407ee64ea17109ffa7fb9d6534aae3e3659de7fa505e23",
+    "pcb_ordinal": 1,
+    "project_member": "L1-16-XL6019E1 20 V to 48 V Boost Power Supply/Native_Project/L1-16-XL6019E1 20 V to 48 V Boost Power Supply.epro2",
+    "scenario_id": "L1-16-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Title block states 'XL6019E1 20 V to 48 V Boost Power Supply'; 2-pin 5.08 mm terminal block P1 (WJ500V-5.08-2P) feeds VIN/GND through fuse F1 and 35 V input caps C1/C2 into XL6019E1 boost IC U1, boosted to 48 V (R2=75k/R3=2k -> 1.25*(1+75/2)=48.1 V) at output P2.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VIN",
+      "GND"
+    ],
+    "input_refdes": [
+      "P1"
+    ],
+    "max_source_voltage_mv": 20000
+  },
+  "terminals": [
+    {
+      "component_id": 3,
+      "logical_pin_group_id": 6,
+      "name": "F2.2 48V source",
+      "net_id": 2,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 10,
+      "name": "P2.2 48V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 2,
+      "name": "C4.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 11,
+      "name": "P2.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      15,
+      13,
+      6
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 48000,
+        "min_voltage_mv": 0,
+        "name": "primary_selv",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "nominal_voltage_mv": 48000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

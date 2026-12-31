@@ -1,0 +1,399 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 12V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 12V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 12V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 12V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 24V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D5"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 24V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D6"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 24V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D7",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D7"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "1N4007 24V-rail bridge diode conduction loss.",
+        "reference": "L2-41 schematic and BOM, D8",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D8"
+    },
+    {
+      "dissipation_uw": 2500000,
+      "evidence": {
+        "rationale": "XREFD20-S251004 step-down power transformer core and copper losses (~2.5 W at ~18W combined output).",
+        "reference": "L2-41 schematic and BOM, T1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "T1"
+    },
+    {
+      "dissipation_uw": 2000000,
+      "evidence": {
+        "rationale": "7812 TO-220 linear regulator dissipating ~4V dropout at 500 mA load (~2.0 W, unheatsinked).",
+        "reference": "L2-41 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_6de0d3e100da2fffe3ad296493df2765f6ca8de35e9c14e08804480e3cb58bb5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 2500000,
+      "evidence": {
+        "rationale": "LM7824T TO-220 linear regulator dissipating ~5V dropout at 500 mA load (~2.5 W, unheatsinked).",
+        "reference": "L2-41 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 500000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "VOUT_24V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 24000,
+      "supply_net_id": 8
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 5000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 1,
+      "domain_b_id": 3,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 5000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    }
+  ],
+  "imported_board_ir_sha256": "c6e3f6f9f4de86d3b45fbf8611bf680f72e1d0d1e6e9762a8cf3083e1f889c85",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "XREFD20-S251004 custom 3-winding step-down power transformer providing galvanic isolation between primary AC mains winding N1 ($1N4198/$1N4199) and dual secondary windings N2 (12V rail) and N3 (24V rail).",
+        "refdes": "T1",
+        "role": "transformer"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 12V rail.",
+        "refdes": "D1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 12V rail.",
+        "refdes": "D2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 12V rail.",
+        "refdes": "D3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 12V rail.",
+        "refdes": "D4",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 24V rail.",
+        "refdes": "D5",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 24V rail.",
+        "refdes": "D6",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 24V rail.",
+        "refdes": "D7",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 1N4007 bridge rectifier diode for 24V rail.",
+        "refdes": "D8",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side 7812 TO-220 12V linear regulator.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "Secondary-side LM7824T TO-220 24V linear regulator.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Isolation power transformer T1 (XREFD20-S251004) separates primary AC mains input CN3/N1 ($1N4198, $1N4199; 240 VAC RMS / 340 V peak) from the common-grounded dual 12V and 24V isolated secondary circuits (GND, N2, N3, D1-D8, U1, U2, CN1, CN2). No milled creepage slots exist on the PCB, and T1 primary-to-secondary top-layer pad clearance is only ~2.19 mm, requiring reinforced-insulation review."
+  },
+  "notes": [
+    "Secondary 12V (U1/CN1, net 6) and 24V (U2/CN2, net 8) outputs share secondary GND (net 1) and are galvanically isolated as a group from primary AC winding N1 ($1N4198/$1N4199, nets 3 and 9) via T1.",
+    "PCB layout inspection shows only ~2.19 mm top-layer copper clearance between T1 primary pad 12 ($1N4198) and secondary pad 10 ($1N4183) with no creepage slot, which is insufficient for 240 VAC reinforced insulation under IEC 62368-1 / 60664-1.",
+    "Unregulated secondary bulk capacitors C2 and C5 are rated 35V (2200uF), bounding secondary rectified peak voltage to <=32V.",
+    "Reinforced primary to secondary spacing study at 240 Vrms / 340 V peak, OVC II, PD2, material group IIIa.",
+    "LM7824T linear regulator U2 supplies regulated 24V ($1N4197, net 8) and secondary GND (net 1) to output terminal block CN2 over a 25.4 mm path at 500 mA steady-state load."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-41-Isolated Dual-Output 12 V and 24 V Power Board.zip",
+    "archive_sha256": "50b167e2614488a80b9fabac5a4e1d1ee69de8a0ad1380253888959885ceca36",
+    "pcb_ordinal": 1,
+    "project_member": "L2-41-Isolated Dual-Output 12 V and 24 V Power Board/Native_Project/L2-41-Isolated Dual-Output 12 V and 24 V Power Board.epro2",
+    "scenario_id": "L2-41-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "CN3 (WJ500V-5.08-02P-14-00A 300VAC terminal block) drives primary winding N1 ($1N4198, $1N4199) of custom 3-winding step-down isolation power transformer T1 (XREFD20-S251004); isolated secondaries N2 and N3 feed 50/60Hz 1N4007 diode bridges (D1-D4, D5-D8), 2200uF/35V smoothing caps (C2, C5), and linear regulators U1 (7812 -> 12V CN1) and U2 (LM7824T -> 24V CN2).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "$1N4198",
+      "$1N4199"
+    ],
+    "input_refdes": [
+      "CN3"
+    ],
+    "max_source_voltage_mv": 340000
+  },
+  "terminals": [
+    {
+      "component_id": 26,
+      "logical_pin_group_id": 49,
+      "name": "U2.3 $1N4197 source",
+      "net_id": 8,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 18,
+      "logical_pin_group_id": 32,
+      "name": "CN2.1 $1N4197 load",
+      "net_id": 8,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 26,
+      "logical_pin_group_id": 48,
+      "name": "U2.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 18,
+      "logical_pin_group_id": 31,
+      "name": "CN2.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      26,
+      25,
+      27,
+      20,
+      21,
+      22,
+      23,
+      2,
+      3,
+      4,
+      5
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 340000,
+        "min_voltage_mv": -340000,
+        "name": "PRIMARY_AC_MAINS",
+        "net_ids": [
+          3,
+          9
+        ],
+        "nominal_voltage_mv": 240000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "SECONDARY_GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 32000,
+        "min_voltage_mv": 0,
+        "name": "SECONDARY_12V_24V_DC",
+        "net_ids": [
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 5000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 1,
+        "domain_b_id": 3,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 5000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

@@ -1,0 +1,614 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BAT2 unique verified catalog match via C21882464, CR1220.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_5d2730117bd288553017b0287331754bf105093576db249a6e4fb6b359384fff",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BAT2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C30 unique verified catalog match via GRM1885C1H9R0BA01D.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_c_9pf_0603",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C30"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C31 unique verified catalog match via GRM1885C1H9R0BA01D.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_c_9pf_0603",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C31"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D1 unique verified catalog match via C7420375, SM712.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_41a91f8218a485ecb9375043c3470cde7d1522781696506f223affce24ff66ef",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via C151305, SRV05-4HTG.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_8b4b5717625c05d45cce2d9dd63574d7f8b94942ef5c2cd8603f280d94471da3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DSUB1 unique verified catalog match via C141882, D-DMR009PF-D002.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d9a1f06bcd1c4a2e02c596030dd790262da9a2dbef92fa2316226c4d43b6bf84",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DSUB1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F1 unique verified catalog match via C46641014, SMD1206-050-16.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac89288fcdc8403c272ba798bd0d23a7e3c594ff5b1ee6dfc8cb1d731ff452f9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F2 unique verified catalog match via C46641014, SMD1206-050-16.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac89288fcdc8403c272ba798bd0d23a7e3c594ff5b1ee6dfc8cb1d731ff452f9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F4 unique verified catalog match via C53325740, SMD1206-110-24.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac89288fcdc8403c272ba798bd0d23a7e3c594ff5b1ee6dfc8cb1d731ff452f9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H10 unique verified catalog match via C2691448, PZ254V-11-04P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H12 unique verified catalog match via C492404, PZ254V-11-05P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H12"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H3 unique verified catalog match via C2937625, PZ254V-11-03P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H4 unique verified catalog match via C2937625, PZ254V-11-03P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H5 unique verified catalog match via C2691448, PZ254V-11-04P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C157741, LTST-C193KRKT-5A.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_bd27859fb9adddffa918ceb08149db8568ad1242ab593fbbc53e16caeb52103f",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via C157741, LTST-C193KRKT-5A.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_bd27859fb9adddffa918ceb08149db8568ad1242ab593fbbc53e16caeb52103f",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "P2 unique verified catalog match via C8465, WJ500V-5.08-2P.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "P2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "R31 unique verified catalog match via C310266, RS-03K1200FT.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_0ef05b6c930def860b42d0640b3b0eacb5ab469b47b3235801b55223c249958d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R31"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW1 unique verified catalog match via C2837531, KH-6X6X5H-STM.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2701014ea5ea3e0f7cdd71a28fd5b766cbf4eca1c2f79cce78284fdeb6831e4f",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW2 unique verified catalog match via C2991196, EC11L1525G01.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3358e123e65421268077d77c62be1862ba930f2259fcb86aedf13985c257df43",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW2"
+    },
+    {
+      "dissipation_uw": 660000,
+      "evidence": {
+        "rationale": "ESP32-WROOM-32-N4 WiFi/BLE SoC module (~200 mA avg active TX at 3.3V = ~0.66 W).",
+        "reference": "L5-145 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_85feba3439aa1986657bdc42a5974a0d413e041b7e13341cf0f05276f8e83e65",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U10 unique verified catalog match via C22371297, PSC-1608U52GC-G4.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b8aa30f0158fde0fa5ac27078ce077f7fa5e34371cf86d6337657699ef38a83a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U10"
+    },
+    {
+      "dissipation_uw": 510000,
+      "evidence": {
+        "rationale": "AMS1117-3.3 SOT-223 LDO dropping 5V to 3.3V (1.7V drop) at ~300 mA total 3.3V system load (~0.51 W).",
+        "reference": "L5-145 schematic and BOM, U11",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U11"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U12 unique verified catalog match via C42377749, WJ500V-5.08-04P-14-00A.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b66ffcb1bb8739b1b94f3c113369e4138fa8336a7356d19870647364b3a03ba9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U12"
+    },
+    {
+      "dissipation_uw": 100000,
+      "evidence": {
+        "rationale": "MAX3232ESE+T RS-232 charge-pump transceiver for smart scale interface (~0.10 W).",
+        "reference": "L5-145 schematic and BOM, U16",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U16"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U2 unique verified catalog match via C2899996, LS Q976-NR-1-0-20-R18.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a53d84c74351ee23f32ca89e59368145101aa802bbe3e27ce2828c7ac738f323",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 150000,
+      "evidence": {
+        "rationale": "MAX3485ESA RS-485 transceiver driving 120-ohm terminated differential bus (~0.15 W).",
+        "reference": "L5-145 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_aa3ff7b2b9b7fe97913e7c8aa5a71e3e5a7387a3e9eea9214ead72cd768bca79",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "MP1584EN-LF-Z 12V-to-5V buck converter delivering ~2.5W at ~86% efficiency (~0.40 W loss).",
+        "reference": "L5-145 schematic and BOM, U9",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_b5daa5997679ab59d45115dd44f70ac26d095e59867a560261482d42b350cda4",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB1 unique verified catalog match via C2765186, TYPE-C 16PIN 2MD(073).",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b0b09b567ba6ca1748573078e8030ed66d5802ecaeea1a3973ae8d6914bbe5ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "X1 unique verified catalog match via C5213671, XKXGI-SUA-32.768K.",
+        "reference": "L5-145-ESP32 Drying Process Monitoring and Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1fca908bd2799ff5f360dcc4e4bb84314460da2d0564f9f32aba83ee15e96267",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "X1"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 500000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "VCC_12V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 12000,
+      "supply_net_id": 4
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "9c52fa2425290013f35c89471d4c2a67673b34e8b2530e14459aa91ec5c9f067",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "MP1584EN-LF-Z non-isolated step-down buck converter from VCC_12V to VCC_5V sharing common GND.",
+        "refdes": "U9",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "AMS1117-3.3 non-isolated linear regulator from VCC_5V to VCC_3V3 sharing common GND.",
+        "refdes": "U11",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "KF128-5.08-2P-AA low-voltage 5V DC open-collector output header (VCC_5V / Q2 SS8050) for driving an external off-board SSR; carries no AC mains on PCB.",
+        "refdes": "U13",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "KF128-5.08-2P-AA low-voltage 5V DC open-collector output header (VCC_5V / Q3 SS8050) for driving an external off-board SSR; carries no AC mains on PCB.",
+        "refdes": "U14",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5.52x23.12 mm board-edge cutout at x=[94.48, 100.00] mm directly adjacent to ESP32-WROOM-32-N4 (U1 at x=83.44 mm); RF PCB antenna keepout edge cutout, not an HV creepage slot.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70x0.70 mm unplated locating hole directly under USB Type-C receptacle USB1 (TYPE-C 16PIN 2MD(073)); mechanical connector alignment boss hole.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70x0.70 mm unplated locating hole 5.78 mm from slot 2 directly under USB Type-C receptacle USB1 (TYPE-C 16PIN 2MD(073)); mechanical connector alignment boss hole.",
+        "slot_id": 3
+      }
+    ],
+    "summary_rationale": "Confirmed by visual inspection of Schematic_01.png and Schematic_02.png: zero AC mains relays, triacs, SSRs, optocouplers, or transformers exist on this PCB. The Dual SSR Control Module only outputs 5V DC transistor drive to external off-board SSRs. All 3 milled slots are strictly mechanical (ESP32 antenna edge notch and two 0.70 mm USB-C locating bosses)."
+  },
+  "notes": [
+    "Verified from Schematic_02.png ('Dual SSR Control Module'): NO AC mains relay, SSR, or heater power circuit is mounted on the PCB; U13 and U14 only provide 5V DC low-side-switched control outputs via SS8050 transistors Q2/Q3 to external off-board SSRs.",
+    "All 3 milled slots verified from PCB geometry: slot 1 is the ESP32-WROOM-32 PCB antenna edge keepout cutout; slots 2 and 3 are the two 0.70 mm NPTH alignment bosses under USB1.",
+    "2-layer FR-4 stackup already has er_ppm=4500000 and tan_delta_ppm=20000 populated.",
+    "Primary 12V DC supply entering via P2/F4 into bulk input cap C17 (on VCC_12V/GND) feeding MP1584EN-LF-Z buck converter U9 (on VCC_12V/GND) plus RS-485/power output headers H5 and U12 (~500 mA typical system draw)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L5-145-ESP32 Drying Process Monitoring and Control Board.zip",
+    "archive_sha256": "ded490fa1aee008edbd3f68e0655183381998fd0db63b6061a5a3656eef448df",
+    "pcb_ordinal": 1,
+    "project_member": "L5-145-ESP32 Drying Process Monitoring and Control Board/Native_Project/L5-145-ESP32 Drying Process Monitoring and Control Board.epro2",
+    "scenario_id": "L5-145-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Primary DC input enters via 2-pin 5.08 mm terminal P2 (WJ500V-5.08-2P) through 24V 1.1A PTC fuse F4 (SMD1206-110-24) onto VCC_12V (12V buck input to MP1584EN-LF-Z U9 -> VCC_5V -> AMS1117-3.3 U11 -> VCC_3V3). Secondary 5V input enters via USB-C port USB1 through 16V 0.5A PTC fuses F1/F2 onto VCC_5V. Schematic_02.png confirms 'Dual SSR Control Module' terminals U13/U14 only output 5V DC open-collector drive (VCC_5V + SS8050 Q2/Q3) to external off-board SSRs with zero AC mains on the PCB.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VCC_12V",
+      "VCC_5V",
+      "GND"
+    ],
+    "input_refdes": [
+      "P2",
+      "USB1"
+    ],
+    "max_source_voltage_mv": 12000
+  },
+  "terminals": [
+    {
+      "component_id": 6,
+      "logical_pin_group_id": 11,
+      "name": "C17.2 VCC_12V source",
+      "net_id": 4,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 62,
+      "logical_pin_group_id": 208,
+      "name": "U9.7 VCC_12V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 6,
+      "logical_pin_group_id": 12,
+      "name": "C17.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 62,
+      "logical_pin_group_id": 210,
+      "name": "U9.5 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      58,
+      64,
+      62,
+      60,
+      68
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "SELV_GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 12000,
+        "min_voltage_mv": 0,
+        "name": "SELV_12V_INPUT",
+        "net_ids": [
+          4,
+          6,
+          7,
+          8,
+          24,
+          46
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "SELV_5V_BUS",
+        "net_ids": [
+          5,
+          18,
+          19,
+          22,
+          23,
+          31,
+          32,
+          35,
+          36,
+          37,
+          38,
+          43,
+          44,
+          45,
+          47
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_LOGIC",
+        "net_ids": [
+          2,
+          3,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          20,
+          21,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          33,
+          34,
+          39,
+          40,
+          41,
+          42,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

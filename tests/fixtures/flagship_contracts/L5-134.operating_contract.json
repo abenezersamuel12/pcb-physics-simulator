@@ -1,0 +1,347 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 1100000,
+      "evidence": {
+        "rationale": "SS38 80V 3A reverse-polarity Schottky diode in parallel with D3 carrying ~2A each at Vf ~0.55V (~1.1 W).",
+        "reference": "L5-134 schematic and BOM, D2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 1100000,
+      "evidence": {
+        "rationale": "SS38 80V 3A reverse-polarity Schottky diode in parallel with D2 carrying ~2A each at Vf ~0.55V (~1.1 W).",
+        "reference": "L5-134 schematic and BOM, D3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 6000000,
+      "evidence": {
+        "rationale": "LV8727 integrated dual DMOS H-bridge stepper driver (Rds_on ~0.45-0.60 ohm total per bridge); at ~3.2-3.5A peak 2-phase sinusoidal drive, I_pk^2*R_on conduction plus switching loss dissipates ~6.0 W (requires heatsink).",
+        "reference": "L5-134 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 450000,
+      "evidence": {
+        "rationale": "LM317T-HXY linear regulator dropping 12V to adjustable FK/VREF rail (~50 mA into divider network = ~0.45 W).",
+        "reference": "L5-134 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 700000,
+      "evidence": {
+        "rationale": "PJ78S05SQ TO-252 linear regulator dropping 12V to 5V VCC (7V drop) at ~100 mA logic/opto/LED load (~0.70 W).",
+        "reference": "L5-134 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 530000,
+      "evidence": {
+        "rationale": "LMR16030PDDAR 60V buck converter stepping 36V VM to 12V (~250 mA / 3W output at ~85% efficiency = ~0.53 W loss).",
+        "reference": "L5-134 schematic and BOM, U4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 4000000,
+      "load_terminals": [
+        2,
+        3
+      ],
+      "rail_id": "VM",
+      "return_load_terminals": [
+        5,
+        6,
+        7
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        4
+      ],
+      "return_terminals": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 36000,
+      "supply_net_id": 19
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    }
+  ],
+  "imported_board_ir_sha256": "4be06e93593e6704b99d06bc6bb1af0d9052482c1fba6fa1d1916db37b051667",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "LTV-817S-TA1-C optocoupler (5 kVrms rated, 7.50 mm across-package pad spacing) galvanically isolating external CNC/PLC EN+/EN- control input on P2 from motor driver DIR/GND.",
+        "refdes": "U5",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-817S-TA1-C optocoupler (5 kVrms rated, 7.50 mm across-package pad spacing) galvanically isolating external CNC/PLC DIR+/DIR- control input on P2 from motor driver EN/GND.",
+        "refdes": "U6",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "P114 high-speed optocoupler (7.50 mm across-package pad spacing) galvanically isolating external CNC/PLC PUL+/PUL- step input on P2 from motor driver STEP/VCC/GND.",
+        "refdes": "U7",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LMR16030PDDAR non-isolated buck regulator stepping VM to 12V referenced to motor GND.",
+        "refdes": "U4",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "PJ78S05SQ non-isolated 5V linear regulator from 12V to VCC referenced to motor GND.",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "LM317T-HXY non-isolated linear regulator generating VREF current-limit bias from 12V.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Board has zero milled slots and uses 3 optocouplers (U5, U6 LTV-817S-TA1-C and U7 P114) to create a clean functional/basic galvanic isolation barrier (7.50 mm across optocoupler pads, 3.10 mm min non-barrier pad clearance) between the 9-40V motor power stage (VM/GND/A+/A-/B+/B-) and external CNC/PLC PUL/DIR/EN inputs on P2."
+  },
+  "notes": [
+    "Although titled '200 W H-Bridge Motor Driver Board', actual power silicon is an integrated LV8727 dual H-bridge bipolar stepper driver (no discrete external H-bridge MOSFETs on board) rated 9-36V operating / 40V absolute max / 4A peak (~144-160W envelope), with 63V bulk caps (C16/C17) and 60V max buck U4 (LMR16030PDDAR).",
+    "CNC/PLC inputs (PUL+/-, DIR+/-, EN+/- on P2) are galvanically isolated from motor power (VM/GND) by optocouplers U5, U6 (LTV-817S-TA1-C) and U7 (P114) with 7.50 mm across-package and 3.10 mm min board spacing.",
+    "2-layer FR-4 stackup already has er_ppm=4800000 and tan_delta_ppm=20000 populated.",
+    "Main motor DC bus VM (36V nominal operating, 40V max per LV8727; fed from P3 via parallel SS38 diodes D2/D3 into 470uF/63V bulk cap C16 on VM/GND) delivering up to 4A peak (~144W nominal) to dual H-bridge stepper driver U1 (LV8727 on VM/GND)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L5-134-200 W H-Bridge Motor Driver Board.zip",
+    "archive_sha256": "55d4d43fc9a85673b02e9e19f23a25747fddc8a17cb8d431cbbf45fdabf012ce",
+    "pcb_ordinal": 1,
+    "project_member": "L5-134-200 W H-Bridge Motor Driver Board/Native_Project/L5-134-200 W H-Bridge Motor Driver Board.epro2",
+    "scenario_id": "L5-134-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "6-pin 5.08 mm terminal block P3 supplies motor DC power through parallel reverse-polarity Schottky diodes D2/D3 (SS38, 80V 3A each) onto bus VM (buffered by 470uF/63V bulk caps C16/C17) with return GND. Main motor driver U1 (LV8727 dual H-bridge bipolar stepper IC) is rated 9-36V operating (40V absolute max, 4A peak); buck converter U4 (LMR16030PDDAR, 60V max) steps VM down to 12V, feeding PJ78S05SQ (U3, 5V VCC) and LM317T (U2, VREF).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VM",
+      "GND"
+    ],
+    "input_refdes": [
+      "P3",
+      "D2",
+      "D3"
+    ],
+    "max_source_voltage_mv": 40000
+  },
+  "terminals": [
+    {
+      "component_id": 76,
+      "logical_pin_group_id": 200,
+      "name": "C16.1 VM source",
+      "net_id": 19,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 38,
+      "name": "U1.5 VM load",
+      "net_id": 19,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 46,
+      "name": "U1.21 VM load",
+      "net_id": 19,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 76,
+      "logical_pin_group_id": 199,
+      "name": "C16.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 37,
+      "name": "U1.3 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 47,
+      "name": "U1.23 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 58,
+      "name": "U1.20 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 7
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      14,
+      55,
+      54,
+      12,
+      11,
+      13
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 40000,
+        "min_voltage_mv": 0,
+        "name": "MOTOR_POWER_36V_PRIMARY",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42
+        ],
+        "nominal_voltage_mv": 36000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 24000,
+        "min_voltage_mv": 0,
+        "name": "OPTO_ISOLATED_CNC_INPUTS",
+        "net_ids": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          31,
+          32,
+          33
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

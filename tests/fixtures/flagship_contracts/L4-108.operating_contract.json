@@ -1,0 +1,466 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN3 unique verified catalog match via C5379868, VH3.96-2P ZZ.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7bf0ad1d592fe05cb4ba6f9beba3bb1419618f832f4e1e33bb49a9fe67502a76",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D1 unique verified catalog match via C908230, DSK34.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_01c24a133c96b7ebc92a63a8472755483bc4410d688caf18527a97728d53af42",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via C908230, DSK34.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_01c24a133c96b7ebc92a63a8472755483bc4410d688caf18527a97728d53af42",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H2 unique verified catalog match via C2691448, PZ254V-11-04P.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H8 unique verified catalog match via C492420, PZ254V-12-6P.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_8a5b782aa1755a51939628299713db080bf6c9376f2494aa8942d31ff3f71a01",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED3 unique verified catalog match via C2297, KT-0805G.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_853e6752f600e247475ba548092207fa4fc707a3f8a0b1562a834bc9a901a8d9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "P1 unique verified catalog match via C8465, WJ500V-5.08-2P.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "P1"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "AOD4184A high-side H-bridge MOSFET (TO-252, ~7 mOhm Rdson) conduction + switching loss under motor drive load.",
+        "reference": "L4-108 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "aos_aod4184a_to252_f9d378afca63",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "AOD4184A low-side H-bridge MOSFET conduction + switching loss under motor drive load.",
+        "reference": "L4-108 schematic and BOM, Q2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "aos_aod4184a_to252_f9d378afca63",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "AOD4184A high-side H-bridge MOSFET conduction + switching loss under motor drive load.",
+        "reference": "L4-108 schematic and BOM, Q3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "aos_aod4184a_to252_f9d378afca63",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q3"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "AOD4184A low-side H-bridge MOSFET conduction + switching loss under motor drive load.",
+        "reference": "L4-108 schematic and BOM, Q4",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "aos_aod4184a_to252_f9d378afca63",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW1 unique verified catalog match via C118141, K2-1107ST-A4DW-06.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cbfee0616f612014fede150a360ea96f28de7995f389e929ed73002c4e906325",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW2 unique verified catalog match via C118141, K2-1107ST-A4DW-06.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cbfee0616f612014fede150a360ea96f28de7995f389e929ed73002c4e906325",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW3 unique verified catalog match via C118141, K2-1107ST-A4DW-06.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cbfee0616f612014fede150a360ea96f28de7995f389e929ed73002c4e906325",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW4 unique verified catalog match via C118141, K2-1107ST-A4DW-06.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cbfee0616f612014fede150a360ea96f28de7995f389e929ed73002c4e906325",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW5 unique verified catalog match via C118141, K2-1107ST-A4DW-06.",
+        "reference": "L4-108-High-Power Isolated Half-Bridge Driver Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cbfee0616f612014fede150a360ea96f28de7995f389e929ed73002c4e906325",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW5"
+    },
+    {
+      "dissipation_uw": 240000,
+      "evidence": {
+        "rationale": "AMS1117-3.3 linear regulator dropping 5 V to 3.3 V at ~140 mA (~0.24 W).",
+        "reference": "L4-108 schematic and BOM, U11",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U11"
+    },
+    {
+      "dissipation_uw": 1000000,
+      "evidence": {
+        "rationale": "LM7805 linear regulator dropping 12 V to 5 V (~140 mA MCU + OLED + logic load => ~1.0 W).",
+        "reference": "L4-108 schematic and BOM, U12",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U12"
+    },
+    {
+      "dissipation_uw": 150000,
+      "evidence": {
+        "rationale": "STM32F103C8T6 MCU running at 72 MHz driving PWM1/PWM2 and I2C OLED (~45 mA at 3.3 V).",
+        "reference": "L4-108 schematic and BOM, U13",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U13"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 200000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "BUS_12V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 12000,
+      "supply_net_id": 18
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "cd87e3537cad8f4e6eb58ffc001a7de7c7ef579feb07dbf4f7c2595083326758",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "IRS2104STRPBF is a non-isolated bootstrap half-bridge HVIC gate driver; COM and logic inputs share common GND (net 1) directly with STM32F103C8T6 (U13) and low-side MOSFET Q2.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "IRS2104STRPBF is a non-isolated bootstrap half-bridge HVIC gate driver; COM and logic inputs share common GND (net 1) directly with U13 and low-side MOSFET Q4.",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "LM7805 linear regulator stepping +12V to 5V with shared common GND (net 1).",
+        "refdes": "U12",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "AMS1117-3.3 linear regulator stepping 5V to 3V3 with shared common GND (net 1).",
+        "refdes": "U11",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Despite the corpus title 'High-Power Isolated Half-Bridge Driver Board', visual schematic and netlist inspection confirms zero galvanic isolation (no optocouplers, digital isolators, transformers, isolated DC-DCs, or creepage slots). U2 and U3 are common-ground IRS2104 bootstrap drivers on a 12 V DC SELV supply (24 V max floating bootstrap VB/HO), strictly SELV_NO_BARRIER."
+  },
+  "notes": [
+    "Misleading project title: 'High-Power Isolated Half-Bridge Driver Board' is NOT galvanically isolated; U2/U3 are non-isolated IRS2104S bootstrap drivers on a single common GND with 12 V supply and 40 V MOSFETs (AOD4184A).",
+    "Schematic/BOM placeholder-value defect: R53 (R1206 between +12V and H-bridge bus $2N2040), gate resistors R6/R7/R10/R11, and driver supply resistors R40/R41 all carry default EasyEDA '10K' values instead of 0 ohm shunt / 10-22 ohm gate resistors; C35/C40 (CL10A106KP8NNNC) are 10 V MLCCs on +12V.",
+    "CN3 (+12V/GND) directly feeds U12 (LM7805, driving 5V/3V3 control + OLED ~120 mA) and bootstrap/driver supply via R40/R41; H-bridge bus net $2N2040 (net 30) sits behind R53."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L4-108-High-Power Isolated Half-Bridge Driver Board.zip",
+    "archive_sha256": "970938fcf62427cd208840012061835a4cbaa87fc737a189e851796552cfdc26",
+    "pcb_ordinal": 1,
+    "project_member": "L4-108-High-Power Isolated Half-Bridge Driver Board/Native_Project/L4-108-High-Power Isolated Half-Bridge Driver Board.epro2",
+    "scenario_id": "L4-108-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Single power entry connector CN3 (VH3.96-2P ZZ) supplies +12V and GND to LM7805 (U12, +12V to 5V), bootstrap diodes D1/D2 (DSK34, 40 V), IRS2104S gate drivers U2/U3, and H-bridge bus ($2N2040 via R53, decoupled by 35 V caps C19/C20 RVT1V220M0505 and 40 V MOSFETs Q1-Q4 AOD4184A).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+12V",
+      "GND"
+    ],
+    "input_refdes": [
+      "CN3"
+    ],
+    "max_source_voltage_mv": 12000
+  },
+  "terminals": [
+    {
+      "component_id": 33,
+      "logical_pin_group_id": 113,
+      "name": "CN3.1 +12V source",
+      "net_id": 18,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 67,
+      "logical_pin_group_id": 202,
+      "name": "U12.1 +12V load",
+      "net_id": 18,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 33,
+      "logical_pin_group_id": 114,
+      "name": "CN3.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 67,
+      "logical_pin_group_id": 203,
+      "name": "U12.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      67,
+      39,
+      40,
+      41,
+      42,
+      66,
+      1
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 12000,
+        "min_voltage_mv": 0,
+        "name": "BUS_12V_MOTOR",
+        "net_ids": [
+          17,
+          18,
+          19,
+          20,
+          28,
+          30,
+          35,
+          38,
+          40,
+          41
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 24000,
+        "min_voltage_mv": 0,
+        "name": "BOOTSTRAP_24V",
+        "net_ids": [
+          16,
+          29,
+          33,
+          34,
+          36,
+          37
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "REG_5V",
+        "net_ids": [
+          31
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "LOGIC_3V3",
+        "net_ids": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          32,
+          39,
+          42
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

@@ -1,0 +1,1147 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BAT1 unique verified catalog match via C5365915, KH-CR2032-2-1.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_9b2ef878f6b44f694dd24d87dd5ed5469762c2f2c7bfa6c0a58f6cb3e721f85d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BAT1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BUZZER1 unique verified catalog match via C96493, HNB09A05.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_8752daa13dccbc1d6d43c1f7d7ba8a122202d32e1107ec334a7f5bea6b40feff",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BUZZER1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C6 unique verified catalog match via C2918361, RVT1E221M0607.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D10 unique verified catalog match via 1N4148W-E, C41371420.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D14 unique verified catalog match via 1N4148W-E.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D14"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D4 unique verified catalog match via 1N4148W-E, C41371420.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D5 unique verified catalog match via C1884584, SD05C.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a6593c9ddfce7a66d03a960a3cab5fa1427d4100d41f8d2fdb6b503edf989b8b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D6 unique verified catalog match via 1N4148W-E, C41371420.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D7 unique verified catalog match via C1884584, SD05C.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a6593c9ddfce7a66d03a960a3cab5fa1427d4100d41f8d2fdb6b503edf989b8b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D8 unique verified catalog match via 1N4148W-E, C41371420.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D9 unique verified catalog match via 1N4148W-E, C41371420.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F1 unique verified catalog match via BSMD1206C-1500T, C41367229.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_664c66ddf6316ab22bec4d4d0b73b9d0342324f35ccc9fcadf79c014a3e319e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L1 unique verified catalog match via C53896877, PCR0630-150-M.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q2 unique verified catalog match via C21713839, CJAB35P03-ES.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_9e030b92b50992db56fed05b3c4dccc959f19ccb47f6b06d5e5af6e902b3cf76",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q6 unique verified catalog match via C21713839, CJAB35P03-ES.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_9e030b92b50992db56fed05b3c4dccc959f19ccb47f6b06d5e5af6e902b3cf76",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "RF2 unique verified catalog match via C411575, KH-SMA-K513-G.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f61837efb74e794fe9ec9aefaecbea0a9a40755fa9e22a84450410f1b2357926",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RF2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "RLY1 unique verified catalog match via C38440, HRS1H-S-DC5V.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_eeef708756bbc3f6a774c63d6aa8e4e8e85acc575a7206b8afbf3308623b5be9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RLY1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "RLY2 unique verified catalog match via C38440, HRS1H-S-DC5V.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_eeef708756bbc3f6a774c63d6aa8e4e8e85acc575a7206b8afbf3308623b5be9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RLY2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW1 unique verified catalog match via TS-1088R-02026.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_fbcea844b292de8d0377a6b6023cca960ec9907c43e9849f1dad22680ab06383",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW2 unique verified catalog match via C455280, TS-1088R-02026.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_fbcea844b292de8d0377a6b6023cca960ec9907c43e9849f1dad22680ab06383",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW2"
+    },
+    {
+      "dissipation_uw": 680000,
+      "evidence": {
+        "rationale": "TPS5430DDAR 12 V to 5 V buck converter supplying ~5 W total system load (3.3 V LDO, relays, RS-485, M126 RF module) at ~88% efficiency.",
+        "reference": "L3-59 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 396000,
+      "evidence": {
+        "rationale": "CH390D QFN-20 10/100 Ethernet controller operating at ~120 mA on 3.3 V.",
+        "reference": "L3-59 schematic and BOM, U10",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_fe0eec21f28699a7d3365b32b4b6a7f13d6befde37dfc008aaf15e70849e2672",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U15 unique verified catalog match via C2757925, DB125-3.5-4P-GN-S.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_919b8ffd0a6abb237306ce3fa1186d220b97c7cad7f5c488d801b39252af10af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U15"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U19 unique verified catalog match via BAT854CW,135, C6131033.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_4d95473055e435e3e03592e037bd196aa86a68013b7c92f9dc9ac86f0afb8fa8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U19"
+    },
+    {
+      "dissipation_uw": 990000,
+      "evidence": {
+        "rationale": "ESP32-S3-WROOM-1-N16R2 module during sustained Wi-Fi TX (~300 mA at 3.3 V).",
+        "reference": "L3-59 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U20 unique verified catalog match via BAT854CW,135, C6131033.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_4d95473055e435e3e03592e037bd196aa86a68013b7c92f9dc9ac86f0afb8fa8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U20"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U21 unique verified catalog match via BZT52C24.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_bzt52c24_ll_34_l3_5_w1_5_rd_2",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U21"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U23 unique verified catalog match via BZT52C12.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_bzt52c12_ll_34_l3_5_w1_5_rd_2",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U23"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U24 unique verified catalog match via BZT52C12.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_bzt52c12_ll_34_l3_5_w1_5_rd_2",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U24"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U25 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U25"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U26 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U26"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U27 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U27"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U28 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U28"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U29 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U29"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U3 unique verified catalog match via C2757925, DB125-3.5-4P-GN-S.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_919b8ffd0a6abb237306ce3fa1186d220b97c7cad7f5c488d801b39252af10af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U30 unique verified catalog match via C2985633, SMF5.0CA.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_566659734c34db9e52a5b8d77334350e7c41e676d116e89aa03c340df6e3bfbf",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U30"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U31 unique verified catalog match via C2757925, DB125-3.5-4P-GN-S.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_919b8ffd0a6abb237306ce3fa1186d220b97c7cad7f5c488d801b39252af10af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U31"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U4 unique verified catalog match via C466970, DB125-3.5-2P-GN-S.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_919b8ffd0a6abb237306ce3fa1186d220b97c7cad7f5c488d801b39252af10af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 850000,
+      "evidence": {
+        "rationale": "TLV75733PDBVR SOT-23-5 LDO dropping 5.0 V to 3.3 V at 500 mA (1.7 V * 0.5 A = 850 mW; critical thermal hotspot in SOT-23-5).",
+        "reference": "L3-59 schematic and BOM, U8",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB1 unique verified catalog match via C2765186, TYPE-C 16PIN 2MD(073).",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b0b09b567ba6ca1748573078e8030ed66d5802ecaeea1a3973ae8d6914bbe5ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "X1 unique verified catalog match via C9006, X322525MOB4SI.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7bc18549e407d8e381075b0f5fc696e48cf0fa060aeee67971925f43cfdfbb8b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "X1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "X2 unique verified catalog match via C99009, X1A0000610006.",
+        "reference": "L3-59-W5500 SPI-to-Ethernet Interface Module/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f862910dbdea5cd99d45fe2912fa2443871f9cb3432e89ad51854544714ebc6c",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "X2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 500000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "3.3V",
+      "return_load_terminals": [
+        4,
+        5,
+        6
+      ],
+      "return_net_id": 4,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 11
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 2,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 3,
+      "domain_a_id": 3,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 4,
+      "domain_a_id": 4,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 5,
+      "domain_a_id": 5,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 6,
+      "domain_a_id": 6,
+      "domain_b_id": 7,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 7,
+      "domain_a_id": 1,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 8,
+      "domain_a_id": 2,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 9,
+      "domain_a_id": 3,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 10,
+      "domain_a_id": 4,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 11,
+      "domain_a_id": 5,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 12,
+      "domain_a_id": 6,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 13,
+      "domain_a_id": 7,
+      "domain_b_id": 8,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    }
+  ],
+  "imported_board_ir_sha256": "f6a7a45e0ccec1e426e87d24127e03e4dc7eca6d59d29ef17ef3ff76f8d1c119",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "TPS5430DDAR non-isolated 12 V to 5 V buck regulator sharing common GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TLV75733PDBVR non-isolated 5 V to 3.3 V LDO sharing common GND.",
+        "refdes": "U8",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TLV75733PDBVR reserved non-isolated 5 V to 3.3 V Ethernet LDO sharing common GND.",
+        "refdes": "U9",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "HR911105A RJ45 MagJack contains internal 1500 Vrms 10/100 Ethernet magnetics isolating only the off-board RJ45 cable contacts inside the jack housing; all PCB copper pads (TD+/TD-/RD+/RD-, VCC, LEDs, SH1/SH2 tied to GND via 0 Ohm R35/R66) reside in a single common-ground 3.3 V SELV domain with no on-board galvanic barrier.",
+        "refdes": "U11",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "PC817C optocoupler on Schematic_04.png (Sheet 1) has both its 3.3 V LED side and its +5V/Q3 relay-driver phototransistor side referenced to the exact same PCB GND (net 4), acting as a non-isolating transient decoupler/level shifter rather than a galvanic barrier.",
+        "refdes": "U14",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C optocoupler on Schematic_04.png (Sheet 1) shares common PCB GND (net 4) across input and output sides; provides no on-board galvanic isolation.",
+        "refdes": "U16",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "HRS1H-S-DC5V miniature 5 V signal relay (contacts COM2/NO2 on U31) has only 2.54 mm pin pitch / 0.54 mm pad-edge clearance between +5V coil pin 2 and NO2 contact pin 3—physically suitable only for SELV (<= 30 VDC) access-control dry-contact switching, not mains/HV isolation. The coil circuit is non-isolating. The separate dry contacts form a functional barrier to that circuit, with no mains rating inferred.",
+        "refdes": "RLY1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "HRS1H-S-DC5V miniature 5 V signal relay (contacts COM1/NO1 on U31) has only 0.54 mm pad-edge clearance between +5V coil pin 2 and NO1 contact pin 3; rated for SELV dry-contact switching only. The coil circuit is non-isolating. The separate dry contacts form a functional barrier to that circuit, with no mains rating inferred.",
+        "refdes": "RLY2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Unplated 0.70 mm locating slot at (18.79, 6.51) mm flanking USB1 (TYPE-C 16PIN 2MD(073) at 21.68, 5.20 mm); connector mechanical alignment peg cutout, not a creepage barrier.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Unplated 0.70 mm locating slot at (24.57, 6.51) mm symmetrically flanking USB1 (+2.89 mm X); connector mechanical alignment peg cutout.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Unplated 3.30 mm mounting cutout at (78.14, 10.91) mm flanking U11 (HR911105A RJ45 MagJack at 83.85, 12.90 mm); standard 11.43 mm-pitch RJ45 plastic alignment peg hole.",
+        "slot_id": 3
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Unplated 3.30 mm mounting cutout at (89.56, 10.91) mm symmetrically flanking U11 (+5.71 mm X); standard 11.43 mm-pitch RJ45 plastic alignment peg hole.",
+        "slot_id": 4
+      }
+    ],
+    "summary_rationale": "Schematic_04.png and U31 pads confirm separate RLY1 COM2/NO2 and RLY2 COM1/NO1 dry contacts with no board supply or ground connection. U14 and U16 share board ground through their driver circuits. Check both relay contact groups against each other and all board domains. Restrict external loads to 30 VDC SELV."
+  },
+  "notes": [
+    "Ethernet IC is actually WCH CH390D (U10, Schematic_03.png / Sheet 2) rather than W5500 as stated in the project title.",
+    "Schematic PNG filenames are inverted relative to sheet numbers: Schematic_01.png=Sheet 3 (Power), Schematic_02.png=Sheet 4 (ESP32/RTC/M126), Schematic_03.png=Sheet 2 (CH390D+HR911105A), Schematic_04.png=Sheet 1 (Relays+RS-485+Buzzer).",
+    "Safety warning: although Schematic_04.png titles the relay block '2 Optocoupler-Isolated Relays', U14/U16 (PC817C) share common GND (net 4) across input/output, and RLY1/RLY2 (HRS1H-S-DC5V) have only 0.54 mm pad-edge clearance between +5V coil and NO contacts; relay contacts COM1/NO1/COM2/NO2 must be restricted to SELV (<= 30 VDC) loads and must NOT switch 120/230 VAC mains.",
+    "IEC-62368-1 functional spacing study uses the same conservative 60 V differential envelope as L5-134 for separate low-voltage circuits. Relay dispositions describe the coil side because the schema has no relay role. No certification is implied.",
+    "U8 (TLV75733PDBVR 1 A LDO, pads on 3.3V net 11 and GND net 4) powers U2 (ESP32-S3-WROOM-1-N16R2 ~300 mA Wi-Fi TX), U10 (CH390D Ethernet ~120 mA via 0 Ohm R30), U7 (W25Q64 flash), DS1302 RTC, optocoupler LEDs, and indicators (~500 mA combined design load)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L3-59-W5500 SPI-to-Ethernet Interface Module.zip",
+    "archive_sha256": "552a32fc49cbf9cdc03e9f534e8a1653825ea533c0b760cf5523e6bb551e7900",
+    "pcb_ordinal": 1,
+    "project_member": "L3-59-W5500 SPI-to-Ethernet Interface Module/Native_Project/L3-59-W5500 SPI-to-Ethernet Interface Module.epro2",
+    "scenario_id": "L3-59-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Visual inspection of Schematic_01.png (Sheet 3 of 4, power sheet) shows primary DC entry at U4 (DB125-3.5-2P-GN-S, net POWER -> fuse F1 -> +12V, overvoltage clamped at 24 V by Zener U21 BZT52C24 protecting TPS5430DDAR buck U1) and secondary 5 V USB-C programming entry at USB1 (net VBUS -> ferrite L5 -> +5V). Board is a 12 V SELV ESP32-S3 + CH390D Ethernet + dual RS-485 + Wiegand access-control module.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "POWER",
+      "VBUS",
+      "GND"
+    ],
+    "input_refdes": [
+      "U4",
+      "USB1"
+    ],
+    "max_source_voltage_mv": 24000
+  },
+  "terminals": [
+    {
+      "component_id": 97,
+      "logical_pin_group_id": 204,
+      "name": "U8.5 3.3V source",
+      "net_id": 11,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 422,
+      "name": "U2.2 3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 97,
+      "logical_pin_group_id": 208,
+      "name": "U8.2 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 421,
+      "name": "U2.1 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 460,
+      "name": "U2.40 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 461,
+      "name": "U2.41 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 6
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      161,
+      97,
+      148,
+      131
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          4,
+          71,
+          72
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 30000,
+        "min_voltage_mv": 0,
+        "name": "VIN_12V_OVP24V",
+        "net_ids": [
+          3,
+          8,
+          9,
+          28,
+          67,
+          68,
+          69,
+          70,
+          75,
+          76
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "RAIL_5V",
+        "net_ids": [
+          5,
+          30
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "SELV_5V_PERIPHERALS",
+        "net_ids": [
+          1,
+          2,
+          23,
+          24,
+          25,
+          26,
+          27,
+          31,
+          34,
+          35,
+          37,
+          38,
+          47,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          62,
+          63,
+          64,
+          65,
+          77,
+          84,
+          90,
+          91,
+          92,
+          93,
+          95,
+          105,
+          106,
+          110
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "RAIL_3V3",
+        "net_ids": [
+          11,
+          14,
+          16
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 6,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_DIGITAL_AND_RTC",
+        "net_ids": [
+          6,
+          7,
+          10,
+          12,
+          13,
+          15,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          29,
+          32,
+          33,
+          36,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          48,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          66,
+          73,
+          74,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          85,
+          86,
+          87,
+          88,
+          89,
+          94,
+          100,
+          101,
+          102,
+          103,
+          104,
+          107,
+          108,
+          109
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 7,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 30000,
+        "min_voltage_mv": 0,
+        "name": "RLY1_CONTACTS",
+        "net_ids": [
+          96,
+          97
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 8,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 30000,
+        "min_voltage_mv": 0,
+        "name": "RLY2_CONTACTS",
+        "net_ids": [
+          98,
+          99
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 2,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 3,
+        "domain_a_id": 3,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 4,
+        "domain_a_id": 4,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 5,
+        "domain_a_id": 5,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 6,
+        "domain_a_id": 6,
+        "domain_b_id": 7,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 7,
+        "domain_a_id": 1,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 8,
+        "domain_a_id": 2,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 9,
+        "domain_a_id": 3,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 10,
+        "domain_a_id": 4,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 11,
+        "domain_a_id": 5,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 12,
+        "domain_a_id": 6,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 13,
+        "domain_a_id": 7,
+        "domain_b_id": 8,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

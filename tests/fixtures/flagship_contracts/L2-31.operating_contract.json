@@ -1,0 +1,386 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C1 unique verified catalog match via C2918361, RVT1E221M0607.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C10 unique verified catalog match via C2918361, RVT1E221M0607.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C18 unique verified catalog match via C2918361, RVT1E221M0607.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C18"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C19 unique verified catalog match via C2918361, RVT1E221M0607.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f1d2436b835db1d66a9009a93d3f0a4479807aa9824bf054a8e18d7e858e8fdb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C19"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN1 unique verified catalog match via C2908612, XH-3AW.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4be82e5f7e66724b2275d4ffb0de0a1443dc285a6bb6ef41bf457c6a9d5a93b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN1"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "MBR30100CT TO-220 dual Schottky freewheeling diode with dedicated heatsink U3, inductive load recirculation loss.",
+        "reference": "L2-31 schematic and BOM, D2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_8815eceddd618eb1480c8da5fa06d2b4fbc55283a5cc6b59c219068a2fd727c3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L1 unique verified catalog match via C53462993, SRG0630-220-M.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "P2 unique verified catalog match via C8465, WJ500V-5.08-2P.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "P2"
+    },
+    {
+      "dissipation_uw": 2000000,
+      "evidence": {
+        "rationale": "IRF3205PBF TO-220 MOSFET with dedicated heatsink U6, conduction plus PWM switching losses under 24V high-current load.",
+        "reference": "L2-31 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "ETA2847S2G SOT-23-6 24V-to-12V synchronous buck converter losses at ~0.5-1 A output.",
+        "reference": "L2-31 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U2 unique verified catalog match via SK54C.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_eb44206bac8a90307fc1d6b83a677839c4d17ba882f41e206cb73fa4a1567bbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U3 unique verified catalog match via 15.5*10.5*21, C4649.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_9a3f200a31bd7618b170e851c44db0a0f6da5e0ad9d6b74a70fda5e67cb5968d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U4 unique verified catalog match via C19268046, XT90(2+2)PB-M.G.Y.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_592104a34567b0d80f54d2044c4d728c93ec452fb5b63a7bc7136d0a036e312d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 150000,
+      "evidence": {
+        "rationale": "UCC27517DBVR-JSM gate driver switching losses driving IRF3205PBF gate charge at 12V.",
+        "reference": "L2-31 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_3ada89b53af38c1b347b69782d5923fcb82e39f6dba69cfd6a287b9abf72f530",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U6 unique verified catalog match via 15.5*10.5*21, C4649.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_9a3f200a31bd7618b170e851c44db0a0f6da5e0ad9d6b74a70fda5e67cb5968d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U7 unique verified catalog match via C19268046, XT90(2+2)PB-M.G.Y.",
+        "reference": "L2-31-Cooling Fan Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_592104a34567b0d80f54d2044c4d728c93ec452fb5b63a7bc7136d0a036e312d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U7"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "+24V_INPUT",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 2,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 24000,
+      "supply_net_id": 1
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "4099daf0ee7068fd5b4ffde9ef535800d803f1b15b0fa8a52e8028ed6118314d",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "ETA2847S2G non-isolated synchronous buck converter regulating +24V to +12V.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "UCC27517DBVR-JSM non-isolated single low-side MOSFET gate driver powered by +12V.",
+        "refdes": "U5",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "IRF3205PBF 55V N-MOSFET low-side PWM switch for 24V fan/heater output connector U7.",
+        "refdes": "Q1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "MBR30100CT 100V/30A Schottky freewheeling diode across 24V inductive load output U7.",
+        "refdes": "D2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SK54C 40V/5A reverse-polarity protection Schottky diode across +24V and AGND.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "SELV 24V DC PWM cooling-fan/heater driver board with no mains entry, no milled slots, and no galvanic isolation barriers; AGND and DGND are tied together through 0-ohm resistor R5."
+  },
+  "notes": [
+    "Input bulk capacitors C1, C18, C19 (RVT1E221M0607) are rated 25V on the +24V rail (minimal voltage derating margin; noted for design review).",
+    "DC_24V_POWER max_voltage_mv=30000 covers the ETA2847S2G bootstrap node $1N6 (net 4) riding ~5V above the 24V switch node, remaining well within the 60V SELV envelope.",
+    "U7 (XT90, labeled Heater Connector) switches the main +24V load low-side through Q1 (IRF3205PBF).",
+    "XT90 input connector U4 feeds +24V (net 1) and AGND (net 2) to ETA2847S2G buck regulator U1 over a 33.7 mm path (1000 mA supports up to 2 A at +12V auxiliary output P2 and gate driver U5)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-31-Cooling Fan Control Board.zip",
+    "archive_sha256": "1af6850f5ce70a52c0bd2bf1b55999ac2d64ca5c72702157cecb14df48ccb85a",
+    "pcb_ordinal": 1,
+    "project_member": "L2-31-Cooling Fan Control Board/Native_Project/L2-31-Cooling Fan Control Board.epro2",
+    "scenario_id": "L2-31-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "U4 (XT90(2+2)PB-M.G.Y high-current DC connector in Input to +12V Supply) feeds +24V and AGND protected by 40V Schottky U2 (SK54C) and 25V electrolytic capacitors C1/C18/C19 (RVT1E221M0607) to ETA2847S2G 24V-to-12V buck U1 and low-side PWM load switch Q1/U7.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+24V",
+      "AGND"
+    ],
+    "input_refdes": [
+      "U4"
+    ],
+    "max_source_voltage_mv": 24000
+  },
+  "terminals": [
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 77,
+      "name": "U4.1 +24V source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 29,
+      "logical_pin_group_id": 63,
+      "name": "U1.3 +24V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 78,
+      "name": "U4.2 AGND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 29,
+      "logical_pin_group_id": 65,
+      "name": "U1.1 AGND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      20,
+      16,
+      29,
+      32
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_REF",
+        "net_ids": [
+          2,
+          15
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 30000,
+        "min_voltage_mv": 0,
+        "name": "DC_24V_POWER",
+        "net_ids": [
+          1,
+          3,
+          4,
+          9,
+          14
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 12500,
+        "min_voltage_mv": 0,
+        "name": "DC_12V_AUX_DRIVE",
+        "net_ids": [
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          12,
+          13
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

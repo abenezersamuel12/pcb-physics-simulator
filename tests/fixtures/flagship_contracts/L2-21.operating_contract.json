@@ -1,0 +1,537 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "SDUR3060W PV OR-ing diode (1 of 3 parallel), ~1.5 W conduction loss during solar input.",
+        "reference": "L2-21 schematic and BOM, D1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_a39adbeabfe450cb964aa9c1e41f12b009018e8b2d5619e7a4abaf585cd01be5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "SDUR3060W PV OR-ing diode (2 of 3 parallel), ~1.5 W conduction loss during solar input.",
+        "reference": "L2-21 schematic and BOM, D2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_a39adbeabfe450cb964aa9c1e41f12b009018e8b2d5619e7a4abaf585cd01be5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "SDUR3060W PV OR-ing diode (3 of 3 parallel), ~1.5 W conduction loss during solar input.",
+        "reference": "L2-21 schematic and BOM, D4",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_a39adbeabfe450cb964aa9c1e41f12b009018e8b2d5619e7a4abaf585cd01be5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L1 unique verified catalog match via C5905484, SCF39XV-140-1R8A019JH.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_545aba2750a3af57f8d91fc2589ad2b4ded9d8e0487c08efe0b60f411fe6ff00",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 4000000,
+      "evidence": {
+        "rationale": "GBJ2506 mains bridge rectifier (1 of 3 parallel), ~4.0 W conduction loss under shared AC mains load.",
+        "reference": "L2-21 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_3a70b948a2f01b509c8a2f975991a51a26a8e2c22d7d3ce1f4c7fa3a19e9434e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U10 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U11 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U11"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U12 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U12"
+    },
+    {
+      "dissipation_uw": 2500000,
+      "evidence": {
+        "rationale": "FKSI12V2A 12V/2A AC-DC module internal switching/rectification losses (~2.5 W at 1-1.5 A fan load, ~85% efficiency).",
+        "reference": "L2-21 schematic and BOM, U13",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U13"
+    },
+    {
+      "dissipation_uw": 4000000,
+      "evidence": {
+        "rationale": "GBJ2506 mains bridge rectifier (2 of 3 parallel), ~4.0 W conduction loss under shared AC mains load.",
+        "reference": "L2-21 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_3a70b948a2f01b509c8a2f975991a51a26a8e2c22d7d3ce1f4c7fa3a19e9434e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 4000000,
+      "evidence": {
+        "rationale": "GBJ2506 mains bridge rectifier (3 of 3 parallel), ~4.0 W conduction loss under shared AC mains load.",
+        "reference": "L2-21 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_3a70b948a2f01b509c8a2f975991a51a26a8e2c22d7d3ce1f4c7fa3a19e9434e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U4 unique verified catalog match via C475110, KFA-1016-10.16-2P.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_563e78224e47ebc394ef77fb72dd29defb01f52279a6407a5b16f76d7200aa59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U5 unique verified catalog match via C475110, KFA-1016-10.16-2P.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_563e78224e47ebc394ef77fb72dd29defb01f52279a6407a5b16f76d7200aa59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U6 unique verified catalog match via C475110, KFA-1016-10.16-2P.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_563e78224e47ebc394ef77fb72dd29defb01f52279a6407a5b16f76d7200aa59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U7 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U8 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U9 unique verified catalog match via C3002472, TLS450V1200M35*70 V.",
+        "reference": "L2-21-Solar and Mains Dual-Input DC Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2a556cb6fca3e4bbe0ceff7069bd178d427349275f2add4678fa12cebc47a3b3",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U9"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "+12V_COOLING_FAN",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 7,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 12000,
+      "supply_net_id": 8
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 5000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 1,
+      "domain_b_id": 3,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 5000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    }
+  ],
+  "imported_board_ir_sha256": "2ad239882ee994ca8299b3e40a0814f1284eb83a391b61d25e67e8a46fa3774e",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "FKSI12v2A encapsulated AC-DC power module intended to provide reinforced galvanic isolation between AC mains L/N and +12V/GND cooling-fan output P1.",
+        "refdes": "U13",
+        "role": "isolated_converter"
+      },
+      {
+        "rationale": "GBJ2506 600V/25A AC mains bridge rectifier (1 of 3 parallel) non-isolatedly rectifying L/N to 340V/GND.",
+        "refdes": "U1",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "GBJ2506 600V/25A AC mains bridge rectifier (2 of 3 parallel) non-isolatedly rectifying L/N to 340V/GND.",
+        "refdes": "U2",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "GBJ2506 600V/25A AC mains bridge rectifier (3 of 3 parallel) non-isolatedly rectifying L/N to 340V/GND.",
+        "refdes": "U3",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "KEMET SCF39XV-140-1R8A019JH common-mode line choke on HV PV input SUN+/SUN- to D4_2/GND; non-isolating.",
+        "refdes": "L1",
+        "role": "line_choke"
+      },
+      {
+        "rationale": "450V 820uF bulk electrolytic capacitor on HV PV DC-link D4_2/GND.",
+        "refdes": "C1",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 820uF bulk electrolytic capacitor on HV PV DC-link D4_2/GND.",
+        "refdes": "C2",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (1 of 6) on 340V HV DC bus.",
+        "refdes": "U7",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (2 of 6) on 340V HV DC bus.",
+        "refdes": "U8",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (3 of 6) on 340V HV DC bus.",
+        "refdes": "U9",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (4 of 6) on 340V HV DC bus.",
+        "refdes": "U10",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (5 of 6) on 340V HV DC bus.",
+        "refdes": "U11",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "450V 1200uF bulk electrolytic capacitor (6 of 6) on 340V HV DC bus.",
+        "refdes": "U12",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "SDUR3060W 600V/30A PV-to-340V OR-ing diode (1 of 3 parallel).",
+        "refdes": "D1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SDUR3060W 600V/30A PV-to-340V OR-ing diode (2 of 3 parallel).",
+        "refdes": "D2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SDUR3060W 600V/30A PV-to-340V OR-ing diode (3 of 3 parallel).",
+        "refdes": "D4",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.00 x 3.00 mm circular NPTH corner mounting hole of U13 (FKSI12V2A) module footprint; not a creepage slot.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.00 x 3.00 mm circular NPTH corner mounting hole of U13 (FKSI12V2A) module footprint; not a creepage slot.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.00 x 3.00 mm circular NPTH corner mounting hole of U13 (FKSI12V2A) module footprint; not a creepage slot.",
+        "slot_id": 3
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.00 x 3.00 mm circular NPTH corner mounting hole of U13 (FKSI12V2A) module footprint; not a creepage slot.",
+        "slot_id": 4
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.50 x 3.50 mm circular NPTH board corner mounting hole centered on M1 (M3 Mounting Hole); not a creepage slot.",
+        "slot_id": 5
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.50 x 3.50 mm circular NPTH board corner mounting hole centered on M2 (M3 Mounting Hole); not a creepage slot.",
+        "slot_id": 6
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.50 x 3.50 mm circular NPTH board corner mounting hole centered on M3 (M3 Mounting Hole); not a creepage slot.",
+        "slot_id": 7
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.50 x 3.50 mm circular NPTH board corner mounting hole centered on M4 (M3 Mounting Hole); not a creepage slot.",
+        "slot_id": 8
+      }
+    ],
+    "summary_rationale": "U13 (FKSI12V2A) is the sole intended reinforced isolation barrier between primary AC mains/HV DC (L, N, 340V, SUN+, SUN-, D4_2; 240 VAC RMS / 340 V peak) and secondary 12V cooling-fan domain (+12V, GND at P1). CRITICAL SAFETY DEFECT OBSERVED IN SCHEMATIC: the designer shared global net name GND (net_id=7) between U13 secondary return (U13-4/P1-1) and the non-isolated mains bridge negative / HV bulk-cap return (U1-U3 pin 4, U7-U12, C1-C2, L1-3, U6-1), defeating primary-to-secondary galvanic isolation. All 8 milled_slots are circular NPTH mechanical mounting holes (slots 1-4 for U13 corners, slots 5-8 for M1-M4); the 1.91x5.72mm L-N slot at U13 is an interior board outline cutout rather than a milled_slot."
+  },
+  "notes": [
+    "CRITICAL SAFETY FINDING: Global net GND (net_id=7) shorts U13 isolated 12V secondary return (U13-4, P1-1) directly to non-isolated mains bridge negative (U1-U3 pin 4) and 340V DC-link negative (U7-U12, C1-C2, U6-1); barrier_id=1 (PRIMARY_MAINS_HV <-> SECONDARY_12V_GND) will properly flag this galvanic-isolation breach.",
+    "The 1.91 x 5.72 mm rectangular creepage cutout between U13 AC input pins 1 (L) and 2 (N) is stored in outline.cutouts rather than milled_slots; all 8 milled_slots are circular NPTH mechanical mounting holes (slots 1-4 = U13 3.0mm corners, slots 5-8 = M1-M4 3.5mm corners).",
+    "Main high-voltage DC output bus is 340V (net_id=2) / GND (net_id=7) from parallel bridges U1-U3 and PV diodes D1/D2/D4 to terminal block U6 (310V Output).",
+    "Reinforced primary to secondary spacing study at 240 Vrms / 340 V peak, OVC II, PD2, material group IIIa.",
+    "Primary potentials are referenced to the conducting bridge negative (GND). L and N exchange polarity over a cycle but their differential peaks at 340 V, never 680 V. Both intended secondary domains are marked mains referenced because the global return is shared. Retain both intended reinforced barriers for defect detection.",
+    "U13 (FKSI12V2A 12V/2A power module) drives +12V (net 8) and GND (net 7) to cooling fan header P1 (XH2.54-2P) over a 28.8 mm path; 1000 mA represents typical continuous cooling-fan load within the 2A module rating."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-21-Solar and Mains Dual-Input DC Power Board.zip",
+    "archive_sha256": "d03b8e0ec7b3956dacb9b150011c9d3ec9f39b8808d305a220261c727561e693",
+    "pcb_ordinal": 1,
+    "project_member": "L2-21-Solar and Mains Dual-Input DC Power Board/Native_Project/L2-21-Solar and Mains Dual-Input DC Power Board.epro2",
+    "scenario_id": "L2-21-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "U5 (KFA-1016-10.16-2P, labeled 220v Connector) brings AC mains L and N (230/240 VAC RMS, 340 V peak) to parallel GBJ2506 bridge rectifiers U1-U3 and isolated 12V/2A AC-DC module U13 (FKSI12V2A); U4 (PV Connector) brings HV solar DC SUN+/SUN- (~310-340 VDC) via common-mode choke L1 and OR-ing diodes D1/D2/D4 onto the 340V DC bus.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "L",
+      "N",
+      "SUN+",
+      "SUN-"
+    ],
+    "input_refdes": [
+      "U5",
+      "U4"
+    ],
+    "max_source_voltage_mv": 340000
+  },
+  "terminals": [
+    {
+      "component_id": 2,
+      "logical_pin_group_id": 8,
+      "name": "U13.3 +12V source",
+      "net_id": 8,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 14,
+      "name": "P1.2 +12V load",
+      "net_id": 8,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 2,
+      "logical_pin_group_id": 7,
+      "name": "U13.4 GND return",
+      "net_id": 7,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 13,
+      "name": "P1.1 GND return",
+      "net_id": 7,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      15,
+      16,
+      17,
+      2,
+      6,
+      7,
+      8
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 340000,
+        "min_voltage_mv": 0,
+        "name": "PRIMARY_MAINS_HV",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "nominal_voltage_mv": 240000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "SECONDARY_12V_GND",
+        "net_ids": [
+          7
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 12000,
+        "min_voltage_mv": 0,
+        "name": "SECONDARY_12V_FAN",
+        "net_ids": [
+          8
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 5000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 1,
+        "domain_b_id": 3,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 5000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

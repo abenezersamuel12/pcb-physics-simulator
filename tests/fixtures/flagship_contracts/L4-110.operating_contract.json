@@ -1,0 +1,483 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D19 unique verified catalog match via LED2.",
+        "reference": "L4-110-Dual Independent MPPT Solar Charge Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7df495a891e76fee334e0812f5d8d36d925a19f2f2c3f6a5457e17d1a0150498",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D19"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D20 unique verified catalog match via LED2.",
+        "reference": "L4-110-Dual Independent MPPT Solar Charge Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7df495a891e76fee334e0812f5d8d36d925a19f2f2c3f6a5457e17d1a0150498",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D20"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "20 uH main buck-boost power inductor (IND_1770) core + copper DCR loss at 8 A RMS (~1.5 W).",
+        "reference": "L4-110 schematic and BOM, L1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L4 unique verified catalog match via DR74-221-R.",
+        "reference": "L4-110-Dual Independent MPPT Solar Charge Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L4"
+    },
+    {
+      "dissipation_uw": 1200000,
+      "evidence": {
+        "rationale": "IRF3205S input high-side buck-boost MOSFET (8 mOhm Rdson) conduction + switching loss at 8 A (~1.2 W).",
+        "reference": "L4-110 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 1200000,
+      "evidence": {
+        "rationale": "IRF3205S output high-side buck-boost MOSFET (8 mOhm Rdson) conduction + switching loss at 8 A (~1.2 W).",
+        "reference": "L4-110 schematic and BOM, Q2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "IRF3205S input low-side synchronous MOSFET conduction + body-diode deadtime loss (~0.8 W).",
+        "reference": "L4-110 schematic and BOM, Q3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q3"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "IRF3205S output low-side synchronous MOSFET conduction + switching loss (~0.8 W).",
+        "reference": "L4-110 schematic and BOM, Q4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q4"
+    },
+    {
+      "dissipation_uw": 256000,
+      "evidence": {
+        "rationale": "CSNL2512FT4L00 4 mOhm solar input current-sense shunt resistor at 8 A (I^2*R = 0.256 W).",
+        "reference": "L4-110 schematic and BOM, R1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R1"
+    },
+    {
+      "dissipation_uw": 256000,
+      "evidence": {
+        "rationale": "CSNL2512FT4L00 4 mOhm output current-sense shunt resistor at 8 A (I^2*R = 0.256 W).",
+        "reference": "L4-110 schematic and BOM, R10",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R10"
+    },
+    {
+      "dissipation_uw": 350000,
+      "evidence": {
+        "rationale": "SM72485 auxiliary buck regulator stepping 36 V VIN_D to 10VDC (~150 mA aux rail load).",
+        "reference": "L4-110 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 335000,
+      "evidence": {
+        "rationale": "TLV1117-33 linear LDO dropping 10VDC to 3.3 VDC for RF MCU U10 (~50 mA => 0.335 W).",
+        "reference": "L4-110 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 200000,
+      "evidence": {
+        "rationale": "78L05 linear LDO dropping 10VDC to +5VDC for U8/U7/U11 (~40 mA => 0.20 W).",
+        "reference": "L4-110 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "libv2_ic_active_78l05_sot_89",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 300000,
+      "evidence": {
+        "rationale": "SM72295 quad MOSFET gate driver + high-side current sense amplifier (~0.30 W).",
+        "reference": "L4-110 schematic and BOM, U7",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U7"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 8000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "OUT_PLUS_36V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 2,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 36000,
+      "supply_net_id": 62
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "ded8de501a8b062c0a6c997b98fdf941bb48e85f9d1b149505648a8e7117de7a",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "SM72485 non-isolated buck converter stepping VIN_D (up to 45 V) down to 10VDC with common GND (net 2).",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SM72295 non-isolated full-bridge bootstrap MOSFET gate driver and current sense amplifier referenced to common GND (net 2).",
+        "refdes": "U7",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SM72442 programmable MPPT controller powered from +5VDC/GND.",
+        "refdes": "U8",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "78L05 linear regulator stepping 10VDC to +5VDC on common GND.",
+        "refdes": "U5",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TLV1117-33 linear regulator stepping 10VDC to 3.3 VDC for RF MCU U10 on common GND.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "20 uH single-winding 4-switch buck-boost power inductor between switch nodes HSA and HSB; non-isolating.",
+        "refdes": "L1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Non-isolated 4-switch buck-boost PV MPPT optimizer sharing a single common GND (net 2) across solar input (J2), output return (J4 via 4 mOhm shunt R10), auxiliary buck U1, gate driver U7, MPPT controller U8, and RF MCU U10. All rails including 45 V solar bus and 55 V bootstrap/bypass gate pump remain strictly <= 60 V DC SELV with zero milled slots and zero galvanic barriers."
+  },
+  "notes": [
+    "Solar input max voltage verified <= 45 V DC (<= 60 V SELV): D18/D17 SMBJ45A TVS standoff = 45 V, AVIN divider R7=47k/R20=5.6k FS = 46.96 V, SM72295 hardware OVS divider R71=110k/R121=10k trips at 48.0 V, IRF3205S Vdss = 55 V, IRFS3206 bypass FETs Vdss = 60 V; 100 V bulk caps C2/C6 provide 2x derating.",
+    "Auxiliary power tree: VIN_D -> U1 (SM72485 + L4 220 uH) -> 10VDC (R9=12k/R15=4.3k ~9.5-10 V) -> U5 (78L05 -> +5VDC) and U2 (TLV1117-33 -> 3.3 VDC for U10 RF MCU).",
+    "Panel-mode bypass path: Q5/Q6 (IRFS3206TRRPBF) driven by charge pump (U3 74AUC1G06DCK, D8/D10/D11/D16, C53/C55/C63/C64, Q7 2N3906) float ~8-10 V above VIN_D (<= 55 V max).",
+    "Empty/unrouted schematic nets NETD18_1 (58), NETD17_1 (59), and VOUT (63) are cleanly assigned to SOLAR_BUS_45V for complete net coverage.",
+    "Main MPPT buck-boost output bus OUT+ (net 62) from high-side output switch Q2 (IRF3205S) to output lug J3 (4910), returning via J4/R10 (4 mOhm shunt) to GND (net 2); 36 V nominal at 8 A (~288 W PV optimizer rating).",
+    "Copper-only loop uses Q4 ground at the Q2/Q4 leg and the GND end of R10 as load return. Excludes the shunt and J4 segment."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L4-110-Dual Independent MPPT Solar Charge Management Board.zip",
+    "archive_sha256": "6b1db0f11e44002f33c9b5b25087e5f22ce7b7d602a1b40466948d428de93bd2",
+    "pcb_ordinal": 1,
+    "project_member": "L4-110-Dual Independent MPPT Solar Charge Management Board/Native_Project/L4-110-Dual Independent MPPT Solar Charge Management Board.epro2",
+    "scenario_id": "L4-110-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "TI SolarMagic SM72442/SM72295/SM72485 non-isolated 4-switch buck-boost MPPT solar panel optimizer entering at J1 (VIN_D) and J2 (GND). Input and output TVS diodes D18 and D17 are SMBJ45A (45 V reverse standoff Vrwm), AVIN sense divider R7=47k/R20=5.6k reaches 5 V ADC full-scale at 46.96 V, hardware OVP pin OVS on SM72295 (R71=110k/R121=10k, 4.0 V threshold) trips at 48.0 V, and H-bridge MOSFETs Q1-Q4 are IRF3205S (55 V Vdss) with bypass MOSFETs Q5-Q6 IRFS3206TRRPBF (60 V Vdss), confirming max solar source voltage <= 45 V DC (<= 60 V SELV).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VIN_D",
+      "GND"
+    ],
+    "input_refdes": [
+      "J1",
+      "J2"
+    ],
+    "max_source_voltage_mv": 45000
+  },
+  "terminals": [
+    {
+      "component_id": 101,
+      "logical_pin_group_id": 302,
+      "name": "Q2.4 OUT+ source",
+      "net_id": 62,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 154,
+      "logical_pin_group_id": 420,
+      "name": "J3.1 OUT+ load",
+      "net_id": 62,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 99,
+      "logical_pin_group_id": 295,
+      "name": "Q4.3 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 128,
+      "logical_pin_group_id": 358,
+      "name": "R10.2 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      4,
+      102,
+      101,
+      100,
+      99,
+      25,
+      106,
+      93,
+      96,
+      128,
+      18
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          2
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 45000,
+        "min_voltage_mv": 0,
+        "name": "SOLAR_BUS_45V",
+        "net_ids": [
+          10,
+          12,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          66,
+          68,
+          69,
+          87
+        ],
+        "nominal_voltage_mv": 36000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 55000,
+        "min_voltage_mv": 0,
+        "name": "BOOTSTRAP_GATE_55V",
+        "net_ids": [
+          4,
+          6,
+          23,
+          54,
+          67,
+          71,
+          72,
+          75,
+          76,
+          77,
+          78,
+          83,
+          84,
+          85,
+          86
+        ],
+        "nominal_voltage_mv": 46000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 10000,
+        "min_voltage_mv": 0,
+        "name": "AUX_10V",
+        "net_ids": [
+          3,
+          5,
+          11,
+          65,
+          70,
+          79,
+          80,
+          88
+        ],
+        "nominal_voltage_mv": 10000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "CONTROL_5V",
+        "net_ids": [
+          1,
+          7,
+          8,
+          9,
+          13,
+          14,
+          16,
+          18,
+          19,
+          20,
+          21,
+          22,
+          25,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          73,
+          74,
+          89,
+          90
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 6,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "MCU_3V3",
+        "net_ids": [
+          15,
+          17,
+          24,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          55,
+          56,
+          81,
+          82
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

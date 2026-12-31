@@ -1,0 +1,685 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D1 unique verified catalog match via S16Q.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_40118afe1a0e33eaa7987345bae19281ede318728b0a97dffd1bc006deefdd06",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D10 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D11 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D11"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via C5339860, S16Q.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_40118afe1a0e33eaa7987345bae19281ede318728b0a97dffd1bc006deefdd06",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D4 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D7 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D8 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D9 unique verified catalog match via C698860, SS16AQ.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_28f4a04a32c34b30d034e28c3626568f949dd863e422fd30cf1afaa66fb89cbd",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D9"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC reverse-polarity ideal-diode MOSFET (1.5 mohm hot) carrying 20A continuous DC input (20^2 * 0.0015 = 0.60W).",
+        "reference": "L6-150 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC (60V, 1.5 mohm hot Rds_on) Phase-U high-side inverter MOSFET at ~20A rms (~0.3W conduction + ~1.2W switching/dead-time loss = 1.5W).",
+        "reference": "L6-150 schematic and BOM, Q13",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q13"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC Phase-U low-side inverter MOSFET at ~20A rms (~1.5W conduction + switching loss).",
+        "reference": "L6-150 schematic and BOM, Q14",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q14"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC Phase-V high-side inverter MOSFET at ~20A rms (~1.5W conduction + switching loss).",
+        "reference": "L6-150 schematic and BOM, Q15",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q15"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC Phase-V low-side inverter MOSFET at ~20A rms (~1.5W conduction + switching loss).",
+        "reference": "L6-150 schematic and BOM, Q16",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q16"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC Phase-W high-side inverter MOSFET at ~20A rms (~1.5W conduction + switching loss).",
+        "reference": "L6-150 schematic and BOM, Q17",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q17"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "ZMSA012N06HNC Phase-W low-side inverter MOSFET at ~20A rms (~1.5W conduction + switching loss).",
+        "reference": "L6-150 schematic and BOM, Q18",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q18"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q22 unique verified catalog match via 2N7002KDHQ, C20599366.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "yangjie_2n7002kdhq_sot23_9697a7c60d0a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q22"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "RLP25FEGR002 2 mohm single-shunt DC-return current sense resistor carrying 20A continuous (20^2 * 0.002 = 0.80W).",
+        "reference": "L6-150 schematic and BOM, R295",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_d6e856889bd77d058b95b364e5a99fe0e050d02a5db31d09b9a9843e9aea80d1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R295"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "DRV8329AQRGFRQ1 3-phase gate driver switching 6 large MOSFETs plus internal GVDD LDO (~0.40W).",
+        "reference": "L6-150 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 340000,
+      "evidence": {
+        "rationale": "TPL803133Q-EV1R-S 5V-to-3.3V LDO dropping 1.7V at ~200 mA MCU/analog load (~0.34W).",
+        "reference": "L6-150 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U35 unique verified catalog match via 19-217/G7C-AN1P2/6T, C2986030.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7df495a891e76fee334e0812f5d8d36d925a19f2f2c3f6a5457e17d1a0150498",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U35"
+    },
+    {
+      "dissipation_uw": 500000,
+      "evidence": {
+        "rationale": "F2800157QPHPQ1 TI C2000 DSP running FOC motor control at 3.3V (~150 mA = 0.50W).",
+        "reference": "L6-150 schematic and BOM, U41",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U41"
+    },
+    {
+      "dissipation_uw": 330000,
+      "evidence": {
+        "rationale": "LMR51606XFQDBVRQ1 24V-to-5V buck converter delivering 0.3A (1.5W per schematic note) at ~82% efficiency (~0.33W loss).",
+        "reference": "L6-150 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U7 unique verified catalog match via C189188, OPA2320AQDGKRQ1.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "texas_instruments_opa2320aqdgkrq1_vssop-8_64c359d5eca6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U7"
+    },
+    {
+      "dissipation_uw": 720000,
+      "evidence": {
+        "rationale": "ETQP8M1R5JFA 1.5uH input filter inductor (~1.8 mohm DCR) carrying 20A continuous DC bus current (~0.72W).",
+        "reference": "L6-150 schematic and BOM, U8",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "X2 unique verified catalog match via E3SB16E00001AA.",
+        "reference": "L6-150-eVTOL ACC Control and Drive Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_dc92d2bb6d4e39da02de047f0c7e7921d36556512eff1de7942212848f6234b6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "X2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 20000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "VCC24V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 42,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 24000,
+      "supply_net_id": 1
+    }
+  ],
+  "dielectric_overrides": [
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 2,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 4,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 6,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    }
+  ],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "a847cdc8dcf96bd879b7d48b60caa33838ac1f6cc975f494779728bfbe2196e3",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "LMR51606XFQDBVRQ1 non-isolated buck converter stepping VCC24V to VCC5V referenced to GND (star-tied to PGND via R10).",
+        "refdes": "U5",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPL803133Q-EV1R-S non-isolated 3.3V LDO from VCC5V to VCC3V3.",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "DRV8329AQRGFRQ1 non-isolated 3-phase BLDC gate driver directly referenced to VCC24V/PGND/LSS.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TCAN1043ADMTRQ1 non-isolated automotive CAN transceiver powered from VCC24V/VCC5V/VCC3V3 referenced to common GND.",
+        "refdes": "U6",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "LM74700QDBVRQ1 non-isolated ideal-diode controller driving reverse-polarity MOSFET Q1 on 24V/VCC24V/PGND.",
+        "refdes": "U9",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Zero milled slots and zero galvanic isolation barriers. Entire eVTOL ACC 3-phase BLDC control and drive board operates in a single common-reference 18-36V SELV domain (with PGND and GND joined at single-point 0-ohm resistor R10, and high-side bootstrap gate drive <= 48V peak <= 60V SELV)."
+  },
+  "notes": [
+    "Verified C19 (MCASH32MSC7475KPCA01, 4.7uF 100V MLCC) connects directly between VCC24V (net_id=1) and PGND (net_id=42) adjacent to Q13-Q18, serving as the confirmed VCC24V/PGND PDN port.",
+    "All 3 missing-er_ppm dielectric layers (layer_id 2, 4, 6) are explicitly bound to the native project's JLCPCB JLC04161H-7628 4-layer stackup (er=4.4 prepreg, er=4.6 core, tan_delta=0.020).",
+    "High-side bootstrap gate-drive nodes (UT_G/VT_G/WT_G) reach VCC24V + GVDD (~36V + 12V = 48V peak), staying strictly within the 60V SELV envelope.",
+    "Single-point 0-ohm resistor R10 ties PGND (net 42) to GND (net 41); GND0 (net 35) couples to PGND via C28/R19 for enclosure EMC; CAN transceiver U6 (TCAN1043A) is non-isolated.",
+    "Primary 24V (18-36V) inverter power bus VCC24V/PGND from entry bulk capacitor U11 (directly downstream of ideal diode Q1/U9) across the main busbar to inverter-side MLCC decoupling capacitor C19 (verified VCC24V/PGND PDN port adjacent to Q13-Q18); 20A continuous cruise load (480W; input inductor U8 rated 27.7A on 4L FR4, shunt R295 range +/-55A).",
+    "Bare-board Palace port at C19 on VCC24V/PGND. No fitted capacitor impedance is assumed."
+  ],
+  "pdn_ports": [
+    {
+      "decap_component_ids": [],
+      "freq_points": 41,
+      "freq_start_hz": 1000000,
+      "freq_stop_hz": 1000000000,
+      "neg_terminal": 6,
+      "port_id": "C19",
+      "pos_terminal": 5,
+      "return_net_id": 42,
+      "supply_net_id": 1
+    }
+  ],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L6-150-eVTOL ACC Control and Drive Board.zip",
+    "archive_sha256": "b9da021dd50c21c1d8bbb12215c0b2cce101780f1c822d3b51c43d2a6e16c143",
+    "pcb_ordinal": 1,
+    "project_member": "L6-150-eVTOL ACC Control and Drive Board/Native_Project/L6-150-eVTOL ACC Control and Drive Board.epro2",
+    "scenario_id": "L6-150-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Schematic_01.png (Sheet 6 of 6, 'Low-voltage supply connector' & 'Supply filter network') explicitly annotates 'Input supply: 18-36 V' and '18~36V range' entering via 4P-Power connector U2 (24V+/PGND/CANH/CANL), protected by 36V automotive TVS D16 (SM8S36CAQ), filtered by 1.5uH 27.7A inductor U8 (ETQP8M1R5JFA), and passed through LM74700Q (U9) + ZMSA012N06HNC (Q1) ideal-diode reverse-polarity MOSFET onto main bus VCC24V/PGND. Non-isolated buck U5 (LMR51606X) generates VCC5V (0.3A) and LDO U3 (TPL803133Q) generates VCC3V3; PGND ties to GND via single-point 0-ohm resistor R10.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "24V+",
+      "24V",
+      "VCC24V",
+      "PGND"
+    ],
+    "input_refdes": [
+      "U2",
+      "D16",
+      "U8",
+      "Q1"
+    ],
+    "max_source_voltage_mv": 36000
+  },
+  "terminals": [
+    {
+      "component_id": 345,
+      "logical_pin_group_id": 710,
+      "name": "U11.1 VCC24V source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 42,
+      "logical_pin_group_id": 59,
+      "name": "C19.1 VCC24V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 345,
+      "logical_pin_group_id": 711,
+      "name": "U11.2 PGND return",
+      "net_id": 42,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 42,
+      "logical_pin_group_id": 58,
+      "name": "C19.2 PGND return",
+      "net_id": 42,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 42,
+      "launch_layer_id": 1,
+      "logical_pin_group_id": 59,
+      "name": "C19.1 VCC24V source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 42,
+      "launch_layer_id": 1,
+      "logical_pin_group_id": 58,
+      "name": "C19.2 PGND return",
+      "net_id": 42,
+      "role": "return",
+      "terminal_group_id": 6
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      135,
+      136,
+      137,
+      138,
+      139,
+      140,
+      248,
+      342,
+      134,
+      351,
+      335,
+      337,
+      339
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "SELV_GND_PGND",
+        "net_ids": [
+          35,
+          40,
+          41,
+          42
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 48000,
+        "min_voltage_mv": 0,
+        "name": "SELV_24V_DRIVE_BUS",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          8,
+          11,
+          12,
+          13,
+          14,
+          15,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          32,
+          33,
+          34,
+          39,
+          74,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          93,
+          95,
+          96,
+          97,
+          98,
+          99,
+          103,
+          105,
+          107,
+          108,
+          109,
+          113,
+          114,
+          126,
+          135,
+          136
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "SELV_5V_3V3_LOGIC",
+        "net_ids": [
+          7,
+          9,
+          10,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          29,
+          30,
+          31,
+          36,
+          37,
+          38,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          75,
+          76,
+          77,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          94,
+          100,
+          101,
+          102,
+          104,
+          106,
+          110,
+          111,
+          112,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

@@ -1,0 +1,473 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 264000,
+      "evidence": {
+        "rationale": "STM32G474RBTx LQFP-64 running at 170 MHz with HRTIM, 4x OPAMPs, comparators, and ADCs (~80 mA at 3.3 V).",
+        "reference": "L3-73 schematic and BOM, U12",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U12"
+    },
+    {
+      "dissipation_uw": 270000,
+      "evidence": {
+        "rationale": "RY8411 24 V to 10 V buck converter supplying ~200 mA gate-driver power via J8/J10/J18 at ~88% efficiency.",
+        "reference": "L3-73 schematic and BOM, U13",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_fff802a5d18d557a0580108d4cc1f81cea4777a61286e8615f85a5c2691d1616",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U13"
+    },
+    {
+      "dissipation_uw": 265000,
+      "evidence": {
+        "rationale": "RY8411 24 V to 5 V buck converter supplying ~300 mA for 3.3 V LDOs, CAN transceiver, buzzer, and WS2812B LEDs at ~85% efficiency.",
+        "reference": "L3-73 schematic and BOM, U14",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_fff802a5d18d557a0580108d4cc1f81cea4777a61286e8615f85a5c2691d1616",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U14"
+    },
+    {
+      "dissipation_uw": 255000,
+      "evidence": {
+        "rationale": "RS3236 SOT-23-5 5 V to 3.3 V LDO worst-case carrying full 150 mA rail load (1.7 V * 150 mA = 255 mW) if output tolerance exceeds parallel U17.",
+        "reference": "L3-73 schematic and BOM, U16",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U16"
+    },
+    {
+      "dissipation_uw": 200000,
+      "evidence": {
+        "rationale": "TJA1042T-3 5 V CAN transceiver active dominant bus drive dissipation.",
+        "reference": "L3-73 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 150000,
+      "load_terminals": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "rail_id": "power_+3.3V",
+      "return_load_terminals": [
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "return_net_id": 8,
+      "return_source_terminals": [
+        7
+      ],
+      "return_terminals": [
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 4
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "e05125798a09200a44a9ed3498ffc11b560758e4222ab5c8167d15a2a09b7ab7",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "RY8411 (SY8301-class) 4.5-40 V non-isolated synchronous buck converter generating power_+10V gate-driver supply from V_Buck on common POWER_GND.",
+        "refdes": "U13",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "RY8411 4.5-40 V non-isolated synchronous buck converter generating power_+5V from V_Buck on common POWER_GND.",
+        "refdes": "U14",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "RS3236 non-isolated 5 V to 3.3 V LDO generating power_+3.3V on common POWER_GND.",
+        "refdes": "U16",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "RS3236 non-isolated 5 V to 3.3 V LDO wired in parallel with U16 on power_+3.3V and POWER_GND.",
+        "refdes": "U17",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "6-layer 24 V nominal (<= 30 V max, 40 V IC/diode limit) SELV DC power-control mainboard with zero milled slots, non-isolated bucks/LDOs, and common-ground high-side INA240A1 current sensing."
+  },
+  "notes": [
+    "Packet preview collision: L3-73 is a 3-board archive (Main_Control, Measurement_Control, Waveform_Generator); packet.json board_id is Main_Control/PCB_01 (100 nets, 155 comps), whereas the extracted Schematic_01.png and Schematic_02.png previews came from Waveform_Generator (AD9833/AD8051). All electrical bindings were therefore verified against Main_Control/Assembly/Connectivity_EN.csv and BOM_PCB_01_EN.csv.",
+    "Dielectric stackup note: all 5 dielectric layers on Main_Control/PCB_01 (6-layer JLC stackup 3313/0.55mm/2116) have er_ppm populated (4.10-4.41M) but tan_delta_ppm=null; PI/SI/RF studies will need dielectric loss tangent overrides if run.",
+    "Parallel LDO / analog supply note: U16 and U17 (RS3236) both output onto power_+3.3V (net 4), while power_+3.3VA (net 3) and power_GNDA (net 5) feed U12 VDDA/VREF+ and the four INA240A1PW amplifiers (U4/U6/U7/U8) as distinct analog nets without an explicit on-board ferrite bead in Connectivity_EN.csv.",
+    "U16 (RS3236 3.3 V LDO in parallel with U17, pads on power_+3.3V net 4 and POWER_GND net 8) powers U12 (STM32G474RBTx 170 MHz HRTIM MCU), U5 (TJA1042 CAN VIO), status LEDs, and SWD port (~150 mA combined design load)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L3-73-STM32G474 Control and Waveform Generator Board Set.zip",
+    "archive_sha256": "f809f020f54d8e9fdef10ce2984305f96257c6bb07804dfcfd49b2dac4814804",
+    "pcb_ordinal": 1,
+    "project_member": "No073_Three_Board_Set/Boards/Main_Control/Native_Project/No073_INC073_MAIN.epro2",
+    "scenario_id": "L3-73-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "The target PCB (board_id Main_Control/PCB_01, 6-layer STM32G474 RM25 power-control board) receives nominal 24 V DC (<= 30 V max, 6S LiPo / supercap bus) via mezzanine connectors J11 (A_POWER_CS), J9 (B_POWER_CS), and J17 (C_POWER), diode-ORed through 40 V Schottky diodes D7/D21/D8 (K34) and 1 A fuses F4/F6 to V_Buck feeding two 40 V-rated RY8411 bucks U13 (10.24 V via 118k/10k FB) and U14 (5.09 V via 53.6k/10k FB), plus 33k/2.2k (16:1) ADC voltage sense dividers. Note: packet.json Schematic_01.png/Schematic_02.png were overwritten by the sibling Waveform_Generator sub-board during multi-board extraction.",
+      "reference": "No073_Three_Board_Set/Boards/Main_Control/Assembly/Connectivity_EN.csv",
+      "source_kind": "connectivity_csv"
+    },
+    "input_nets": [
+      "A_POWER_CS",
+      "B_POWER_CS",
+      "C_POWER",
+      "POWER_GND"
+    ],
+    "input_refdes": [
+      "J9",
+      "J11",
+      "J17"
+    ],
+    "max_source_voltage_mv": 30000
+  },
+  "terminals": [
+    {
+      "component_id": 102,
+      "logical_pin_group_id": 309,
+      "name": "U16.5 power_+3.3V source",
+      "net_id": 4,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 239,
+      "name": "U12.1 power_+3.3V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 254,
+      "name": "U12.16 power_+3.3V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 270,
+      "name": "U12.32 power_+3.3V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 286,
+      "name": "U12.48 power_+3.3V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 302,
+      "name": "U12.64 power_+3.3V load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 102,
+      "logical_pin_group_id": 312,
+      "name": "U16.2 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 253,
+      "name": "U12.15 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 8
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 265,
+      "name": "U12.27 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 9
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 269,
+      "name": "U12.31 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 10
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 285,
+      "name": "U12.47 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 11
+    },
+    {
+      "component_id": 100,
+      "logical_pin_group_id": 301,
+      "name": "U12.63 POWER_GND return",
+      "net_id": 8,
+      "role": "return",
+      "terminal_group_id": 12
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      101,
+      155,
+      100,
+      102,
+      96
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          5,
+          8
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 36000,
+        "min_voltage_mv": 0,
+        "name": "POWER_BUS_24V_VBUCK",
+        "net_ids": [
+          7,
+          15,
+          16,
+          50,
+          51,
+          54,
+          56,
+          59,
+          60,
+          61,
+          63,
+          64,
+          76,
+          77,
+          78,
+          79,
+          84,
+          85,
+          100
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 11000,
+        "min_voltage_mv": 0,
+        "name": "RAIL_10V_GATE_DRV",
+        "net_ids": [
+          10,
+          80
+        ],
+        "nominal_voltage_mv": 10000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "RAIL_5V",
+        "net_ids": [
+          6
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "SELV_5V_PERIPH",
+        "net_ids": [
+          19,
+          20,
+          73,
+          81,
+          86,
+          87,
+          88
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 6,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "RAIL_3V3",
+        "net_ids": [
+          3,
+          4,
+          92
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 7,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_MCU_AND_ANALOG",
+        "net_ids": [
+          1,
+          2,
+          9,
+          11,
+          12,
+          13,
+          14,
+          17,
+          18,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          52,
+          53,
+          55,
+          57,
+          58,
+          62,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          74,
+          75,
+          82,
+          83,
+          89,
+          90,
+          91,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

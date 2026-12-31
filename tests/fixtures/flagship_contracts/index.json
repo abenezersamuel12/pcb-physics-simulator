@@ -1,0 +1,305 @@
+{
+  "boards": [
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-4-TPS16530 High-Side Power Protection Board.zip",
+      "board_key": "L1-4",
+      "compiled_board_ir_sha256": "1385e1103ad7fb294a742c49e385c575de4837ac11b882fbc609cf7bb27355b9",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-4.operating_contract.json",
+      "contract_sha256": "c8e6ed8f1526ab89153a61f9077029c5373ddafd3751f9b6d8ee0c37698528fe",
+      "imported_board_ir_sha256": "66b961de97fdd2903a3bd4b289661b888b56db7c9d25a36fd6bd808dbd985aef",
+      "scenario_id": "L1-4-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-5-TPS63100 Dual-Output Buck-Boost Power Board.zip",
+      "board_key": "L1-5",
+      "compiled_board_ir_sha256": "a7e06b42c5a8509fc063b83a8b168503a1ebac2591c237b0d512b5e52d219ba0",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-5.operating_contract.json",
+      "contract_sha256": "1b4df0d7610a01b95fa49773d95fcb2b5cebf34b2629ae4f1fa00fad79924d32",
+      "imported_board_ir_sha256": "12d5f95cc4e4bbce0f21567d4e369a285b21cfa8fdff9daf3ff45770b3d88099",
+      "scenario_id": "L1-5-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-11-STM32F103C8T6 Minimum System Board.zip",
+      "board_key": "L1-11",
+      "compiled_board_ir_sha256": "c36ee1afb31a89d5e9f5a161a9baf3f60e0be38ff430e3b98bdb8091fff2cbaf",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-11.operating_contract.json",
+      "contract_sha256": "16fb69e871508f342bdb817985cfbbe6e7dd1c4345e610e0b406a8bc98ffbda5",
+      "imported_board_ir_sha256": "eca2d40f643d3732636c9947a45b9f9b701228f8e4bd26d0805dd8eb37089ef6",
+      "scenario_id": "L1-11-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-13-110 V LED String Driver and Flasher Board.zip",
+      "board_key": "L1-13",
+      "compiled_board_ir_sha256": "a80eec41693159246b4e75e30b33df664f326c61636f9695ef9fd912f74f63c9",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-13.operating_contract.json",
+      "contract_sha256": "2e86468baa59d304a56a92ce55fff7c98d8e89e65f1840787844a2f42dad8dc6",
+      "imported_board_ir_sha256": "17ce3b4ac67674c1dc86015be652f0afc9367828d9e43acb63bd6118b1817bb0",
+      "scenario_id": "L1-13-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-16-XL6019E1 20 V to 48 V Boost Power Supply.zip",
+      "board_key": "L1-16",
+      "compiled_board_ir_sha256": "c699abe1b091deeeb4bc7b9873bd8f091d212f84c11bb221f98de9b74b1f7aaf",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-16.operating_contract.json",
+      "contract_sha256": "de6ba25b7ffbb62cfc538d906d8c8b0e15e81fe2ae775a4778b11e92cd26894f",
+      "imported_board_ir_sha256": "a572549d8a6b412a5d614b02f5a13ba21616be896ed816dfa82bec67df5da892",
+      "scenario_id": "L1-16-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L1-17-TL082 and TDA2822 Audio Amplifier Board.zip",
+      "board_key": "L1-17",
+      "compiled_board_ir_sha256": "630ee54d6611fa368d1c8609f91e81158a91f70850913beeece74dc83140cac2",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L1-17.operating_contract.json",
+      "contract_sha256": "558a12626dc933c0874fa52cd583766fe92bc9af31ec6344a26ea06a2a6bfc2d",
+      "imported_board_ir_sha256": "51e13fe79542bdaf1510c03069ce0679c1402c2ff76244dcfdabeeb5cafbd293",
+      "scenario_id": "L1-17-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-21-Solar and Mains Dual-Input DC Power Board.zip",
+      "board_key": "L2-21",
+      "compiled_board_ir_sha256": "0a3a4628a31baf26f1ff5983ae730a9b2e2568750541ebd52a7ee83e646464d2",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-21.operating_contract.json",
+      "contract_sha256": "52ee3b38879b5d1f6e8809cbd037ad70ea210934e614922104329edc2658cc76",
+      "imported_board_ir_sha256": "2ad239882ee994ca8299b3e40a0814f1284eb83a391b61d25e67e8a46fa3774e",
+      "scenario_id": "L2-21-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-31-Cooling Fan Control Board.zip",
+      "board_key": "L2-31",
+      "compiled_board_ir_sha256": "66154fb1e4771a1eb6b0821726c95cd09e2bc9bc7f8c6c61e6cd67713fb80bcc",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-31.operating_contract.json",
+      "contract_sha256": "0fa4aa6e52d54fc87ffdc8cae77566a9d86135f66b057cb5808ac54d7f059351",
+      "imported_board_ir_sha256": "4099daf0ee7068fd5b4ffde9ef535800d803f1b15b0fa8a52e8028ed6118314d",
+      "scenario_id": "L2-31-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-36-Photovoltaic Charger and 3 V Power Board.zip",
+      "board_key": "L2-36",
+      "compiled_board_ir_sha256": "0c6e86ec21907b19904aa0523da174754aabaeef5cd09a86a019d4caac3715fa",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-36.operating_contract.json",
+      "contract_sha256": "b43cff01ba4506c4f900eb3f965c7bf32fe4a34b92107516dba339fd87784dca",
+      "imported_board_ir_sha256": "f12684718e18247f4e7dc1556ac99efe0f18cc9d965b5c60a4143074e3055afb",
+      "scenario_id": "L2-36-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-41-Isolated Dual-Output 12 V and 24 V Power Board.zip",
+      "board_key": "L2-41",
+      "compiled_board_ir_sha256": "952dbbcca8782650e62812486391d2d79832da447058b2fea49a4e03ac94cd1c",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-41.operating_contract.json",
+      "contract_sha256": "1faaa4747f1d6f3da59cd69cf98ff8095ad12e0c90c461c8c94428897788346b",
+      "imported_board_ir_sha256": "c6e3f6f9f4de86d3b45fbf8611bf680f72e1d0d1e6e9762a8cf3083e1f889c85",
+      "scenario_id": "L2-41-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board.zip",
+      "board_key": "L2-44",
+      "compiled_board_ir_sha256": "02a6118be048daa11a600fd999af2a7857fbe13739c2caabab89e0a17730d158",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-44.operating_contract.json",
+      "contract_sha256": "9c312eba7780351e64799f18d67bddfe58c1de02ea121de5d26eb5aaa396499a",
+      "imported_board_ir_sha256": "113d92d649c4fca99d81cd78b92b5be4b68138807183cb1d1da6711aa5a9aa7c",
+      "scenario_id": "L2-44-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L2-50-Multi-Rail Robot Power Management Board.zip",
+      "board_key": "L2-50",
+      "compiled_board_ir_sha256": "43e46b4a6a8eeec7ac778638a94b5a086be700b4a692ae85cb09abdb59df430b",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L2-50.operating_contract.json",
+      "contract_sha256": "65a7c3a259b4a3f8b4701a046aeffbe3a58deb1af63225e06c2de4d6e9bd6727",
+      "imported_board_ir_sha256": "bce4044f2ccec543d32a468cc7b58cee3f29dfa9ce0d1dca6c306ac12aaec578",
+      "scenario_id": "L2-50-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-51-220 V Sound- and Light-Activated Switch.zip",
+      "board_key": "L3-51",
+      "compiled_board_ir_sha256": "d0affe9801e16c3f8f0c272ea95809c3ce3fc0b1178799f0b24edb8b4adbd749",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-51.operating_contract.json",
+      "contract_sha256": "029d20abf59f54363c6c73a8662fedd94acc23e620ab2671e560f3b1028315b3",
+      "imported_board_ir_sha256": "a5608cd20c6a9a7406129109a5c44daa8b639433a8ba7c0cd9410a42f29c0e4d",
+      "scenario_id": "L3-51-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-54-NFC E-Paper Phone Case PCB.zip",
+      "board_key": "L3-54",
+      "compiled_board_ir_sha256": "420a086e762a1728334c31c09d45a176eb6e3fe4d5f7cedce8365ee519836b3d",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-54.operating_contract.json",
+      "contract_sha256": "b1d0d1c278c054d97449ff9d1d48c1fa610c83e7c3eac791cf673e1ab093b318",
+      "imported_board_ir_sha256": "7e97c23f5a43a94b3061a2ad2dd696487f8d813da71070224586581d06b80ba4",
+      "scenario_id": "L3-54-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-55-Solar-Powered Cellular Billboard.zip",
+      "board_key": "L3-55",
+      "compiled_board_ir_sha256": "ee44cccd2040a3ccefe862ffba5ae585e68d48249fae70a31b81c4af386ae6f7",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-55.operating_contract.json",
+      "contract_sha256": "209003eb61a38df6459bdb43e38323f98e113a5b95b276fe1b0069517edefa0c",
+      "imported_board_ir_sha256": "22178abc85967c78d320593b32b3c35ddfcb67f8fa91c5e942af86a50ee04643",
+      "scenario_id": "L3-55-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-59-W5500 SPI-to-Ethernet Interface Module.zip",
+      "board_key": "L3-59",
+      "compiled_board_ir_sha256": "b45495a15927848a6ba5b3024649d8b604fbe49fde092f26b20cd1632683aa9c",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-59.operating_contract.json",
+      "contract_sha256": "60bfa26c3031d0e0c5f4a3d966b2854b403af97e5ea55b8e494e7faf1095825f",
+      "imported_board_ir_sha256": "f6a7a45e0ccec1e426e87d24127e03e4dc7eca6d59d29ef17ef3ff76f8d1c119",
+      "scenario_id": "L3-59-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-66-ESP32 Smart Wand Control Board.zip",
+      "board_key": "L3-66",
+      "compiled_board_ir_sha256": "18ac0d9894a6f91fc2668aac95e2877c09249b3de0aa5e93316bbabf8ad73a71",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-66.operating_contract.json",
+      "contract_sha256": "0fee1e994e53b28d4ae34630bed0b05904170c22f00aad8f301a500f38584f81",
+      "imported_board_ir_sha256": "80d95877d7305da097e79ee674dc89375261c5db9966c6c0fb8e6f435e5078b3",
+      "scenario_id": "L3-66-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L3-73-STM32G474 Control and Waveform Generator Board Set.zip",
+      "board_key": "L3-73",
+      "compiled_board_ir_sha256": "e79d89356845c363f4ea0dc1a3fbe01c4173f7f543066efb524b5422ac8c54b0",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L3-73.operating_contract.json",
+      "contract_sha256": "2c114b7ebebfe1f2d101f27d4d0a3fe9bf2b8a7e19037218a98d5b0297a7c9b4",
+      "imported_board_ir_sha256": "e05125798a09200a44a9ed3498ffc11b560758e4222ab5c8167d15a2a09b7ab7",
+      "scenario_id": "L3-73-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-105-nRF52810 BLE Orientation Acquisition Board.zip",
+      "board_key": "L4-105",
+      "compiled_board_ir_sha256": "76ffe7ef0af1277cae83dcc3275ac3608500404a17e05bf8a31427732fddf34e",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-105.operating_contract.json",
+      "contract_sha256": "d3a90335e108ced14b5332e60c29f696365533dfd953c8b6bb08aa61833b722c",
+      "imported_board_ir_sha256": "e0f7ef4804cb8f3fca558005831fc7f7f388bdf5be5b7e0731240a39559625bc",
+      "scenario_id": "L4-105-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-108-High-Power Isolated Half-Bridge Driver Board.zip",
+      "board_key": "L4-108",
+      "compiled_board_ir_sha256": "487192954ce9a7942fe3389f16a6ead80434849141dac267f9bceb7963af14ed",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-108.operating_contract.json",
+      "contract_sha256": "c7a76d05d37d7547324357e85420c6e3926b2e6934a6197ac73357090f2fb101",
+      "imported_board_ir_sha256": "cd87e3537cad8f4e6eb58ffc001a7de7c7ef579feb07dbf4f7c2595083326758",
+      "scenario_id": "L4-108-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-110-Dual Independent MPPT Solar Charge Management Board.zip",
+      "board_key": "L4-110",
+      "compiled_board_ir_sha256": "6eabd121c14cd8381fa5c2eb9d0340ee1773f68857c0264745cbd948e460c672",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-110.operating_contract.json",
+      "contract_sha256": "19da09c145214f36028a7101a722c2c717cfe5fa0a56fc785e21f2d06851d8c5",
+      "imported_board_ir_sha256": "ded8de501a8b062c0a6c997b98fdf941bb48e85f9d1b149505648a8e7117de7a",
+      "scenario_id": "L4-110-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-116-GaN High-Voltage Narrow-Pulse Generator Board.zip",
+      "board_key": "L4-116",
+      "compiled_board_ir_sha256": "1b6653dabaa088d90fc685055b1065d1ed68f1846767e846f7ae5cea4e4a8413",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-116.operating_contract.json",
+      "contract_sha256": "fad70108b8c96c6b740b1adb14e3559b4d58da9a0d971899e6e1fb33c5cec72f",
+      "imported_board_ir_sha256": "0f81229fc08d5a75e33c7fc2e01a211aeddb34f32e5795513b9fdfbe33e4260b",
+      "scenario_id": "L4-116-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-120-High-Speed Parallel FPGA Core Board with DDR.zip",
+      "board_key": "L4-120",
+      "compiled_board_ir_sha256": "16ad2123a2530d21f5261c2e515173c499dc3401b1837338f5aeeacd175f720c",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-120.operating_contract.json",
+      "contract_sha256": "eaa28fcfd6240d449a84bee3350aefe545bf11ac6ee5ecd00422af981688947d",
+      "imported_board_ir_sha256": "b6e6dc5665f25c9a1fb79c634492b3f2dd4e59e5b39ed68261ba4758ab3b1776",
+      "scenario_id": "L4-120-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L4-121-CAN Bus Power Measurement and Control Unit.zip",
+      "board_key": "L4-121",
+      "compiled_board_ir_sha256": "035561fb3225c406e08ee6ff478e49da1e9143469e3efafed6fa61d3532330f4",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L4-121.operating_contract.json",
+      "contract_sha256": "1997e9ff5c6722b4421d9a61326f8f2b6ecac9fef445f91945879c7890bf5ba4",
+      "imported_board_ir_sha256": "71bd368108890012551b3cecf40ca25f322d49c4893264169ba22531365b7ee7",
+      "scenario_id": "L4-121-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board.zip",
+      "board_key": "L5-131",
+      "compiled_board_ir_sha256": "88c55a3fd5e2e52e589faf4a70b6ee4d21ee91ae14c87a9ea453ebe6ff61dc7d",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L5-131.operating_contract.json",
+      "contract_sha256": "4fa800bcf2c034c54affa87b92ff36775657cab58e10914f5a89de62c170d017",
+      "imported_board_ir_sha256": "2097a2db28088dbc8b2c65fcd1b84bcf58dd25f3b211428aa3b3e9214b3096bf",
+      "scenario_id": "L5-131-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L5-134-200 W H-Bridge Motor Driver Board.zip",
+      "board_key": "L5-134",
+      "compiled_board_ir_sha256": "72c0a13f56f9fa2c7925d9040a73059c5427afd0c69b39244aa0211ce33baf24",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L5-134.operating_contract.json",
+      "contract_sha256": "27de87d411228f6a8723b4509be894ca59217eabfdef1170486667c667f85eee",
+      "imported_board_ir_sha256": "4be06e93593e6704b99d06bc6bb1af0d9052482c1fba6fa1d1916db37b051667",
+      "scenario_id": "L5-134-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L5-145-ESP32 Drying Process Monitoring and Control Board.zip",
+      "board_key": "L5-145",
+      "compiled_board_ir_sha256": "e3075ece0943c691b4d2296166ab54f4bfaa9b4a297842c5cd5f16008115234c",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L5-145.operating_contract.json",
+      "contract_sha256": "af942c7ebbd16bfe5da699320c1fba0a932942c082207d39c270d9143aece5be",
+      "imported_board_ir_sha256": "9c52fa2425290013f35c89471d4c2a67673b34e8b2530e14459aa91ec5c9f067",
+      "scenario_id": "L5-145-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L6-150-eVTOL ACC Control and Drive Board.zip",
+      "board_key": "L6-150",
+      "compiled_board_ir_sha256": "fa8cb653ee9864a75e89254cfbae9e7f7a49a528b5821521b3b4207bb6ffb8f0",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L6-150.operating_contract.json",
+      "contract_sha256": "7edf01faa138c09ede742540363fd1f2c52f993e00b59152ac9de7860a7b31e6",
+      "imported_board_ir_sha256": "a847cdc8dcf96bd879b7d48b60caa33838ac1f6cc975f494779728bfbe2196e3",
+      "scenario_id": "L6-150-nominal-open-air",
+      "voltage_regime": "SELV_NO_BARRIER"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board.zip",
+      "board_key": "L6-151",
+      "compiled_board_ir_sha256": "6efee051e4a71e8b8d8dddb757ee6e370b8e61e8b7d77f1cfa2852462fa09992",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L6-151.operating_contract.json",
+      "contract_sha256": "8ed7ad4c16fa92b40dfe3fd3c6613e30d7e5b6b1e4323db0309fb66775d238a2",
+      "imported_board_ir_sha256": "27e37482521c6bddf2864054d7de601738fadba0430a0269df562da9081f5125",
+      "scenario_id": "L6-151-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    },
+    {
+      "archive_relpath": "boards/corpus_152_en/Projects/L6-152-Industrial Settlement Monitoring Data Acquisition Board.zip",
+      "board_key": "L6-152",
+      "compiled_board_ir_sha256": "a1e357e5907b9896d1cf976562f2b7beae10ab0c57b0c619988bcb6e5784ff8a",
+      "contract_relpath": "tests/fixtures/flagship_contracts/L6-152.operating_contract.json",
+      "contract_sha256": "059cc01ed852e9cef03a520452bb094ca9ca97bb5a636c2052649dbd9db4b452",
+      "imported_board_ir_sha256": "78d8975cd29736d30ddf83f3e3b3b7352530f0ea1473d3319ef3dffe7728fb56",
+      "scenario_id": "L6-152-nominal-open-air",
+      "voltage_regime": "BARRIER_RATED"
+    }
+  ],
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d"
+}

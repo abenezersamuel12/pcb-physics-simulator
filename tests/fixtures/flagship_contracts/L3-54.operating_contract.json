@@ -1,0 +1,279 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "ESP32-L1 unique verified catalog match via C66987.",
+        "reference": "L3-54-NFC E-Paper Phone Case PCB/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_45f67ca61a53de8c5bdf0a0a25caaf1daf18f0540af96c784c22ae726d8f0daa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "ESP32-L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "ESP32-R1 unique verified catalog match via C66987.",
+        "reference": "L3-54-NFC E-Paper Phone Case PCB/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_45f67ca61a53de8c5bdf0a0a25caaf1daf18f0540af96c784c22ae726d8f0daa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "ESP32-R1"
+    },
+    {
+      "dissipation_uw": 165000,
+      "evidence": {
+        "rationale": "LCKFB-DKX-STM32F103C8T6 carrier board active power (~50 mA at 3.3 V).",
+        "reference": "L3-54 schematic and BOM, STM32",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_a5f15804f7bb9eeade74a0da073ba251d54506fda716b2943dba5079eda8128a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "STM32"
+    },
+    {
+      "dissipation_uw": 680000,
+      "evidence": {
+        "rationale": "LM1117T-3.3 TO-220 linear regulator dissipating (5.0 V - 3.3 V) * 400 mA = 680 mW across full 3.3 V module load.",
+        "reference": "L3-54 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 400000,
+      "load_terminals": [
+        2,
+        3
+      ],
+      "rail_id": "VCC_3V3",
+      "return_load_terminals": [
+        5,
+        6,
+        7
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        4
+      ],
+      "return_terminals": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 4
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "7e97c23f5a43a94b3061a2ad2dd696487f8d813da71070224586581d06b80ba4",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "5 V SELV USB Type-A DC power entry; common GND.",
+        "refdes": "USB1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "LM1117T-3.3 linear voltage regulator stepping +5V to 3.3 V (VCC) on shared GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Strictly 5 V SELV USB-powered carrier board with zero milled slots, no mains input, and no galvanic isolation components."
+  },
+  "notes": [
+    "Visual schematic correction: unlike the project title ('NFC E-Paper Phone Case PCB'), Schematic_01.png implements a USB-A 5 V powered carrier board with LM1117T-3.3, STM32F103C8T6, ESP32 headers, PN532 NFC header, and 7-pin OLED header—not passive NFC energy harvesting.",
+    "R2 (0 Ohm) is a schematic-annotated optional jumper between +5V (net 14) and STM32 5V pin (net 16).",
+    "U1 (LM1117T-3.3) regulates USB +5V down to 3.3 V (VCC, net 4) over GND (net 1), powering STM32F103C8T6 module (~50 mA), ESP32 headers (~200 mA), PN532 NFC reader module (~100 mA), OLED display (~30 mA), and LED1 (~2 mA) for ~400 mA combined design load."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L3-54-NFC E-Paper Phone Case PCB.zip",
+    "archive_sha256": "08ca23917077bebda1dea3c0f9310f3b54a9ca9b6ca918b3bd9c2b4f9625a136",
+    "pcb_ordinal": 1,
+    "project_member": "L3-54-NFC E-Paper Phone Case PCB/Native_Project/L3-54-NFC E-Paper Phone Case PCB.epro2",
+    "scenario_id": "L3-54-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Visual inspection of Schematic_01.png shows a 'USB-A Power Circuit' where USB1 (USB Type-A) supplies +5V and GND to U1 (LM1117T-3.3 TO-220 LDO generating 3.3 V rail VCC) and via optional 0 Ohm jumper R2 to net 5V on STM32. Despite the project title ('NFC E-Paper Phone Case PCB'), there is no passive NFC energy-harvesting rectifier on this PCB—PN532 is an externally powered 3.3 V SPI NFC module header.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+5V",
+      "GND"
+    ],
+    "input_refdes": [
+      "USB1"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 12,
+      "logical_pin_group_id": 100,
+      "name": "U1.2 VCC source",
+      "net_id": 4,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 67,
+      "name": "STM32.20 VCC load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 85,
+      "name": "STM32.38 VCC load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 12,
+      "logical_pin_group_id": 102,
+      "name": "U1.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 66,
+      "name": "STM32.19 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 86,
+      "name": "STM32.39 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 87,
+      "name": "STM32.40 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 7
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      12,
+      5
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "USB_5V",
+        "net_ids": [
+          14,
+          16
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "VCC_3V3",
+        "net_ids": [
+          4
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_SIGNALS",
+        "net_ids": [
+          2,
+          3,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          15
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

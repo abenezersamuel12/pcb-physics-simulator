@@ -1,0 +1,461 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BOOT0 unique verified catalog match via C492420, PZ254V-12-6P.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_8a5b782aa1755a51939628299713db080bf6c9376f2494aa8942d31ff3f71a01",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BOOT0"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BUZZER1 unique verified catalog match via C96493, HNB09A05.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_8752daa13dccbc1d6d43c1f7d7ba8a122202d32e1107ec334a7f5bea6b40feff",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BUZZER1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H1 unique verified catalog match via C2691448.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H2 unique verified catalog match via C2691448.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H3 unique verified catalog match via C2691448.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H4 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H5 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LCD1 unique verified catalog match via C5329588, HS1602A.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_71a8bd0704ce379b778e78236ff64ab6d7186953e56a5c7c037f1b1a1a6feb1e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LCD1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via 3A4GUD, C52034646.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b514bf12590c1486341b30c5d1a08d88f9c98db156bda5f6436a0cd769a01238",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via 3A4GUD, C52034646.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b514bf12590c1486341b30c5d1a08d88f9c98db156bda5f6436a0cd769a01238",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED3 unique verified catalog match via 3A4GUD, C52034646.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b514bf12590c1486341b30c5d1a08d88f9c98db156bda5f6436a0cd769a01238",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED4 unique verified catalog match via 3A4GUD, C52034646.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b514bf12590c1486341b30c5d1a08d88f9c98db156bda5f6436a0cd769a01238",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED5 unique verified catalog match via 3A4GUD, C52034646.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b514bf12590c1486341b30c5d1a08d88f9c98db156bda5f6436a0cd769a01238",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED5"
+    },
+    {
+      "dissipation_uw": 360000,
+      "evidence": {
+        "rationale": "SRD electromechanical relay coil dissipation (~0.36 W nominal when energized).",
+        "reference": "L5-131 schematic and BOM, RELAY1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1812789b19a42e028ebc8da2682445f67bc47a509e27ecec839b490ade91fc02",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RELAY1"
+    },
+    {
+      "dissipation_uw": 360000,
+      "evidence": {
+        "rationale": "SRD electromechanical relay coil dissipation (~0.36 W nominal when energized).",
+        "reference": "L5-131 schematic and BOM, RELAY2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1812789b19a42e028ebc8da2682445f67bc47a509e27ecec839b490ade91fc02",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RELAY2"
+    },
+    {
+      "dissipation_uw": 360000,
+      "evidence": {
+        "rationale": "SRD electromechanical relay coil dissipation (~0.36 W nominal when energized).",
+        "reference": "L5-131 schematic and BOM, RELAY3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1812789b19a42e028ebc8da2682445f67bc47a509e27ecec839b490ade91fc02",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RELAY3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW5 unique verified catalog match via C318863, XKB7070-Z.",
+        "reference": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_0b883992e45c6822c2e08d5c038765bcf007c36325ae12ddcfb9e4befbfe7ccc",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW5"
+    },
+    {
+      "dissipation_uw": 165000,
+      "evidence": {
+        "rationale": "STM32F103C8T6 MCU running at 72 MHz (~50 mA at 3.3V = 0.165 W).",
+        "reference": "L5-131 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "ESP8266 WiFi module at 3.3V averaging ~180 mA during active wireless telemetry TX/RX (~0.60 W).",
+        "reference": "L5-131 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 425000,
+      "evidence": {
+        "rationale": "AMS1117-3.3 SOT-223 LDO dropping 5V to 3.3V (1.7V headroom) at ~250 mA combined STM32F103 + ESP8266 current (~0.425 W).",
+        "reference": "L5-131 schematic and BOM, U6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 500000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "VCC",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 4,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 5000,
+      "supply_net_id": 1
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "2097a2db28088dbc8b2c65fcd1b84bcf58dd25f3b211428aa3b3e9214b3096bf",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "SRD relay switches board VCC directly to 2.54 mm header H4 (Water Pump) referenced to common board GND; coil and contacts share the same VCC/GND SELV domain with no galvanic barrier or mains connection.",
+        "refdes": "RELAY1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SRD relay switches board VCC directly to 2.54 mm header H5 (Fan) referenced to common board GND; coil and contacts share the same VCC/GND SELV domain with no galvanic barrier.",
+        "refdes": "RELAY2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SRD relay switches board VCC directly to 2.54 mm header H3 (Lighting) referenced to common board GND; coil and contacts share the same VCC/GND SELV domain with no galvanic barrier.",
+        "refdes": "RELAY3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "AMS1117-3.3 linear regulator stepping non-isolated 5V VCC to 3.3V VCC+3.3V sharing common GND.",
+        "refdes": "U6",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Entire board operates at 5V/3.3V SELV with zero milled slots and no galvanic isolation boundary. All three relays switch board-level VCC directly to low-voltage 2.54 mm pin headers sharing common GND."
+  },
+  "notes": [
+    "BOM lists RELAY1-RELAY3 as SRD-12VDC-SL-C (12V coil), while VCC directly feeds DS18B20+ (abs max 5.5V), HS1602A 5V LCD, and HNB09A05 5V buzzer; operating supply is 5V SELV and the BOM MPN reflects a standard library substitution for the pin-compatible SRD-05VDC-SL-C.",
+    "All 3 relays switch VCC directly to 2.54 mm headers H3/H4/H5 sharing common GND; zero AC mains or galvanic barriers exist on the PCB.",
+    "2-layer FR-4 stackup already has er_ppm=4500000 and tan_delta_ppm=20000 populated.",
+    "Primary 5V DC supply bus entering via H2/SW5 into bulk capacitor C4 (on VCC/GND) and supplying AMS1117-3.3 LDO U6 (on VCC/GND) plus LCD1, DS18B20+, buzzer, and relay drivers (~500 mA active with ESP8266 WiFi TX and energized relays)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board.zip",
+    "archive_sha256": "e75a28ca900058dbd823ceb02640cddb2edd45cb59c96a47ce79e4acc9524372",
+    "pcb_ordinal": 1,
+    "project_member": "L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board/Native_Project/L5-131-STM32F103 Soil Temperature and Moisture Monitoring Board.epro2",
+    "scenario_id": "L5-131-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Bottom-right Power header H2 (HDR-TH_4P-P2.54-V-M) feeds VCC through latching switch SW5 (XKB7070-Z) with bulk cap C4 (10uF 50V) and return GND. VCC directly powers 5V-rated HS1602A LCD (LCD1), DS18B20+ (U2, abs max 5.5V), 5V buzzer HNB09A05 (BUZZER1), soil sensor header H1, and AMS1117-3.3 LDO (U6) generating VCC+3.3V for STM32F103C8T6 (U1) and ESP8266 (U3).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VCC",
+      "GND"
+    ],
+    "input_refdes": [
+      "H2",
+      "SW5"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 3,
+      "logical_pin_group_id": 9,
+      "name": "C4.1 VCC source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 55,
+      "logical_pin_group_id": 217,
+      "name": "U6.3 VCC load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 3,
+      "logical_pin_group_id": 10,
+      "name": "C4.2 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 55,
+      "logical_pin_group_id": 215,
+      "name": "U6.1 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      28,
+      55,
+      22,
+      23,
+      24,
+      26
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "SELV_GND",
+        "net_ids": [
+          4
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "SELV_5V_VCC",
+        "net_ids": [
+          1,
+          5,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          40,
+          41
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_LOGIC",
+        "net_ids": [
+          2,
+          3,
+          6,
+          7,
+          8,
+          38,
+          39,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

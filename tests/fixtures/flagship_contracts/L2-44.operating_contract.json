@@ -1,0 +1,385 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C51933292, GL0603UR01.",
+        "reference": "L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_be1cdeb03896f39fede58700990fcd67972d4a337c68f617963500a86440d4f6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via C51933292, GL0603UR01.",
+        "reference": "L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_be1cdeb03896f39fede58700990fcd67972d4a337c68f617963500a86440d4f6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 50000,
+      "evidence": {
+        "rationale": "FS8205A dual N-MOSFET (~50 mOhm series Rds(on)) conduction loss in Ch1 protection path.",
+        "reference": "L2-44 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_e4795f69f664a75065594f766b93ca0a30e5ed4da513f96b9dc4752c1f0f5d0b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 50000,
+      "evidence": {
+        "rationale": "FS8205A dual N-MOSFET (~50 mOhm series Rds(on)) conduction loss in Ch2 protection path.",
+        "reference": "L2-44 schematic and BOM, Q2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_e4795f69f664a75065594f766b93ca0a30e5ed4da513f96b9dc4752c1f0f5d0b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 650000,
+      "evidence": {
+        "rationale": "TP4054 SOT-23-5 linear charger (Ch1) dissipating (5.0V - 3.7V) * 500 mA = 0.65 W during CC charge.",
+        "reference": "L2-44 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 650000,
+      "evidence": {
+        "rationale": "TP4054 SOT-23-5 linear charger (Ch2) dissipating (5.0V - 3.7V) * 500 mA = 0.65 W during CC charge.",
+        "reference": "L2-44 schematic and BOM, U4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB2 unique verified catalog match via C2765186, TYPE-C 16PIN 2MD(073).",
+        "reference": "L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b0b09b567ba6ca1748573078e8030ed66d5802ecaeea1a3973ae8d6914bbe5ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 500000,
+      "load_terminals": [
+        3
+      ],
+      "rail_id": "+5V_VBUS",
+      "return_load_terminals": [
+        8
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "return_terminals": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1,
+        2
+      ],
+      "source_voltage_mv": 5000,
+      "supply_net_id": 5
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "113d92d649c4fca99d81cd78b92b5be4b68138807183cb1d1da6711aa5a9aa7c",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "5V USB Type-C power entry receptacle with 5.1k CC pulldowns.",
+        "refdes": "USB2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TP4054 linear 500mA single-cell Li-Ion battery charger IC (Channel 1).",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TP4054 linear 500mA single-cell Li-Ion battery charger IC (Channel 2).",
+        "refdes": "U4",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "S-8261DAJ-M6T1U single-cell Li-Ion battery protection IC (Channel 1).",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "S-8261DAJ-M6T1U single-cell Li-Ion battery protection IC (Channel 2).",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "FS8205A dual N-MOSFET protection switch (Channel 1).",
+        "refdes": "Q1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "FS8205A dual N-MOSFET protection switch (Channel 2).",
+        "refdes": "Q2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70 x 0.70 mm circular NPTH plastic alignment peg hole for USB Type-C receptacle USB2.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70 x 0.70 mm circular NPTH plastic alignment peg hole for USB Type-C receptacle USB2.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.00 x 1.00 mm circular NPTH mechanical alignment hole on 5V SELV charger PCB.",
+        "slot_id": 3
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.00 x 1.00 mm circular NPTH mechanical alignment hole on 5V SELV charger PCB.",
+        "slot_id": 4
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.60 x 1.60 mm circular NPTH perimeter mechanical mounting hole on 5V SELV charger PCB.",
+        "slot_id": 5
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.60 x 1.60 mm circular NPTH perimeter mechanical mounting hole on 5V SELV charger PCB.",
+        "slot_id": 6
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.60 x 1.60 mm circular NPTH perimeter mechanical mounting hole on 5V SELV charger PCB.",
+        "slot_id": 7
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "1.60 x 1.60 mm circular NPTH perimeter mechanical mounting hole on 5V SELV charger PCB.",
+        "slot_id": 8
+      }
+    ],
+    "summary_rationale": "SELV 5V USB-C dual-channel 1S Li-Ion (4.2V) battery charger and protection board with no high-voltage domains and no galvanic barriers; all 8 NPTH holes in milled_slots are mechanical USB-C positioning pegs (slots 1-2) and mechanical mounting/alignment holes (slots 3-8)."
+  },
+  "notes": [
+    "Both TP4054 channels (U3/R2=2k, U4/R7=2k) are programmed for 500 mA each (1.0 A combined USB-C 5V input draw).",
+    "All 8 milled_slots are circular NPTH holes verified in BoardIR: 2x 0.70mm USB-C pegs (slots 1-2), 2x 1.00mm alignment holes (slots 3-4), and 4x 1.60mm mounting holes (slots 5-8).",
+    "USB Type-C receptacle USB2 feeds +5V (net 5) and GND (net 1) to TP4054 Channel-1 charger U3 over a 9.5 mm path; PROG resistor R2=2k sets 500 mA constant-current charge."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board.zip",
+    "archive_sha256": "eb1b30fb3eefeb044d5ea16999464a9d24116277780a53c043baa79667e8fe6f",
+    "pcb_ordinal": 1,
+    "project_member": "L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board/Native_Project/L2-44-TP4054 Dual-Channel Lithium Battery Charge and Discharge Board.epro2",
+    "scenario_id": "L2-44-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "USB2 (TYPE-C 16PIN 2MD(073) with 5.1k CC1/CC2 pulldowns R4 and R8 to GND) supplies standard 5V USB VBUS (+5V/GND) to dual TP4054 linear 1S Li-Ion chargers (U3, U4) and S-8261DAJ/FS8205A protection stages (U1/Q1, U2/Q2).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+5V",
+      "GND"
+    ],
+    "input_refdes": [
+      "USB2"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 80,
+      "name": "USB2.A4B9 +5V source",
+      "net_id": 5,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 89,
+      "name": "USB2.B4A9 +5V source",
+      "net_id": 5,
+      "role": "source",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 29,
+      "logical_pin_group_id": 70,
+      "name": "U3.4 +5V load",
+      "net_id": 5,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 79,
+      "name": "USB2.A1B12 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 90,
+      "name": "USB2.B1A12 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 91,
+      "name": "USB2.13 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 31,
+      "logical_pin_group_id": 92,
+      "name": "USB2.14 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 29,
+      "logical_pin_group_id": 73,
+      "name": "U3.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 8
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      29,
+      30,
+      15,
+      16
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_REF",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "USB_5V_INPUT",
+        "net_ids": [
+          5,
+          9,
+          10,
+          11,
+          12,
+          19,
+          20,
+          22,
+          23
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 4200,
+        "min_voltage_mv": 0,
+        "name": "LIION_BAT_CH1_CH2",
+        "net_ids": [
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          21,
+          24
+        ],
+        "nominal_voltage_mv": 3700,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

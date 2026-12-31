@@ -1,0 +1,593 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L3 unique verified catalog match via B82793S0513N201.",
+        "reference": "L4-121-CAN Bus Power Measurement and Control Unit/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U1 unique verified catalog match via USBLC6-2SC6.",
+        "reference": "L4-121-CAN Bus Power Measurement and Control Unit/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_348040b106a76f5d567af4cfec022a224cba6636debba82da94d3f5157d021b1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 255000,
+      "evidence": {
+        "rationale": "AMS1117-3.3 linear LDO dropping 5 V VBUS to 3.3 V at ~150 mA (~0.255 W).",
+        "reference": "L4-121 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 350000,
+      "evidence": {
+        "rationale": "AT32F435CGT7 288 MHz Cortex-M4 MCU running USB + CAN (~105 mA at 3.3 V => ~0.35 W).",
+        "reference": "L4-121 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "SIT1050ISODUB isolated CAN transceiver dominant-state bus drive (~50 mA at 5 V => ~0.25 W).",
+        "reference": "L4-121 schematic and BOM, U6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 200000,
+      "evidence": {
+        "rationale": "B0505S-1WR3 isolated 5 V-to-5 V DC-DC converter (~80% efficiency supplying ~0.4-0.5 W to isolated CAN transceiver U6 => ~0.15-0.20 W loss).",
+        "reference": "L4-121 schematic and BOM, U7",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_b311ca509ad9018b4f33eb34c24a78d30f832c02ba46677a01c16dcb143e8cfa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Y1 unique verified catalog match via 8M.",
+        "reference": "L4-121-CAN Bus Power Measurement and Control Unit/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_dc92d2bb6d4e39da02de047f0c7e7921d36556512eff1de7942212848f6234b6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Y1"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 150000,
+      "load_terminals": [
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "rail_id": "VDD_3V3_MCU",
+      "return_load_terminals": [
+        9,
+        10
+      ],
+      "return_net_id": 4,
+      "return_source_terminals": [
+        8
+      ],
+      "return_terminals": [
+        8,
+        9,
+        10
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1,
+        2
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 1
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 4,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 1,
+      "domain_b_id": 5,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 3,
+      "domain_a_id": 1,
+      "domain_b_id": 6,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 4,
+      "domain_a_id": 2,
+      "domain_b_id": 4,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 5,
+      "domain_a_id": 2,
+      "domain_b_id": 5,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 6,
+      "domain_a_id": 2,
+      "domain_b_id": 6,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 7,
+      "domain_a_id": 3,
+      "domain_b_id": 4,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 8,
+      "domain_a_id": 3,
+      "domain_b_id": 5,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    },
+    {
+      "barrier_id": 9,
+      "domain_a_id": 3,
+      "domain_b_id": 6,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 60000
+    }
+  ],
+  "imported_board_ir_sha256": "71bd368108890012551b3cecf40ca25f322d49c4893264169ba22531365b7ee7",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "Mornsun B0505S-1WR3 1 W galvanically isolated 5 V-to-5 V DC-DC converter (1500 VDC isolation test rating) bridging primary VBUS/GND (nets 5, 4) to isolated CAN secondary +5V/GND1 (nets 2, 6).",
+        "refdes": "U7",
+        "role": "isolated_converter"
+      },
+      {
+        "rationale": "SIT1050ISODUB wide-body SOIC-8 (9.3x10.4 mm) galvanically isolated CAN transceiver (2500 Vrms signal isolation) bridging primary VBUS/GND/CAN1_TX/CAN1_RX (nets 5, 4, 42, 41) to isolated secondary +5V/GND1/CANH/CANL (nets 2, 6, 27, 28).",
+        "refdes": "U6",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "TDK B82793S0513N201 CAN common-mode choke residing strictly on the isolated secondary CAN bus side ($1N10/$1N45 to $1N14/$1N68).",
+        "refdes": "L3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "3RL090M-5-S 90 V 3-terminal gas discharge tube on the CAN connector J5 side clamping CAN_H/CAN_L surges to Earth shield ($1N55 via R13 10k || C19 4.7 uF to Earth net 43).",
+        "refdes": "GD1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "AMS1117-3.3 linear regulator stepping primary VBUS (5 V) to +3.3V on primary GND (net 4).",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "MT9700 USB power distribution current-limit switch on primary 5 V / GND side.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Visual schematic review and netlist graph separation verify a clean, complete galvanic isolation barrier bridged solely by U7 (B0505S-1WR3, 1500 VDC isolated DC-DC) and U6 (SIT1050ISODUB, 2500 Vrms isolated CAN transceiver), cleanly separating primary USB/MCU ground GND (net 4, 31 nets) from isolated CAN secondary ground GND1 (net 6, 9 nets) and CAN cable shield Earth (nets 3, 11, 43). Classified BARRIER_RATED with 60 Vpk IEC-62368-1 functional/basic isolation barrier minima."
+  },
+  "notes": [
+    "Genuine galvanic isolation verified visually and via netlist BFS: removing U7 (B0505S-1WR3, 1500 VDC) and U6 (SIT1050ISODUB, 2500 Vrms) splits the board cleanly into primary USB/MCU (GND net 4, 31 nets) and isolated CAN bus (GND1 net 6, 9 nets + shield Earth nets 3, 11, 43).",
+    "Secondary CAN bus protection includes TDK common-mode choke L3 (B82793S0513N201), 24 V CAN TVS D2 (SM24CANB), 2.7 ohm damping resistors R10/R11, switchable 120 ohm termination R12/J2, and 90 V GDT GD1 (3RL090M-5-S) to Earth shield via R13 (10k) || C19 (4.7 uF).",
+    "Empty net EARTH (net 3) is grouped with Earth (net 43) and GDT tap $1N55 (net 11) in CAN_SHIELD_EARTH for complete net coverage; physical clearance across B0505S-1WR3 SIP-4 pins 2-3 (2.54 mm pitch) should be inspected against the 1.2 mm creepage requirement in B3.",
+    "AMS1117-3.3 (U3) regulates USB VBUS (5 V) down to +3.3V (net 1) / GND (net 4) powering AT32F435CGT7 Cortex-M4 MCU (U5) and status LEDs (~150 mA active)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L4-121-CAN Bus Power Measurement and Control Unit.zip",
+    "archive_sha256": "9a06d6845bf5bd13ec692d90e3cb7c41cc5f59cfafd0590d9494851e796d4c8b",
+    "pcb_ordinal": 1,
+    "project_member": "L4-121-CAN Bus Power Measurement and Control Unit/Native_Project/L4-121-CAN Bus Power Measurement and Control Unit.epro2",
+    "scenario_id": "L4-121-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "USB 2.0 Type-B receptacle J1 supplies 5 V DC USB bus power ($1N6 -> fuse F1 -> $1N7 -> MT9700 current-limit switch U2 -> VBUS, referenced to primary GND net 4). VBUS feeds AMS1117-3.3 (U3 -> +3.3V for AT32F435CGT7 MCU U5) and isolated DC-DC converter U7 (B0505S-1WR3 -> isolated +5V/GND1 for CAN bus side).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "$1N6",
+      "VBUS",
+      "GND"
+    ],
+    "input_refdes": [
+      "J1"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 22,
+      "logical_pin_group_id": 52,
+      "name": "U3.2 +3.3V source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 22,
+      "logical_pin_group_id": 54,
+      "name": "U3.4 +3.3V source",
+      "net_id": 1,
+      "role": "source",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 140,
+      "name": "U5.1 +3.3V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 148,
+      "name": "U5.9 +3.3V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 163,
+      "name": "U5.24 +3.3V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 175,
+      "name": "U5.36 +3.3V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 187,
+      "name": "U5.48 +3.3V load",
+      "net_id": 1,
+      "role": "load",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 22,
+      "logical_pin_group_id": 51,
+      "name": "U3.1 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 8
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 147,
+      "name": "U5.8 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 9
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 186,
+      "name": "U5.47 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 10
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      57,
+      22,
+      17,
+      27
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_PRIMARY",
+        "net_ids": [
+          4
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "VBUS_PRIMARY_5V",
+        "net_ids": [
+          5,
+          7,
+          12,
+          17,
+          29,
+          30,
+          41,
+          42
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "LOGIC_PRIMARY_3V3",
+        "net_ids": [
+          1,
+          8,
+          9,
+          10,
+          15,
+          16,
+          20,
+          21,
+          23,
+          24,
+          25,
+          26,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_CAN_ISO",
+        "net_ids": [
+          6
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "CAN_ISO_5V",
+        "net_ids": [
+          2,
+          13,
+          14,
+          18,
+          19,
+          22,
+          27,
+          28
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 6,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "CAN_SHIELD_EARTH",
+        "net_ids": [
+          3,
+          11,
+          43
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 4,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 1,
+        "domain_b_id": 5,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 3,
+        "domain_a_id": 1,
+        "domain_b_id": 6,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 4,
+        "domain_a_id": 2,
+        "domain_b_id": 4,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 5,
+        "domain_a_id": 2,
+        "domain_b_id": 5,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 6,
+        "domain_a_id": 2,
+        "domain_b_id": 6,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 7,
+        "domain_a_id": 3,
+        "domain_b_id": 4,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 8,
+        "domain_a_id": 3,
+        "domain_b_id": 5,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      },
+      {
+        "barrier_id": 9,
+        "domain_a_id": 3,
+        "domain_b_id": 6,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 60000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

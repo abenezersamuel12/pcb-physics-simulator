@@ -101,7 +101,8 @@ _EXPLICIT_VOLTS = re.compile(rf"(?<![A-Z\d.])({_VOLTAGE_NUMBER})\s*(K?)V(?:AC|DC
 _CAPACITOR = re.compile(r"capacitor|\bCAP[-_ ]|\d\s*[µuμmn]F\b", re.I)
 _MAINS = re.compile(r"(?<![A-Z0-9])(?:AC[_ -]?(?:[LN]|DC)|MAINS|HV)(?![A-Z])", re.I)
 _ISOLATION = re.compile(
-    r"GBJ\d|FKSI12V2A|AC[\s/_-]*DC|opto[ _-]?(?:coupler|isolator)|line[ _-]?choke|"
+    r"GBJ\d|FKSI12V2A|(?<![A-Z0-9])AC[\s/_-]*DC(?![A-Z0-9])|"
+    r"opto[ _-]?(?:coupler|isolator)|line[ _-]?choke|"
     r"mains|bridge[ _-]?rectifier|isolated[ _-]?converter|transformer",
     re.I,
 )
