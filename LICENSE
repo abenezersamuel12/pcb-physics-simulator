@@ -1,0 +1,164 @@
+PROPRIETARY EVALUATION-ONLY & CONFIDENTIALITY LICENSE
+=====================================================
+
+Copyright (c) 2026 Abenezer Samuel. All Rights Reserved.
+
+IMPORTANT — READ CAREFULLY BEFORE VIEWING, CLONING, INSTALLING, OR RUNNING THIS
+REPOSITORY: By accessing, viewing, cloning, copying, building, or executing any
+portion of this repository or its outputs (collectively, the "Software"), you
+(individually and on behalf of any company, employer, institution, or organization
+with which you are affiliated, collectively "Evaluator") agree to be legally bound
+by every term of this License. If you do not agree to all terms below, you are
+granted ZERO rights and must immediately close, delete, and destroy all copies.
+
+
+1. EXCLUSIVE OWNERSHIP & TRADE SECRETS
+--------------------------------------
+The Software — including without limitation all source code (`src/`, `schemas/`,
+`scripts/`, `native/`, `Dockerfile`), architectural ledgers (`architecture/`),
+engineering decision records (`decisions/`), test witnesses (`tests/`), data
+manifests (`pcb-data/manifest.json`), physical modeling formulations, CAD repair
+heuristics, multiphysics coupling pipelines, and documentation — is and shall
+remain the sole and exclusive proprietary property and confidential trade secret
+of Abenezer Samuel ("Owner"). Nothing in this License transfers any ownership or
+grants any license by implication, estoppel, or exhaustion. All rights not
+expressly granted in Section 2 are strictly reserved by Owner.
+
+
+2. NARROW, PERSONAL, REVOCABLE EVALUATION GRANT
+-----------------------------------------------
+Subject to strict and continuous compliance with all terms of this License, Owner
+grants ONLY the specific individual explicitly invited to this private repository
+by Owner in writing a limited, personal, non-exclusive, non-transferable,
+non-sublicensable, revocable-at-will permission solely to inspect the source code
+and run the Software locally for the sole purpose of evaluating the technical
+capabilities of the Software in direct discussions with Owner ("Permitted
+Evaluation").
+
+Unless explicitly extended by Owner in writing, this Permitted Evaluation right
+automatically expires at the earliest of:
+  (a) fourteen (14) calendar days after Evaluator first receives access;
+  (b) removal of Evaluator's access to the private GitHub repository; or
+  (c) written notice of revocation from Owner at any time and for any reason.
+
+
+3. STRICT PROHIBITIONS (NO COMMERCIAL, INTERNAL, COMPETITIVE, OR AI/RL USE)
+---------------------------------------------------------------------------
+Evaluator SHALL NOT, directly or indirectly, during or after the Permitted
+Evaluation:
+
+  (a) Commercial, Internal Production, or Hardware Sign-Off Use:
+      Use the Software or any output (`FactsBundle`, `BuildFacts`, `FieldModel`,
+      `PhysicsMetrics`, `ErrorDecomposition`, or visual renders) to design,
+      analyze, validate, sign off, manufacture, consult on, or ship any circuit
+      board, electronic assembly, commercial product, client deliverable, or
+      internal engineering workflow.
+
+  (b) AI / ML / RL Training, Verifier Scoring, or Dataset Generation:
+      Use the Software, its physics solvers, schemas (`BoardIR`,
+      `OperatingContract`, `PartBundle`, `FactsBundle`), verification verdicts,
+      error bars, manifests, execution traces, or any generated outputs to train,
+      pre-train, fine-tune, align, distill, evaluate, benchmark, reward-score, or
+      provide environment/verifier signal or synthetic data to any machine
+      learning model, reinforcement learning agent, foundation model, optimizer,
+      or automated design system.
+
+  (c) Derivative Works, Porting, or Competing / "Clean-Room" Re-Implementation:
+      Modify, adapt, translate, port, decompile, extract algorithms, contracts,
+      or heuristics from the Software, or use any knowledge, structure,
+      simplifying assumptions (`architecture/assumptions.yaml`), or design
+      decisions (`decisions/ADR-*.md`) learned from accessing the Software to
+      design, specify, advise on, or build any competing, substitute, or
+      substantially similar PCB/EDA simulator, multiphysics verifier, pre-flight
+      component qualification pipeline, or RL environment. Evaluator acknowledges
+      that anyone who views this repository is tainted with confidential trade
+      secrets and disqualified from participating in any purported "clean-room"
+      implementation of similar functionality.
+
+  (d) Copying, Forking, Redistribution, or Hosted / Third-Party Exposure:
+      Fork, mirror, publish, distribute, sublicense, sell, lease, share
+      credentials to, upload to third-party cloud services or external AI/LLM
+      ingestion tools, or expose the Software or its outputs as a hosted service,
+      API, or internal tool to any other person, co-worker, contractor,
+      subsidiary, affiliate, or third party without Owner's prior written consent.
+
+  (e) Data Catalog & Corpus Exfiltration (`pcb-data/`):
+      Scrape, reconstruct, redistribute, or claim any license to the proprietary
+      component verification library or curated board/hardware calibration corpus
+      referenced by `pcb-data/manifest.json`. Possession of `manifest.json`
+      grants zero rights to any underlying component models, datasheets, or CAD
+      designs.
+
+
+4. CONFIDENTIALITY & NON-DISCLOSURE
+-----------------------------------
+Evaluator shall hold all source code, architecture files, decision records,
+benchmarks, accuracy metrics, and evaluation results in strict confidence using
+at least the same degree of care used to protect Evaluator's own most sensitive
+trade secrets (and never less than reasonable care). Evaluator shall not publish
+any paper, benchmark comparison, blog post, social media post, or public
+statement referencing the Software, its architecture, or its performance without
+Owner's prior written approval.
+
+
+5. AUTOMATIC TERMINATION & MANDATORY DESTRUCTION
+------------------------------------------------
+Any breach or attempted breach of Sections 2, 3, or 4 immediately and
+automatically terminates all permissions granted hereunder without requirement of
+notice. Upon expiration, revocation, or termination of this License for any
+reason, Evaluator must immediately and permanently delete and purge all local and
+remote clones, working trees, archives, Docker images and containers
+(`blank-slate-pcb-sim:*`), caches, and generated outputs in Evaluator's
+possession or control, and upon Owner's request shall certify such complete
+destruction in writing within forty-eight (48) hours.
+
+Sections 1, 3, 4, 5, 7, 8, and 9 survive any expiration or termination.
+
+
+6. THIRD-PARTY OPEN-SOURCE DEPENDENCIES
+---------------------------------------
+The Software invokes separate third-party open-source tools and Python packages
+installed during environment or container setup (such as `ngspice`, `Elmer`,
+`Palace`, `openEMS`, `Gmsh`, `Clipper2`, `NumPy`, `SciPy`, `scikit-fem`,
+`scikit-rf`, `Shapely`, and `Pydantic`), each of which remains governed by its
+respective upstream license. Nothing in any upstream third-party license converts
+Owner's original code, schemas, orchestration, contracts, or pipelines into
+open-source software or relaxes any restriction in this License.
+
+
+7. NO WARRANTY & HARDWARE SAFETY DISCLAIMER
+-------------------------------------------
+THE SOFTWARE AND ALL OUTPUTS ARE PROVIDED STRICTLY "AS IS" AND "AS AVAILABLE" FOR
+TECHNICAL EVALUATION ONLY, WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR
+STATUTORY, INCLUDING ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, ACCURACY, OR NON-INFRINGEMENT. THE SOFTWARE IS NOT CERTIFIED
+FOR PRODUCTION HARDWARE SIGN-OFF, MAINS/HIGH-VOLTAGE INSULATION CERTIFICATION, OR
+LIFE-SAFETY, MEDICAL, AUTOMOTIVE, OR AEROSPACE SYSTEMS. IN NO EVENT SHALL OWNER
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF ACCESS TO OR USE OF THE SOFTWARE.
+
+
+8. INJUNCTIVE RELIEF & REMEDIES
+-------------------------------
+Evaluator acknowledges that the Software embodies valuable confidential R&D and
+trade secrets developed at substantial effort, and that any unauthorized use,
+copying, disclosure, AI/RL training use, or competing derivation in violation of
+this License would cause immediate and irreparable harm to Owner for which
+monetary damages alone would be an inadequate remedy. Accordingly, Owner shall be
+entitled to immediate temporary, preliminary, and permanent injunctive and
+equitable relief in any court of competent jurisdiction without the necessity of
+posting bond or proving actual monetary damages, in addition to full legal
+damages, disgorgement of unjust enrichment, and recovery of reasonable attorneys'
+fees and enforcement costs.
+
+
+9. GOVERNING LAW, SEVERABILITY & ENTIRE LICENSE
+-----------------------------------------------
+This License is governed by and construed in accordance with the laws of the
+State of California and applicable United States federal intellectual property
+laws, without regard to conflict-of-law principles. If any provision of this
+License is held unenforceable, that provision shall be enforced to the maximum
+extent permissible so as to effect the protective intent of this License, and the
+remaining provisions shall remain in full force and effect. No waiver or
+modification of any term is valid unless in a physical or electronic writing
+explicitly signed by Abenezer Samuel.
