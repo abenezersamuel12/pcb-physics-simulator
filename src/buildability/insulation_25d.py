@@ -442,8 +442,9 @@ class _Wall:
 
         pending = np.ones(self.n, bool)
         for _ in range(self.n):
-            i = np.where(pending, dist, inf).argmin()
-            if dist[i] == inf:
+            scores = np.where(pending, dist, inf)
+            i = scores.argmin()
+            if scores[i] == inf:
                 break
             pending[i] = False
             for j in _batches(np.flatnonzero(pending & (dist > dist[i]))):
@@ -535,11 +536,15 @@ def _solve(mesh, face, core, height, air, best):
     n, _, spans, loops, _, parts, _, _ = mesh
     (_, left), (_, right) = parts
     graph = _Wall(mesh, face, core, height, air)
-    if graph.exposed[left].any() and graph.exposed[right].any():
-        for start in range(0, len(left) * len(right), _BATCH):
-            k = np.arange(start, min(start + _BATCH, len(left) * len(right)))
-            costs, _ = graph.legs(left[k // len(right)], right[k % len(right)])
-            best = min(best, costs.min())
+    # Same-face routes are handled in leg(). Keep all contacts for attachment below.
+    direct_left = left[graph.exposed[left]]
+    direct_right = right[graph.exposed[right]]
+    pairs = len(direct_left) * len(direct_right)
+    for start in range(0, pairs, _BATCH):
+        k = np.arange(start, min(start + _BATCH, pairs))
+        i, j = np.divmod(k, len(direct_right))
+        costs, _ = graph.legs(direct_left[i], direct_right[j])
+        best = min(best, costs.min())
 
     def trace(prev, flags, v):
         path, arcs = [v], []
@@ -588,10 +593,11 @@ def _bounds(left, right, dz, solid, surface, air, best):
                 continue
             right = right[ids]
         xy = sh.distance(a, right)
-        right = right[np.hypot(xy, dz) < best]
+        improves = np.hypot(xy, dz) < best
+        right = right[improves]
         if not len(right):
             continue
-        xy = xy[np.hypot(xy, dz) < best]
+        xy = xy[improves]
         legs = a.distance(boundary) + sh.distance(right, boundary)
         boxes = sh.bounds(right)
         bounds = legs + np.hypot(np.maximum(0, xy - legs), dz)
@@ -905,7 +911,10 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
             and c.body_outline
             and not any(p.net_id for p in c.pads)
         ):
-            unassigned[stack[-1 if c.side == "top" else 0].layer_id].append(Polygon(coords(c.body_outline)))
+            body = Polygon(coords(c.body_outline)) if len(c.body_outline) >= 3 else Polygon()
+            if body.is_empty or not body.is_valid:
+                raise AssumptionViolation(HypothesisId.H08, f"Invalid floating body outline for {c.refdes}")
+            unassigned[stack[-1 if c.side == "top" else 0].layer_id].append(body)
     groups = defaultdict(list)
     for lid, part, root in floating_parts(board, canonical.topology, unassigned):
         groups[root].append((lid, part))

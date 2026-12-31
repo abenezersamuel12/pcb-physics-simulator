@@ -2912,3 +2912,32 @@ def test_plated_chain_preserves_both_zero_cost_crossings(reverse):
     exposed = safety([(1, 1, left), (3, 2, right)], slots, plated=True)
     assert exposed.floating_metal_bridged
     assert exposed.measured_air_clearance_nm == exposed.measured_creepage_25d_nm == 2500000
+
+
+def test_wall_attach_stops_when_only_disconnected_island_remains():
+    from unittest.mock import patch
+
+    import numpy as np
+    from shapely import MultiPolygon
+    from buildability.insulation_25d import _mesh, _Wall
+
+    solid = MultiPolygon([box(0, 0, MM, MM), box(2 * MM, 0, 3 * MM, MM)])
+    pad = box(100, 100, 200, 200)
+    mesh = _mesh(solid, [(0, 0, pad)], MM)
+    graph = _Wall(mesh, solid, solid.buffer(-1), MM, air=False)
+    with patch.object(graph, "legs", wraps=graph.legs) as legs:
+        dist, _, _ = graph.attach(mesh[5][0][1])
+
+    reachable = graph.loops[:graph.n] == 0
+    assert reachable[0] and not reachable.all()
+    np.testing.assert_array_equal(np.isfinite(dist), reachable)
+    # One contact batch, then one relaxation per reachable node on this small mesh.
+    assert legs.call_count == 1 + reachable.sum()
+
+
+def test_invalid_floating_body_outline_rejected_before_grouping():
+    bow = Polygon([(0, 0), (3, 2), (0, 2), (2, 0)])
+    b = board(components=[component(1, is_shield=True, body_outline=points(bow))])
+    b.voltage_domains.galvanic_barriers.append(barrier())
+    with pytest.raises(AssumptionViolation, match="Invalid floating body outline"):
+        check_insulation(b, canonical(b, GAP))
