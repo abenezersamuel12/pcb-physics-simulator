@@ -59,6 +59,7 @@ class OperatingPointResult(StrictSchemaModel):
 
     case_id: str = Field(min_length=1)
     verdict: StrictVerdict
+    skip_reason: StrictSkipReason = SkipReason.NONE
     node_voltages_v: dict[str, float] = Field(default_factory=dict)
     device_currents_a: dict[str, float] = Field(default_factory=dict)
     device_powers_w: dict[str, float] = Field(default_factory=dict)
@@ -109,6 +110,7 @@ class PhysicsMetrics(StrictSchemaModel):
     board_ir_sha256: str = Field(min_length=64, max_length=64)
     metrics: list[PhysicsMetric] = Field(default_factory=list)
     device_thermals: list[DeviceThermalResult] = Field(default_factory=list)
+    unverified_thermal_refdes: list[str] = Field(default_factory=list)
     pdn_impedances: list[PdnImpedanceResult] = Field(default_factory=list)
     operating_points: list[OperatingPointResult] = Field(default_factory=list)
     final_coupled_state: CoupledIterationState | None = None

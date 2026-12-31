@@ -120,3 +120,44 @@ def resolve_thermal_pads(
     if not selected and require_explicit_group:
         raise AssumptionViolation(HypothesisId.H11, f"{comp.refdes}: unresolved thermal pad group {group}")
     return selected
+
+
+def has_exposed_pad_pin(
+    board_or_terminals: BoardIR | dict[tuple[int, int], int],
+    comp: ComponentInstance,
+    *,
+    require_explicit_group: bool = True,
+) -> bool:
+    """Only a resolved thermal group or marked non-NC pad establishes an exposed pad."""
+    return bool(resolve_thermal_pads(board_or_terminals, comp, require_explicit_group=require_explicit_group))
+
+
+def courtyard_fallback_ids(board: BoardIR) -> set[int]:
+    """Collect components whose outlines came from courtyards rather than package bodies."""
+    return {
+        cid
+        for entry in board.preflight_audit
+        if entry.code == "COURTYARD_FALLBACK"
+        for cid in entry.affected_ids
+    }
+
+
+def has_trusted_package_body(
+    board: BoardIR, comp: ComponentInstance, *, courtyard_ids: set[int] | None = None
+) -> bool:
+    """Check body provenance and dimensions. Polygon validity remains a geometry check."""
+    if board.source_format == "easyeda" or len(comp.body_outline) < 3 or comp.height_nm <= 0:
+        return False
+    if courtyard_ids is None:
+        courtyard_ids = courtyard_fallback_ids(board)
+    return comp.component_id not in courtyard_ids
+
+
+def outer_copper_layer_ids(board: BoardIR) -> tuple[int, int]:
+    """Return bottom and top copper IDs, coincident for a single copper layer."""
+    copper = sorted(
+        (layer.z_bottom_nm, layer.layer_id) for layer in board.stackup.layers if layer.kind == "copper"
+    )
+    if not copper:
+        raise AssumptionViolation(HypothesisId.H11, "Thermal contact requires at least one copper layer")
+    return copper[0][1], copper[-1][1]
