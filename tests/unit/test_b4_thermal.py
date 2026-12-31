@@ -935,6 +935,55 @@ def test_large_unpowered_tim_plate():
             th._balance(0, sign * 1e-12, 0)
 
 
+@pytest.mark.parametrize("single", [False, True])
+def test_single_face_matches_fixed_contact_control(monkeypatch, single):
+    args = case(cold(), pads=((1, 1, 2, 2), (6, 6, 9, 7)), single=single)
+    actual = th.extract_thermal_2d(*args)
+    control = th._domain(*args, package_escape=True)
+    # Original top-only injection for two solid lands of 1 and 3 mm².
+    control.contacts = [
+        th.Contact(1, "U1", 1, sh.box(1, 1, 2, 2), 0.25),
+        th.Contact(1, "U1", 1, sh.box(6, 6, 9, 7), 0.75),
+    ]
+    monkeypatch.setattr(th, "_domain", lambda *args, **kwargs: control)
+    assert actual.model_dump_json() == th.extract_thermal_2d(*args).model_dump_json()
+
+
+def test_dual_face_pad_power():
+    # Synthetic U1 with 13 top lands of 1 mm² and 12 bottom lands of 2 mm².
+    pads = []
+    for i in range(25):
+        x, y = 3 * (i % 5), 3 * (i // 5)
+        pads.append((x, y, x + (1 if i < 13 else 2), y + 1))
+    board, canonical = case(cold(), pads=pads, size=15)
+    lands = board.components[0].pads
+    for i in range(13, 25):
+        lands[i] = lands[i].model_copy(update={"layer_ids": [1]})
+    domain = th._domain(board, canonical)
+    assert [(c.side, c.watts) for c in domain.contacts] == [(1, 1 / 37)] * 13 + [(0, 2 / 37)] * 12
+    assert th._network(domain).surface.sum(axis=1) == pytest.approx([24 / 37, 13 / 37])
+    result = th.extract_thermal_2d(board, canonical)
+    assert result.total_input_power_w == pytest.approx(1)
+    assert result.energy_balance_residual <= 1e-6
+
+
+@pytest.mark.parametrize("layers", [[2], [3]])
+def test_required_pad_without_outer_contact(layers):
+    board, canonical = case(cold(), pads=((1, 1, 2, 2), (6, 6, 7, 7)), copper=[rect(0, 0, 4, 4)])
+    lands = board.components[0].pads
+    lands[1] = lands[1].model_copy(update={"layer_ids": layers})
+    with pytest.raises(AssumptionViolation, match="H-11.*Unattached pad U1:2"):
+        th._domain(board, canonical)
+
+
+def test_package_escape_requires_jc_bot_for_opposite_face():
+    board, canonical = packaged_heater(cold())
+    lands = board.components[0].pads
+    lands[0] = lands[0].model_copy(update={"layer_ids": [1], "is_thermal_pad": True})
+    with pytest.raises(AssumptionViolation, match="missing JC_bot"):
+        th._domain(board, canonical, package_escape=True)
+
+
 def test_compiled_pth_rim_contact():
     from geometry_compiler.compiler import compile_board_bytes
 
@@ -976,7 +1025,9 @@ def test_compiled_pth_rim_contact():
     idx, weights = m.weights[0]
     assert np.all(m.face_area[1, idx] > 0)
     assert weights.sum() == pytest.approx(1)
-    assert m.surface[1].sum() == pytest.approx(1)
+    assert [c.side for c in d.contacts] == [1, 0]
+    assert all(not c.shape.covers(sh.Point(5, 5)) for c in d.contacts)
+    assert m.surface.sum(axis=1) == pytest.approx([0.5, 0.5])
     assert th.extract_thermal_2d(board, canonical).energy_balance_residual <= 1e-6
 
 

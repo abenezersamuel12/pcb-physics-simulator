@@ -379,13 +379,18 @@ def _domain(
         _require(math.isfinite(power) and power >= 0, "Invalid component power")
         required = cid in included or power > 0 or (contract and cid in contract.monitored_component_ids)
         side = SIDES.index(c.side)
-        face = layers[-side]
+        last = len(layers) - 1
+        faces = [(side, side * last)]
+        if last:
+            faces.append((1 - side, (1 - side) * last))
         group = resolve_pad_group(board, c)
         patches = []
         outside = 0
         for p in sorted(c.pads, key=lambda p: p.pad_id):
+            pad_faces = [(s, k) for s, k in faces if layers[k].lid in p.layer_ids]
             if power and p.shape == "roundrect" and p.rotation_mdeg % 90000 == 0:
-                _rounded_land_anchors(p, face.metal, pad_anchors)
+                for _, k in pad_faces:
+                    _rounded_land_anchors(p, layers[k].metal, pad_anchors)
             if p not in group and not c.has_soldermask_opening:
                 continue
             shape = resolved.get((cid, p.pad_id))
@@ -404,23 +409,24 @@ def _domain(
                 _require(outline.covers(shape), f"Clipped heat source or monitor {c.refdes}:{p.pad_id}")
             # Mixed-dimensional overlays otherwise rebuild the entire sheet
             # for every pad. Keep ordinary polygon contacts at full precision.
-            metal = face.metal
-            if isinstance(metal, sh.GeometryCollection):
-                metal = _nearby(metal, shape.bounds)
-            patch = shape.intersection(metal)
-            k = (len(layers) - 1) * side
-            if k in bores:
-                patch = patch.difference(bores[k])
-            if face.lid not in p.layer_ids or not patch.area:
-                _require(not required, f"Unattached pad {c.refdes}:{p.pad_id}")
-                continue
-            patches.append(patch)
+            attached = False
+            for face_side, k in pad_faces:
+                metal = layers[k].metal
+                if isinstance(metal, sh.GeometryCollection):
+                    metal = _nearby(metal, shape.bounds)
+                patch = shape.intersection(metal)
+                if k in bores:
+                    patch = patch.difference(bores[k])
+                if patch.area > 0:
+                    patches.append((face_side, patch))
+                    attached = True
+            _require(attached or not required, f"Unattached pad {c.refdes}:{p.pad_id}")
         if outside and required:
             _require(outside == len(group) and cid not in included, f"Clipped pad group {c.refdes}")
         if (outside and outside == len(group)) or (included and cid not in included):
             exclusions.append(f"ROI excluded {c.refdes} ({power:.12g} W)")
             continue
-        area = math.fsum(p.area for p in patches)
+        area = math.fsum(p.area for _, p in patches)
         _require(not required or area > 0, f"No thermal pads for {c.refdes}")
         if package_escape and power and c.r_theta_jc_top_mk_per_w and c.r_theta_jb_mk_per_w:
             body = sh.Polygon(list(map(_xy, c.body_outline))) if len(c.body_outline) >= 3 else sh.Polygon()
@@ -438,8 +444,10 @@ def _domain(
                     if legacy_contacts is not None
                     else any(
                         _pad(p).intersection(_poly(poly)).area > 0
+                        for _, k in faces
+                        if layers[k].lid in p.layer_ids
                         for sheet in exact.post_drill_copper
-                        if sheet.net_id == p.net_id and sheet.layer_id == face.lid
+                        if sheet.net_id == p.net_id and sheet.layer_id == layers[k].lid
                         for poly in sheet.polygons
                     )
                     for p in group
@@ -459,8 +467,8 @@ def _domain(
                         body if not plate else sh.Polygon(),
                     )
                 )
-        for p in patches:
-            contacts.append(Contact(cid, c.refdes, side, p, power * p.area / area))
+        for face_side, patch in patches:
+            contacts.append(Contact(cid, c.refdes, face_side, patch, power * patch.area / area))
     _require(not overrides, f"Unknown power map keys {list(overrides)}")
     joule = []
     drill_centres = {

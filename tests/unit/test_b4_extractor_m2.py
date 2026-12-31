@@ -12,6 +12,7 @@ from operating_sim.pdn_skrf import evaluate_pdn_impedances
 from schemas import board_ir as ir, build_facts as bf, canonical_board as cb
 from schemas.errors import (
     AssumptionViolation,
+    CandidateViolation,
     CandidateViolationCode,
     FidelityMode,
     HypothesisId,
@@ -82,6 +83,43 @@ def test_invalid_policy(kwargs):
 def test_wrong_coupled_board():
     with pytest.raises(AssumptionViolation, match="H-04"):
         ex.extract_fields(*fixture(), coupled_state=state(fixture("bridge")[0]))
+
+
+def test_thermal_complexity_preserves_dc_and_si(monkeypatch):
+    board, canonical, facts = fixture("return")
+    line = coupon(line=True)[0]
+    args = inputs(
+        board.model_copy(update={"stackup": line.stackup}),
+        canonical.model_copy(update={"stackup": line.stackup}),
+        facts,
+        thermal=ir.ThermalContract(study_id="hot"),
+        si_routes=line.contract.si_routes,
+    )
+    cap = CandidateViolation(CandidateViolationCode.CV_COMPLEXITY, "thermal grid cap")
+    monkeypatch.setattr(ex, "extract_thermal_2d", Mock(side_effect=cap))
+    model = ex.extract_fields(*args)
+    row = model.thermal_field
+    assert row.verdict == Verdict.SKIPPED
+    assert row.skip_reason == SkipReason.COMPLEXITY_CAP_EXCEEDED
+    assert row.study_id == "hot" and row.observable_key == "thermal:hot"
+    assert row.fidelity_mode == row.executed_fidelity_mode == TWO
+    assert row.solver_backend == "skipped_complexity_cap"
+    assert row.ambient_temp_k == line.stackup.ambient_temp_mk / 1000
+    assert row.notes == [cap.message]
+    assert model.dc_rails[0].verdict == model.si_lines[0].verdict == Verdict.VERIFIED
+    assert model.overall_verdict == Verdict.INCONCLUSIVE
+
+
+@pytest.mark.parametrize("error", [
+    AssumptionViolation(HypothesisId.H11, "Unattached pad U1:50"),
+    CandidateViolation(CandidateViolationCode.CV_THERMAL_RUNAWAY, "runaway"),
+])
+def test_other_thermal_errors_propagate(monkeypatch, error):
+    args = inputs(*case(cold()), thermal=ir.ThermalContract())
+    monkeypatch.setattr(ex, "extract_thermal_2d", Mock(side_effect=error))
+    with pytest.raises(type(error)) as caught:
+        ex.extract_fields(*args)
+    assert caught.value is error
 
 
 def test_mixed_fidelity_real_2d():
@@ -437,13 +475,18 @@ def checked_domain(board, canonical, *, fidelity_mode, **kwargs):
     return mock_thermal(board, canonical, fidelity_mode=fidelity_mode, **kwargs)
 
 
-def test_thermal_roi_passive_neighbours_and_zero_override(monkeypatch):
+@pytest.mark.parametrize("attached", [True, False])
+def test_thermal_roi_passive_neighbours_and_zero_override(monkeypatch, attached):
     b, c = roi_case()
+    if not attached:
+        c.exact_fab_view.post_drill_copper[:] = [
+            sheet for sheet in c.exact_fab_view.post_drill_copper if sheet.layer_id != 1
+        ]
     source = b.components[0]
     shield = source.model_copy(
         update={"component_id": 2, "refdes": "SH1", "is_shield": True, "pads": [], "center": point(28, 25)}
     )
-    # Top-side component with only a bottom-foil pad.
+    # Top-side component with a bottom-foil pad or no outer contact.
     pad = source.pads[0].model_copy(
         update={"pad_id": 3, "component_id": 3, "center": point(30, 25), "layer_ids": [1]}
     )
@@ -456,7 +499,11 @@ def test_thermal_roi_passive_neighbours_and_zero_override(monkeypatch):
     # A zero-valued explicit power entry still requests inclusion. If it
     # cannot be attached, use the full outline, where it dissipates nothing.
     prior = state(b, device_power_map_w={"comp:3": 0.0})
-    assert ex.extract_fields(*args, fidelity_mode=ROI, coupled_state=prior).thermal_field.crop_box is None
+    crop = ex.extract_fields(*args, fidelity_mode=ROI, coupled_state=prior).thermal_field.crop_box
+    if attached:
+        assert crop.included_component_ids == [1, 3]
+    else:
+        assert crop is None
 
 
 def test_thermal_roi_checks_circular_barrel_beyond_octagon(monkeypatch):

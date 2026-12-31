@@ -11,6 +11,7 @@ from schemas.canonical_board import CanonicalBoard
 from schemas.coupled_state import CoupledIterationState
 from schemas.errors import (
     AssumptionViolation,
+    CandidateViolation,
     CandidateViolationCode,
     FidelityMode,
     HypothesisId,
@@ -26,6 +27,7 @@ from schemas.field_model import (
     PdnExtraction,
     RfExtraction,
     SiLineExtraction,
+    ThermalFieldExtraction,
 )
 from . import pdn_palace_3d, roi_crop, thermal_2d
 from .dc_2d import Superposition, heat_cells, solve_rail, solve_rail_group
@@ -310,17 +312,33 @@ def _thermal(board, canonical, mode, state, rails, superposed):
         if not heat and not any(row.adaptive_passes for row in rails):
             heat = state.spatial_joule_heat_map if state else None
     kwargs = dict(fidelity_mode=mode, device_power_map_w=power, spatial_joule_heat_map=heat)
-    if mode == FidelityMode.TWO_D_ONLY:
-        return extract_thermal_2d(board, canonical, **kwargs)
-    # The airflow domain is the complete cavity. An artificial PCB cut
-    # would expose a fictitious radiating surface and open a bypass duct.
-    enclosed = board.thermal_boundary and board.thermal_boundary.enclosure
-    crop = (
-        _thermal_crop(board, canonical, power or {})
-        if mode == FidelityMode.TWO_D_PLUS_3D_ROI and not enclosed
-        else None
-    )
-    return extract_thermal_elmer_3d(board, canonical, crop_box=crop, **kwargs)
+    try:
+        if mode == FidelityMode.TWO_D_ONLY:
+            return extract_thermal_2d(board, canonical, **kwargs)
+        # The airflow domain is the complete cavity. An artificial PCB cut
+        # would expose a fictitious radiating surface and open a bypass duct.
+        enclosed = board.thermal_boundary and board.thermal_boundary.enclosure
+        crop = (
+            _thermal_crop(board, canonical, power or {})
+            if mode == FidelityMode.TWO_D_PLUS_3D_ROI and not enclosed
+            else None
+        )
+        return extract_thermal_elmer_3d(board, canonical, crop_box=crop, **kwargs)
+    except CandidateViolation as exc:
+        if exc.violation_code != CandidateViolationCode.CV_COMPLEXITY:
+            raise
+        study_id = board.contract.thermal.study_id
+        return ThermalFieldExtraction(
+            study_id=study_id,
+            observable_key=f"thermal:{study_id}",
+            verdict=Verdict.SKIPPED,
+            skip_reason=SkipReason.COMPLEXITY_CAP_EXCEEDED,
+            fidelity_mode=mode,
+            executed_fidelity_mode=mode,
+            solver_backend="skipped_complexity_cap",
+            ambient_temp_k=(board.thermal_boundary or board.stackup).ambient_temp_mk / 1000,
+            notes=[exc.message],
+        )
 
 
 def _overall(observables):
