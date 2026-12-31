@@ -18,6 +18,7 @@ from preflight_library.operating_contract import (
     bind_gerber_stub_short_contract,
     compile_operating_contract,
     prepare_preflight_packet,
+    summarize_execution_readiness,
     validate_operating_contract,
 )
 from schemas import board_ir as ir
@@ -515,6 +516,8 @@ def catalog(tmp_path):
                 withstand_voltage_v=125.0,
                 max_current_a=0.4,
                 r_theta_jb_k_per_w=12.25,
+                r_theta_jc_bot_k_per_w=1.7,
+                r_theta_jc_top_k_per_w=2.5,
                 tj_max_k=423.15,
                 variant_ratings={"DLW21SN900SQ2L": {"max_voltage_v": 50.0, "max_current_a": 0.33}},
             ),
@@ -1099,7 +1102,7 @@ def test_flagship_contract_integrity():
 
 
 @pytest.mark.skipif(not PROJECTS.is_dir() or not CATALOG.is_dir(), reason="Requires PCB corpus and catalog")
-@pytest.mark.parametrize("key", ["L1-13", "L2-21", "L3-59", "L3-73", "L4-120", "L6-150", "L6-151"])
+@pytest.mark.parametrize("key", [row["board_key"] for row in flagship_json(FLAGSHIPS / "index.json")["boards"]])
 def test_flagship_replay(key):
     rows = flagship_json(FLAGSHIPS / "index.json")["boards"]
     (row,) = [r for r in rows if r["board_key"] == key]
@@ -1115,6 +1118,11 @@ def test_flagship_replay(key):
     bom = packet["bom_rows"]
     compiled, receipt = compile_operating_contract(board, case, catalog_dir=CATALOG, bom_rows=bom)
     assert digest(compiled) == receipt.compiled_board_ir_sha256 == row["compiled_board_ir_sha256"]
+    if key == "L5-134":
+        assert not any(
+            "thermal U1:" in reason and "outer copper" in reason
+            for reason in summarize_execution_readiness(compiled, receipt)["hard_blockers"]
+        )
     links = board.contract.expected_net_pins
     assert receipt.preserved_expected_links == len(links)
     assert compiled.contract.expected_net_pins[: len(links)] == links
@@ -1143,3 +1151,84 @@ def test_flagship_replay(key):
         assert {"340V", "U13"} <= {e.target for e in errors if e.study == "safety"}
         with pytest.raises(ValueError, match="safety 340V"):
             compile_operating_contract(board, false, catalog_dir=CATALOG, bom_rows=bom)
+
+
+@pytest.mark.parametrize("refs,expected", [(None, None), ([], []), (["J1", "U1"], [2, 1])])
+def test_spice_scope(refs, expected):
+    board = synthetic()
+    compiled, _ = compile_operating_contract(board, contract(board, spice_component_refdes=refs))
+    assert compiled.contract.spice_component_ids == expected
+    assert violations(board, contract(board, spice_component_refdes=["Q99"]))
+
+
+@pytest.mark.parametrize("field", ["r_theta_jb_mk_per_w", "r_theta_jc_bot_mk_per_w",
+                                   "r_theta_jc_top_mk_per_w", "tj_max_mk"])
+def test_catalog_thermal_conflict(catalog, field):
+    board = synthetic()
+    spec = binding(part_id="murata", **{field: 400000})
+    case = contract(board, catalog=catalog, component_bindings=[spec])
+    assert status(violations(board, case, catalog_dir=catalog), "thermal", field) == "VIOLATED"
+
+
+def test_bottom_path_requires_contact(catalog):
+    board = synthetic()
+    for group, expected in [(None, None), (1, 1700)]:
+        spec = binding(part_id="murata", thermal_pad_group_id=group, dissipation_uw=1)
+        case = contract(board, catalog=catalog, component_bindings=[spec])
+        compiled, receipt = compile_operating_contract(board, case, catalog_dir=catalog)
+        assert component(compiled, "U1").r_theta_jc_bot_mk_per_w == expected
+        assert summarize_execution_readiness(compiled, receipt)["ready_for_online_solve"]
+
+
+def test_jb_evidence_and_readiness():
+    board = synthetic()
+    spec = binding(dissipation_uw=10, r_theta_jb_mk_per_w=12000)
+    for kind, expected in [("engineering_analysis", "MISSING_EVIDENCE_HELD"),
+                           ("datasheet_pdf", "VERIFIED_WITHIN_LIMIT")]:
+        cited = spec.model_copy(update={"evidence": EVIDENCE.model_copy(update={"source_kind": kind})})
+        compiled, receipt = compile_operating_contract(board, contract(board, component_bindings=[cited]))
+        assert status(receipt.study_validations, "thermal", "r_theta_jb") == expected
+        summary = summarize_execution_readiness(compiled, receipt)
+        assert summary["ready_for_online_solve"]
+        assert any("r_theta_jb" in msg for msg in summary["soft_evidence_holds"]) == (kind != "datasheet_pdf")
+
+
+@pytest.mark.parametrize("fields", [
+    {"power_temp_coeff_ppm_per_k": 1},
+    {"thermal_pad_group_id": 1},
+    {"r_theta_jc_top_mk_per_w": 1000},
+])
+def test_missing_jb_blockers_and_pad_mode_misuse(fields):
+    board = synthetic()
+    boundary = ir.ThermalBoundarySpec(top_convection_mode="cold_plate", cold_plate_temp_mk=300000)
+    spec = binding(dissipation_uw=1, **fields)
+    case = contract(board, thermal_boundary=boundary, component_bindings=[spec])
+    compiled, receipt = compile_operating_contract(board, case)
+    summary = summarize_execution_readiness(compiled, receipt)
+    assert not summary["ready_for_online_solve"]
+    assert any("r_theta_jb" in msg for msg in summary["hard_blockers"])
+    pad = spec.model_copy(update={"thermal_model_kind": "pad_surface_only"})
+    assert status(violations(board, case.model_copy(update={"component_bindings": [pad]})),
+                  "thermal", "pad_surface_only") == "VIOLATED"
+
+
+def test_pad_mode_and_outer_contact():
+    board = synthetic()
+    spec = binding(dissipation_uw=1, thermal_model_kind="pad_surface_only")
+    compiled, receipt = compile_operating_contract(board, contract(board, component_bindings=[spec]))
+    assert status(receipt.study_validations, "thermal", "pad_surface_only") == "VERIFIED_WITHIN_LIMIT"
+    assert component(compiled, "U1").thermal_model_kind == "pad_surface_only"
+    assert summarize_execution_readiness(compiled, receipt)["ready_for_online_solve"]
+    layers = compiled.stackup.layers
+    layers[1] = layers[1].model_copy(update={"z_bottom_nm": 70000, "thickness_nm": 930000})
+    layers.extend([
+        ir.LayerSpec(layer_id=3, name="B.Cu", kind="copper", thickness_nm=35000, z_bottom_nm=0),
+        ir.LayerSpec(layer_id=4, name="In.Cu", kind="copper", thickness_nm=35000, z_bottom_nm=35000),
+    ])
+    pad = component(compiled, "U1").pads[0]
+    pad.layer_ids[:] = [3]
+    assert summarize_execution_readiness(compiled, receipt)["ready_for_online_solve"]
+    pad.layer_ids[:] = [4]
+    summary = summarize_execution_readiness(compiled, receipt)
+    assert not summary["ready_for_online_solve"]
+    assert "outer copper" in summary["hard_blockers"][0]

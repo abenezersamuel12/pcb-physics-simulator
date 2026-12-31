@@ -17,10 +17,15 @@ import gerbonara as gn
 from pydantic import ValidationError
 from shapely import Point, Polygon, box
 
-from common_primitives.pads import resolve_thermal_pads
+from common_primitives.pads import (
+    courtyard_fallback_ids,
+    has_exposed_pad_pin,
+    has_trusted_package_body,
+    resolve_thermal_pads,
+)
 from schemas import board_ir as ir
 from schemas.board_ir import BoardIR, dumps_canonical_board_ir, validate_board_ir_integrity
-from schemas.errors import SimulatorError
+from schemas.errors import SimulatorError, Verdict
 from schemas.operating_contract import (
     CompiledContractReceipt,
     ComponentOperatingSpec,
@@ -91,7 +96,7 @@ def _identifiers(board: BoardIR, bom: Rows) -> dict[str, set[str]]:
 def _sheets(part: PartBundle | None) -> list[DatasheetSpec]:
     if part is None or part.overall_verdict != "VERIFIED":
         return []
-    return [d for d in part.datasheets if d.verdict == "VERIFIED" and d.document_kind == "datasheet"]
+    return [d for d in part.datasheets if d.verdict == Verdict.VERIFIED and d.document_kind == "datasheet"]
 
 
 # These are contradiction signals only. Never infer a voltage domain from a label.
@@ -260,6 +265,17 @@ def _project(board: BoardIR, contract: OperatingContract, errors: Entries) -> Bo
     }
     new = [t for t in contract.terminals if t not in base.terminals]
     studies = _with_links(base, new, **groups, thermal=contract.thermal_contract or base.thermal)
+    if contract.spice_component_refdes is not None:
+        ids = defaultdict(list)
+        for comp in board.components:
+            ids[comp.refdes].append(comp.component_id)
+        selected = []
+        for ref in contract.spice_component_refdes:
+            if len(ids[ref]) != 1:
+                errors.append(_error(ref, "Unknown or ambiguous SPICE refdes"))
+            else:
+                selected.append(ids[ref][0])
+        studies = studies.model_copy(update={"spice_component_ids": selected})
     mapping = contract.voltage_domains
     if not mapping.domains and mapping.voltage_regime == board.voltage_domains.voltage_regime:
         # An empty overlay may reuse a complete imported map, never change its regime.
@@ -405,14 +421,15 @@ def _rating(ref: str, quantity: str, demand: int | None, limit: int | None) -> S
 
 
 def _thermal_fields(
-    comp: ir.ComponentInstance, spec: ComponentOperatingSpec | None, sheets: list[DatasheetSpec]
-) -> ir.ComponentInstance:
+    board: BoardIR, comp: ir.ComponentInstance, spec: ComponentOperatingSpec | None, sheets: list[DatasheetSpec]
+) -> tuple[ir.ComponentInstance, bool]:
     updates = {}
     if spec:
         for field in (
             "dissipation_uw",
             "power_temp_coeff_ppm_per_k",
             "thermal_pad_group_id",
+            "thermal_model_kind",
             "height_nm",
             "tj_max_mk",
             "r_theta_jb_mk_per_w",
@@ -422,6 +439,7 @@ def _thermal_fields(
             value = getattr(spec, field)
             if value is not None:
                 updates[field] = value
+    catalog_jb = None
     for field, source in (
         ("r_theta_jb_mk_per_w", "r_theta_jb_k_per_w"),
         ("r_theta_jc_bot_mk_per_w", "r_theta_jc_bot_k_per_w"),
@@ -429,13 +447,82 @@ def _thermal_fields(
         ("tj_max_mk", "tj_max_k"),
         ("height_nm", "height_nm"),
     ):
+        values = {getattr(d, source) for d in sheets if getattr(d, source) is not None}
+        if len(values) != 1:
+            continue
+        value = values.pop()
+        if field != "height_nm":
+            value = round(Decimal(str(value)) * 1000)
+            if field in updates and updates[field] != value:
+                raise ValueError(f"{field}={updates[field]} conflicts with verified datasheet value {value}")
+        if field == "r_theta_jb_mk_per_w":
+            catalog_jb = value
         if field in updates or getattr(comp, field):
             continue
-        values = {getattr(d, source) for d in sheets if getattr(d, source) is not None}
-        if len(values) == 1:
-            value = values.pop()
-            updates[field] = value if field == "height_nm" else round(Decimal(str(value)) * 1000)
-    return ir.ComponentInstance.model_validate({**dict(comp), **updates})
+        if field == "r_theta_jc_bot_mk_per_w" and not has_exposed_pad_pin(
+            board, comp.model_copy(update=updates), require_explicit_group=False
+        ):
+            continue
+        updates[field] = value
+    enriched = ir.ComponentInstance.model_validate({**dict(comp), **updates})
+    backed = catalog_jb is not None and catalog_jb == enriched.r_theta_jb_mk_per_w
+    return enriched, backed or bool(spec and spec.evidence.source_kind == "datasheet_pdf")
+
+
+def _thermal_blockers(board: BoardIR, comp: ir.ComponentInstance, courtyards: set[int]) -> list[str]:
+    exposed = has_exposed_pad_pin(board, comp, require_explicit_group=False)
+    boundary = board.thermal_boundary
+    cold = False
+    if boundary:
+        mode = boundary.top_convection_mode if comp.side == "top" else boundary.bottom_convection_mode
+        cold = mode == "cold_plate"
+    jb = comp.r_theta_jb_mk_per_w
+    escape = comp.r_theta_jc_top_mk_per_w and (
+        cold or (jb and has_trusted_package_body(board, comp, courtyard_ids=courtyards))
+    )
+    if comp.thermal_model_kind == "pad_surface_only":
+        if comp.power_temp_coeff_ppm_per_k or exposed or escape:
+            return ["pad_surface_only requires fixed power, no exposed pad and no package escape"]
+        return []
+    blockers = []
+    if not jb and (comp.power_temp_coeff_ppm_per_k or escape or exposed):
+        blockers.append("Missing r_theta_jb_mk_per_w for temperature feedback or package heat path")
+    if exposed and not comp.r_theta_jc_bot_mk_per_w:
+        blockers.append("Missing r_theta_jc_bot_mk_per_w for exposed pad")
+    return blockers
+
+
+def summarize_execution_readiness(board: BoardIR, receipt: CompiledContractReceipt) -> dict[str, object]:
+    """Classify solve prerequisites independently of the compiled board's integrity seal."""
+    hard = [f"{e.study} {e.target}: {e.detail}" for e in receipt.study_validations if e.status == "VIOLATED"]
+    layers = sorted(board.stackup.layers, key=lambda layer: (layer.z_bottom_nm, layer.layer_id))
+    outer = {layer.layer_id for layer in layers[:1] + layers[-1:] if layer.kind == "copper"}
+    thermal = board.contract.thermal
+    monitored = set(thermal.monitored_component_ids if thermal else [])
+    courtyards = courtyard_fallback_ids(board)
+    blocked = set()
+    for comp in board.components:
+        if not comp.dissipation_uw and comp.component_id not in monitored:
+            continue
+        problems = _thermal_blockers(board, comp, courtyards)
+        try:
+            pads = resolve_thermal_pads(board, comp, require_explicit_group=True, fallback_to_non_nc=True)
+            if not pads:
+                problems.append("No thermal contact pads")
+            for pad in pads:
+                if outer.isdisjoint(pad.layer_ids):
+                    problems.append(f"Thermal pad {pad.pad_id} has no outer copper contact")
+        except SimulatorError as exc:
+            problems.append(str(exc))
+        if problems:
+            blocked.add(comp.refdes)
+            hard.extend(f"thermal {comp.refdes}: {problem}" for problem in problems)
+    soft = [
+        f"{e.study} {e.target}: {e.detail}"
+        for e in receipt.study_validations
+        if e.status == "MISSING_EVIDENCE_HELD" and not (e.study == "thermal" and e.target in blocked)
+    ]
+    return {"ready_for_online_solve": not hard, "hard_blockers": hard, "soft_evidence_holds": soft}
 
 
 def _components(
@@ -499,6 +586,7 @@ def _components(
 
     decaps = {cid for port in board.contract.pdn_ports for cid in port.decap_component_ids}
     components = []
+    courtyards = courtyard_fallback_ids(board)
     for comp in board.components:
         ref, cid = comp.refdes, comp.component_id
         spec = specs.get(ref)
@@ -552,7 +640,7 @@ def _components(
             comp = comp.model_copy(update={"part_id": part.part_id})
         if spec or comp.dissipation_uw or cid in monitored:
             try:
-                enriched = _thermal_fields(comp, spec, sheets)
+                enriched, backed = _thermal_fields(board, comp, spec, sheets)
             except (ValueError, ArithmeticError) as exc:
                 entries.append(_entry("thermal", ref, "VIOLATED", f"Invalid thermal data: {exc}"))
                 components.append(comp)
@@ -560,21 +648,20 @@ def _components(
             # Looking up a rating alone must not change an imported board on a no-op replay.
             if spec or new_thermal_study:
                 comp = enriched
-            if enriched.dissipation_uw or cid in monitored:
+            if enriched.thermal_model_kind == "pad_surface_only":
+                problems = _thermal_blockers(board, enriched, courtyards)
+                status = "VIOLATED" if problems else "VERIFIED_WITHIN_LIMIT"
+                detail = problems[0] if problems else "pad_surface_only uses board ceiling, no junction claim"
+                entries.append(_entry("thermal", ref, status, detail))
+            elif enriched.dissipation_uw or cid in monitored:
                 jb = enriched.r_theta_jb_mk_per_w
-                status = (
-                    "MISSING_EVIDENCE_HELD"
-                    if jb is None
-                    else ("VERIFIED_WITHIN_LIMIT" if jb > 0 else "VIOLATED")
-                )
-                entries.append(
-                    _entry(
-                        "thermal",
-                        ref,
-                        status,
-                        f"r_theta_jb_mk_per_w={jb}. Junction temperature deferred to B5",
-                    )
-                )
+                status = "MISSING_EVIDENCE_HELD"
+                if jb is not None and jb <= 0:
+                    status = "VIOLATED"
+                elif jb and backed:
+                    status = "VERIFIED_WITHIN_LIMIT"
+                detail = f"r_theta_jb_mk_per_w={jb}. Junction temperature deferred to B5"
+                entries.append(_entry("thermal", ref, status, detail))
             else:
                 entries.append(_entry("thermal", ref, "NOT_APPLICABLE", "Unmonitored, no dissipation"))
         components.append(comp)
@@ -694,6 +781,8 @@ def _packet_part(part: PartBundle, index: PartCatalogEntry) -> dict:
                 "withstand_voltage_v",
                 "variant_ratings",
                 "r_theta_jb_k_per_w",
+                "r_theta_jc_bot_k_per_w",
+                "r_theta_jc_top_k_per_w",
                 "tj_max_k",
             },
         )
