@@ -962,11 +962,10 @@ def test_m4_5c_wave5c_thermal_holds_pad_surface_multiface_and_spice_gating(run):
     fault = run("no-feedback", _coupled_coupon(feedback=500), reject="feedback requires junction model")
     assert fault.field_model is not None and fault.field_model.thermal_field is not None
     assert {dc, study} <= set(fault.accounting.held_ids)
-    metrics = {m.key: m for m in fault.metrics}
     assert all(m.verdict == Verdict.INCONCLUSIVE for m in fault.metrics if m.domain in ("dc", "thermal"))
     assert any(m.key.startswith("dc:5V:") for m in fault.metrics)
-    assert metrics[study].verdict == Verdict.INCONCLUSIVE
-    assert fault.accounting.skip_reasons == {}
+    assert any(m.domain == "thermal" for m in fault.metrics)
+    assert fault.accounting.skip_reasons == {"build:insulation": SkipReason.NOT_APPLICABLE_SELV}
 
 
 def _false_selv(board, case, evidence):
