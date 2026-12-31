@@ -35,6 +35,7 @@ SIGMA = 5.670374419e-8
 MM = 1e6  # nm per mm
 SIDES = ("bottom", "top")
 _BALANCE_TOL = 1e-6
+_MAX_GRID_CELLS = 4_000_000
 
 
 def _require(condition, message):
@@ -189,12 +190,34 @@ class Domain:
         )
 
 
+def _boundaries(metal):
+    """GEOS has no boundary for a collection. Preserve its non-point leaves."""
+    if isinstance(metal, sh.GeometryCollection):
+        for part in metal.geoms:
+            yield from _boundaries(part)
+    elif not metal.is_empty and isinstance(
+        metal, (sh.Polygon, sh.MultiPolygon, sh.LineString, sh.MultiLineString)
+    ):
+        yield metal.boundary
+
+
+def _nearby(geometry, bounds):
+    """Clip outside the query so artificial edges cannot affect the overlay."""
+    if sh.get_num_coordinates(geometry) < 1000:
+        return geometry
+    x, y, right, top = bounds
+    piece = sh.clip_by_rect(geometry, x - 0.001, y - 0.001, right + 0.001, top + 0.001)
+    # Fast rectangle clipping can return invalid polygons.
+    return piece if piece.is_valid else geometry
+
+
 def _rounded_land_anchors(pad, metal, anchors):
     """Resolve the corner centres of exposed rounded lands on powered packages."""
     radius = pad.corner_radius_nm
     if radius is None:
         radius = min(pad.width_nm, pad.height_nm) / 4
     bounds = _pad(pad).bounds
+    boundary = sh.union_all(list(_boundaries(_nearby(metal, bounds))))
     for axis in (0, 1):
         lo, hi = bounds[axis::2]
         a, b = lo + radius / MM, hi - radius / MM
@@ -202,7 +225,7 @@ def _rounded_land_anchors(pad, metal, anchors):
             continue
         for edge in bounds[1 - axis :: 2]:
             line = sh.LineString([(a, edge), (b, edge)] if not axis else [(edge, a), (edge, b)])
-            if metal.boundary.intersection(line).length >= 1:
+            if boundary.intersection(line).length >= 1:
                 anchors[axis].update((round(a, 6), round(b, 6)))
                 break
 
@@ -266,7 +289,9 @@ def _domain(
             depth *= fab.copper_thickness_scale_ppm / 1e6
             metal = sh.union_all(
                 [_poly(p) for r in sheets if r.layer_id == spec.layer_id for p in r.polygons]
-            ).intersection(outline)
+            )
+            if not metal.is_empty:
+                metal = metal.intersection(outline)
         conductor = spec.kind == "copper"
         layers.append(
             Layer(
@@ -377,7 +402,12 @@ def _domain(
                 continue
             if required:
                 _require(outline.covers(shape), f"Clipped heat source or monitor {c.refdes}:{p.pad_id}")
-            patch = shape.intersection(face.metal)
+            # Mixed-dimensional overlays otherwise rebuild the entire sheet
+            # for every pad. Keep ordinary polygon contacts at full precision.
+            metal = face.metal
+            if isinstance(metal, sh.GeometryCollection):
+                metal = _nearby(metal, shape.bounds)
+            patch = shape.intersection(metal)
             k = (len(layers) - 1) * side
             if k in bores:
                 patch = patch.difference(bores[k])
@@ -484,6 +514,21 @@ def _domain(
     )
 
 
+def _with_projections(merged, projections, spacing):
+    lo, hi = merged[0], merged[-1]
+    extra = []
+    j = 1
+    for v in sorted(projections):
+        if not lo < v < hi:
+            continue
+        while merged[j] < v:
+            j += 1
+        left = max(merged[j - 1], extra[-1] if extra else lo)
+        if min(v - left, merged[j] - v) >= spacing - 1e-12:
+            extra.append(v)
+    return sorted(merged + extra)
+
+
 def _axis(lo, hi, regions, features, fine, copper=(), dense=False):
     # Merge projected hot intervals before subdividing. Preserve contact edges.
     # Snap derived polygon boundaries back to the nm lattice.
@@ -505,17 +550,7 @@ def _axis(lo, hi, regions, features, fine, copper=(), dense=False):
     # a sliver next to one. A sparse set of pour boundaries can resolve
     # 10 um gaps without multiplying the grid across a routed board.
     spacing = (0.25 if fine else 0.5) if dense else 0.01
-    extra = []
-    j = 1
-    for v in sorted(copper):
-        if not lo < v < hi:
-            continue
-        while merged[j] < v:
-            j += 1
-        left = max(merged[j - 1], extra[-1] if extra else lo)
-        if min(v - left, merged[j] - v) >= spacing - 1e-12:
-            extra.append(v)
-    merged = sorted(merged + extra)
+    merged = _with_projections(merged, copper, spacing)
     result = [lo]
     for a, b in zip(merged, merged[1:]):
         hot = any(left < (a + b) / 2 < right for left, right in regions)
@@ -526,21 +561,26 @@ def _axis(lo, hi, regions, features, fine, copper=(), dense=False):
     return np.array(result)
 
 
-def _grid(d, fine):
+def _grid(d, fine, notes=None):
     hot = [c.shape.envelope.buffer(1, join_style="mitre") for c in d.contacts if c.watts]
     hot.extend(sh.box(x - 1, y - 1, x + 1, y + 1) for _, x, y, _ in d.joule)
     territory = sh.union_all(hot)
     features = [c.shape.bounds for c in d.contacts if c.watts]
+    rims = []
     for v in d.vias:
         if territory.covers(v.point):
-            features.append(v.outer_poly.bounds)
             features.append(v.point.bounds)
+            if v.radius is None:
+                features.append(v.outer_poly.bounds)
+            else:
+                rims.append((v.outer_poly.bounds, v.radius))
     # Each segment constrains only its constant (normal) coordinate.
     # Include short necks meeting a heated land, even on a wider pour.
-    contacts = {
-        (len(d.layers) - 1) * side: sh.union_all([c.shape for c in d.contacts if c.watts and c.side == side])
-        for side in (0, 1)
-    }
+    shapes = {}
+    for c in d.contacts:
+        if c.watts:
+            shapes.setdefault((len(d.layers) - 1) * c.side, []).append(c.shape)
+    contacts = {z: sh.union_all(parts) for z, parts in shapes.items()}
     sh.prepare(territory)
     copper = [set(), set()]
     local = [set(), set()]
@@ -565,16 +605,37 @@ def _grid(d, fine):
     # If projected boundaries alone exceed one per mm, use only actual
     # intersections with hot territory. Coverage still integrates all copper.
     dense = any(len(copper[i]) > d.outline.bounds[i + 2] - d.outline.bounds[i] for i in (0, 1))
-    axes = []
-    for i in (0, 1):
-        lo, hi = d.outline.bounds[i::2]
-        intervals = [h.bounds[i::2] for h in sh.get_parts(territory)]
-        anchors = [v for p in features for v in p[i::2]]
-        projections = (local[i] if dense else copper[i]) | d.pad_anchors[i]
-        axes.append(_axis(lo, hi, intervals, anchors, fine, projections, dense))
-    x, y = axes
-    n = (len(x) - 1) * (len(y) - 1) * len(d.layers)
-    if n > 4_000_000:
+
+    def axes(clearance=0):
+        result = []
+        for i in (0, 1):
+            lo, hi = d.outline.bounds[i::2]
+            intervals = [h.bounds[i::2] for h in sh.get_parts(territory)]
+            anchors = [v for p in features for v in p[i::2]]
+            edges = [round(v, 6) for bounds, _ in rims for v in bounds[i::2]]
+            projections = (local[i] if dense else copper[i]) | d.pad_anchors[i]
+            if clearance:
+                anchors = _with_projections(sorted([lo, *anchors, hi]), edges, clearance)
+            else:
+                anchors.extend(edges)
+            result.append(_axis(lo, hi, intervals, anchors, fine, projections, dense))
+        x, y = result
+        return x, y, (len(x) - 1) * (len(y) - 1) * len(d.layers)
+
+    x, y, n = axes()
+    if n > _MAX_GRID_CELLS and rims:
+        # A rim projection spans the entire board. Keep every contact and
+        # via centre, coalescing redundant rim lines only on oversized grids.
+        # Each physical bore and wall is still integrated at its true location.
+        clearance = min(radius for _, radius in rims) / (2 if fine else 1)
+        original = n
+        x, y, n = axes(clearance)
+        if notes is not None:
+            level = "fine" if fine else "coarse"
+            notes.append(
+                f"Via rim projections ({level}) spaced at {clearance:g} mm: {original} to {n} grid cells."
+            )
+    if n > _MAX_GRID_CELLS:
         raise CandidateViolation(CandidateViolationCode.CV_COMPLEXITY, f"Thermal grid {n} cells")
     return x, y, territory
 
@@ -626,11 +687,22 @@ def _sheet_weights(d, tree, z, x, y, solid):
     idx = idx[solid[idx]]
     pieces = sh.intersection(tree.geometries[idx], box)
     if bore.intersects(box):
-        pieces = sh.difference(pieces, bore)
-    metal = d.layers[z].metal
-    areas = sh.area(pieces if metal.covers(box) else sh.intersection(pieces, metal))
+        pieces = sh.difference(pieces, _nearby(bore, box.bounds))
+    # A bore may consume an entire cell. GEOS cannot infer the dimension
+    # of an empty polygon intersected with mixed polygon/line copper.
+    solid_area = sh.area(pieces)
+    keep = solid_area > 0
+    idx, pieces = idx[keep], pieces[keep]
+    metal = _nearby(d.layers[z].metal, box.bounds)
+    # Conversely, clipping remote copper can leave an empty collection
+    # opposite a mixed polygon/line cell at an outline notch.
+    areas = (
+        solid_area[keep]
+        if metal.is_empty or metal.covers(box)
+        else sh.area(sh.intersection(pieces, metal))
+    )
     if not np.any(areas > 0):
-        areas = sh.area(pieces)
+        areas = solid_area[keep]
     pos = areas > 0
     _require(pos.any(), f"Joule bin has no solid material on layer {d.layers[z].lid} at {x}, {y}")
     return idx[pos], areas[pos] / areas[pos].sum()
@@ -644,16 +716,9 @@ def _local_copper(metal, x, y, ix, iy):
     tiles = []
     for j in range(0, len(y) - 1, stride):
         for i in range(0, len(x) - 1, stride):
-            # Clip strictly beyond the geometry queried, including at the board edge.
-            piece = sh.clip_by_rect(
-                metal,
-                x[i] - 0.001,
-                y[j] - 0.001,
-                x[min(i + stride + 1, len(x) - 1)] + 0.001,
-                y[min(j + stride + 1, len(y) - 1)] + 0.001,
-            )
-            # Fast rectangle clipping is allowed to return invalid polygons.
-            tiles.append(piece if piece.is_valid else metal)
+            right = x[min(i + stride + 1, len(x) - 1)]
+            top = y[min(j + stride + 1, len(y) - 1)]
+            tiles.append(_nearby(metal, (x[i], y[j], right, top)))
     sh.prepare(tiles)
     return np.asarray(tiles)[(iy // stride) * math.ceil((len(x) - 1) / stride) + ix // stride]
 
@@ -668,8 +733,8 @@ def _coverage(metal, cells, area):
     return np.clip(f, 0, 1)
 
 
-def _network(d, fine=True):
-    x, y, territory = _grid(d, fine)
+def _network(d, fine=True, grid_notes=None):
+    x, y, territory = _grid(d, fine, grid_notes)
     boxes = sh.box(x[:-1], y[:-1, None], x[1:], y[1:, None])
     rectangular = d.outline.equals(d.outline.envelope)
     if rectangular:
@@ -1051,6 +1116,7 @@ def _v_cycle(a):
     # preserves constant temperature within each aggregate.
     p = _aggregate(a)
     coarse = (p.T @ (a @ p)).tocsr()
+    _require(np.all(coarse.diagonal() > 0), "Unanchored coarse thermal cell")
     q = _aggregate(coarse)
     p = p @ q
     if p.shape[1] >= 0.9 * p.shape[0]:
@@ -1286,8 +1352,9 @@ def extract_thermal_2d(
         mean = np.average(u[solid], weights=m.volume[solid])
         return d.ambient + peak, d.ambient + mean, out, pads, throughput, u, air, notes, board_watts
 
-    coarse = solve(_network(d, False))
-    m = _network(d)
+    grid_notes = []
+    coarse = solve(_network(d, False, grid_notes))
+    m = _network(d, grid_notes=grid_notes)
     peak, mean, out, pads, throughput, u, air, notes, board_watts = solve(m)
     temps = d.ambient + u.reshape(len(d.layers), -1)
     spatial = [
@@ -1314,6 +1381,7 @@ def extract_thermal_2d(
             "Numerical term: maximum coarse/fine temperature difference.",
             f"{len(d.vias)} barrels, {len(d.joule)} Joule cells, {len(pads)} pad contacts.",
         ]
+        + grid_notes
         + notes,
         enclosure_internal_air_temp_k=air,
         board_watts=board_watts,

@@ -833,6 +833,85 @@ def test_bin_without_solid_fails():
         el._extrude(d, *reference_triangles(d), [1, 1, 1])
 
 
+def test_sheet_bin_empty_bore_piece_and_mixed_metal():
+    # L2-44: an entire cell disappears during bore subtraction. GEOS cannot
+    # intersect POLYGON EMPTY with mixed-dimensional copper.
+    d = th._domain(*case(cold()))
+    d.layers[0].metal = sh.GeometryCollection([sh.box(0, 0, 0.875, 1), sh.LineString([(2, 2), (3, 3)])])
+    d.bores[0] = sh.box(0, 0, 0.25, 1)
+    cells = sh.STRtree([sh.box(i / 4, 0, (i + 1) / 4, 1) for i in range(4)])
+    ids, weights = th._sheet_weights(d, cells, 0, 0.5, 0.5, np.ones(4, bool))
+    np.testing.assert_array_equal(ids, [1, 2, 3])
+    np.testing.assert_allclose(weights, [0.4, 0.4, 0.2])
+    d.bores[0] = sh.box(0, 0, 1, 1)
+    with pytest.raises(AssumptionViolation, match="no solid"):
+        th._sheet_weights(d, cells, 0, 0.5, 0.5, np.ones(4, bool))
+
+
+def test_empty_copper_layer_on_mixed_cropped_outline():
+    b, c = case(cold(), single=True, pads=(), power=0)
+    ring = [pt(0, 0), pt(10, 0), pt(10, 10), pt(4, 10), pt(4, 5), pt(0, 5)]
+    b.outline.outer_ring[:] = ring
+    c.exact_fab_view.outline.outer_ring[:] = ring
+    c.exact_fab_view.post_drill_copper.clear()
+    c.solver_views.dc_view.copper_sheets.clear()
+    d = th._domain(b, c, crop_box=roi(4))
+    assert isinstance(d.outline, sh.GeometryCollection)
+    assert d.layers[-1].metal.is_empty
+
+
+def test_sheet_bin_mixed_outline_and_empty_local_copper():
+    circle = sh.Point(2, 2).buffer(1, quad_segs=256)
+    remote = cb.IntPolygonNm(exterior=[pt(x, y) for x, y in circle.exterior.coords[:-1]])
+    b, c = case(cold(), single=True, pads=(), power=0, copper=[remote])
+    ring = [pt(0, 0), pt(10, 0), pt(10, 4.5), pt(4.625, 4.5), pt(4.625, 10), pt(0, 10)]
+    b.outline.outer_ring[:] = ring
+    c.exact_fab_view.outline.outer_ring[:] = ring
+    heat_map = [heat(4.5, 4.5, layer=2)]
+    d = th._domain(b, c, spatial_joule_heat_map=heat_map)
+    metal = d.layers[-1].metal
+    assert sh.get_num_coordinates(metal) >= 1000
+    local = th._nearby(metal, (4, 4, 5, 5))
+    assert isinstance(local, sh.GeometryCollection) and local.is_empty
+    # The notch bisects a fine cell and leaves a line along its lower edge.
+    cell = sh.box(4.5, 4.5, 4.75, 4.75).intersection(d.outline)
+    assert {part.geom_type for part in cell.geoms} == {"Polygon", "LineString"}
+
+    result = th.extract_thermal_2d(b, c, spatial_joule_heat_map=heat_map)
+    assert result.energy_balance_residual <= 1e-6
+    source = th._network(d).source
+    # Twelve full squares and two half squares share the 10 mW bin.
+    np.testing.assert_allclose(np.sort(source[source > 0]), np.array([1, 1] + [2] * 12) * 0.01 / 26)
+
+    with pytest.raises(AssumptionViolation, match="no solid") as exc:
+        th.extract_thermal_2d(b, c, spatial_joule_heat_map=[heat(6.5, 6.5, layer=2)])
+    assert exc.value.hypothesis_id == th.HypothesisId.H11
+
+
+def test_sheet_bin_overlays_exclude_remote_copper_and_bores(monkeypatch):
+    # L4-116 / L5-131: count the vertices reaching GEOS instead of timing a host.
+    d = th._domain(*case(cold()))
+    remote = [sh.box(i, 0, i + 0.5, 1) for i in range(2, 252)]
+    d.layers[0].metal = sh.MultiPolygon([sh.box(-1, -1, 0.75, 2), *remote])
+    d.bores[0] = sh.MultiPolygon([sh.box(0, 0, 0.125, 1), *remote])
+    cells = sh.STRtree([sh.box(0, 0, 0.5, 1), sh.box(0.5, 0, 1, 1)])
+    sizes = []
+
+    def record(op):
+        def overlay(a, b, **kwargs):
+            sizes.append(sh.get_num_coordinates(b))
+            return op(a, b, **kwargs)
+
+        return overlay
+
+    monkeypatch.setattr(sh, "intersection", record(sh.intersection))
+    monkeypatch.setattr(sh, "difference", record(sh.difference))
+    ids, weights = th._sheet_weights(d, cells, 0, 0.5, 0.5, np.ones(2, bool))
+    assert max(sizes) == 5
+    np.testing.assert_array_equal(ids, [0, 1])
+    np.testing.assert_allclose(weights, [0.6, 0.4])
+
+
 def test_large_unpowered_tim_plate():
     bc = ir.ThermalBoundarySpec(
         top_convection_mode="fixed_h",
@@ -959,6 +1038,24 @@ def test_pad_corner_radius():
         # coordinate rounding along the original 40 mm perimeter.
         corner_area = 20 * math.sin(math.tau / 40) * radius**2
         assert th._pad(rounded).area == pytest.approx(100 - 4 * radius**2 + corner_area, abs=40 / MM)
+
+
+def test_rounded_land_nested_mixed_boundary():
+    pad = case()[0].components[0].pads[0].model_copy(update=dict(shape="roundrect", corner_radius_nm=MM))
+    metal = sh.GeometryCollection(
+        [
+            sh.Point(0, 0),
+            sh.Polygon(),
+            sh.MultiLineString([[(0, 1), (0, 9)]]),
+            sh.GeometryCollection([sh.MultiPolygon([sh.box(1, 0, 9, 2)])]),
+        ]
+    )
+    anchors = (set(), set())
+    th._rounded_land_anchors(pad, metal, anchors)
+    # The line's boundary consists only of its endpoints.
+    assert anchors == ({1, 9}, set())
+    th._rounded_land_anchors(pad, sh.GeometryCollection([sh.Point(0, 0)]), anchors)
+    assert anchors == ({1, 9}, set())
 
 
 @pytest.mark.parametrize("mode", ["natural_churchill_chu", "forced_flat_plate"])
@@ -1223,6 +1320,39 @@ def test_invalid_and_clipped_slots():
             th._domain(b, c)
 
 
+def test_single_layer_grid_preserves_short_necks_on_both_faces():
+    d = th._domain(*case(cold()))
+    d.layers = d.layers[:1]
+    d.contacts = [
+        th.Contact(1, "U1", 0, sh.box(1, 1, 2, 2), 1),
+        th.Contact(2, "U2", 1, sh.box(6, 6, 7, 7), 1),
+    ]
+    d.layers[0].metal = sh.union_all([sh.box(1.123, 2, 1.523, 2.4), sh.box(6.123, 7, 6.523, 7.4)])
+    x, _, _ = th._grid(d, True)
+    assert {1.123, 1.523, 6.123, 6.523} <= set(x)
+
+
+def test_dense_via_projections_preserve_heat_contacts_and_grid_cap(monkeypatch):
+    # L6-150: the via rim projects just inside the land on both axes.
+    inputs = case(cold(), pads=((4.84, 4.84, 5.16, 5.16),), via=False)
+    heat_map = [heat(5, 5)]
+    d = th._domain(*inputs, spatial_joule_heat_map=heat_map)
+    assert {4.85, 5.15} <= set(th._grid(d, True)[0])
+    monkeypatch.setattr(th, "_MAX_GRID_CELLS", 600)
+    x, y, _ = th._grid(d, True)
+    assert {4.84, 5, 5.16} <= set(x) & set(y)
+    assert (len(x) - 1) * (len(y) - 1) * len(d.layers) <= 600
+    m = th._network(d)
+    assert m.source.sum() == pytest.approx(0.01)
+    assert m.surface.sum() == pytest.approx(1)
+    result = th.extract_thermal_2d(*inputs, spatial_joule_heat_map=heat_map)
+    assert any("Via rim projections (fine)" in note for note in result.notes)
+    assert result.energy_balance_residual <= 1e-6
+    monkeypatch.setattr(th, "_MAX_GRID_CELLS", 10)
+    with pytest.raises(CandidateViolation, match="Thermal grid"):
+        th._grid(d, True)
+
+
 def test_routed_grid_projects_only_normals_and_preserves_anchors():
     # Two narrow strips. The short end caps do not warrant grid lines.
     d = th._domain(*case(cold(), pads=((4, 4, 4.002, 5),)))
@@ -1290,6 +1420,17 @@ def test_schur_fixed_nodes(fixed):
     free[[1, *fixed]] = False
     expected = th._factor(matrix[free][:, free]).solve(rhs[free])
     np.testing.assert_allclose(th._solve_free(matrix, rhs, free, 3), expected, rtol=1e-12, atol=0)
+
+
+def test_multigrid_rejects_unanchored_intermediate_pair():
+    # Fine diagonal is positive, but the first pair has no link to ground.
+    pair = th.sparse.csr_matrix([[1.0, -1.0], [-1.0, 1.0]])
+    matrix = th.sparse.block_diag([pair, th.sparse.eye(45000)], format="csr")
+    with (
+        np.errstate(divide="raise", invalid="raise"),
+        pytest.raises(AssumptionViolation, match="Unanchored coarse thermal cell"),
+    ):
+        th._v_cycle(matrix)
 
 
 def test_multigrid_on_stiff_conductance_chain():
