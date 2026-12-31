@@ -246,6 +246,7 @@ class ComponentInstance(StrictSchemaModel):
     power_temp_ref_mk: int = Field(default=298_150, gt=100_000, lt=500_000)
     thermal_capacitance_uj_per_k: int | None = Field(default=None, gt=0)
     thermal_pad_group_id: int | None = Field(default=None, ge=1)
+    thermal_model_kind: Literal["junction_2r", "pad_surface_only"] | None = None
     has_soldermask_opening: bool = False
     source_id: str = ""
 
@@ -477,6 +478,7 @@ class SchematicAndTerminalContract(StrictSchemaModel):
     si_routes: list[SiRouteContract] = Field(default_factory=list)
     pdn_ports: list[PdnPortContract] = Field(default_factory=list)
     rf_ports: list[RfPortContract] = Field(default_factory=list)
+    spice_component_ids: list[int] | None = None
 
 
 class KeepoutRegion(StrictSchemaModel):
@@ -593,6 +595,19 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
     _check_unique("copper", [c.primitive_id for c in board.copper])
     drill_ids = _check_unique("drills", [d.drill_id for d in board.drills])
     comp_ids = _check_unique("components", [c.component_id for c in board.components])
+    spice_ids = board.contract.spice_component_ids
+    if spice_ids is not None:
+        # model_copy updates bypass strict validation, and True compares equal to 1.
+        if not isinstance(spice_ids, list) or any(type(cid) is not int for cid in spice_ids):
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA, "contract.spice_component_ids must be a list of integers"
+            )
+        unknown = _check_unique("contract.spice_component_ids", spice_ids) - comp_ids
+        if unknown:
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Unknown component IDs in contract.spice_component_ids: {sorted(unknown)}",
+            )
     _check_unique(
         "components.pads",
         [p.pad_id for c in board.components for p in c.pads],
@@ -675,6 +690,11 @@ def validate_board_ir_integrity(board: BoardIR) -> None:
             )
 
     for comp in board.components:
+        if comp.thermal_model_kind not in (None, "junction_2r", "pad_surface_only"):
+            raise CandidateViolation(
+                CandidateViolationCode.CV_SCHEMA,
+                f"Invalid thermal_model_kind for component {comp.component_id}: {comp.thermal_model_kind!r}",
+            )
         for pad in comp.pads:
             if pad.component_id != comp.component_id:
                 raise CandidateViolation(
@@ -852,11 +872,17 @@ def dumps_canonical_board_ir(board: BoardIR) -> bytes:
     """Serialize a validated BoardIR into deterministic sorted-key canonical JSON bytes."""
     validate_board_ir_integrity(board)
     payload = board.model_dump(mode="json")
-    # Keep M3 bytes, including every pre-existing explicit null.
+    # Preserve legacy bytes, including every pre-existing explicit null.
+    for comp in payload.get("components", []):
+        if comp.get("thermal_model_kind") is None:
+            comp.pop("thermal_model_kind", None)
     boundary = payload.get("thermal_boundary")
     if boundary is not None and boundary.get("enclosure") is None:
         boundary.pop("enclosure", None)
-    for rf in (payload.get("contract") or {}).get("rf_ports", []):
+    contract = payload.get("contract") or {}
+    if contract.get("spice_component_ids") is None:
+        contract.pop("spice_component_ids", None)
+    for rf in contract.get("rf_ports", []):
         for key in ("eval_freq_start_hz", "eval_freq_stop_hz"):
             if rf.get(key) is None:
                 rf.pop(key, None)

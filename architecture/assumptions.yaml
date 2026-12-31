@@ -1,6 +1,8 @@
 # Bipartite Assumption & Decision Ledger — Blank Slate PCB Simulator
 # Cap: <= 20 ACTIVE load-bearing hypotheses total (12 active); <= 7 ACTIVE 'macro' hypotheses (6 active).
 # Note: Patch churn MUST be derived automatically from Git history in CI since the last ledger review.
+# Wave 5C-0 formal review (w5c-flagship-b5-b6) at 2f30269, including Upgrades 1 and 2.
+# H-02@v1 and H-11@v2 clarified below. All decision scopes and churn limits retained.
 
 hypotheses:
   - id: H-01
@@ -28,12 +30,23 @@ hypotheses:
       (Method B2), ngspice behavioral models, IBISCHK endpoints (Vcc-Vpin + load-line R_on/C_comp),
       and scikit-rf frequency-domain Touchstone networks from both official and unofficial R&D sources
       (eliminating broken broadband vector_fit.py and tagging provenance for later licensing).
+      For SPICE simulation and power overrides, spice_component_refdes maps to
+      spice_component_ids. Omission allows catalog discovery, an empty list disables
+      SPICE, and a populated list permits only those components. In every case require
+      >= 2 stimulated physical non-NC package nets at distinct potentials before
+      simulation. An internal spice_ground_ref never counts as a stimulus.
     basis: >
       Founder ruling unifying H-02 + H-11: upfront effort beats fragile runtime guessing/fitting
       (227 wrong PDFs, 730 laundered priors, 24/24 custom vector_fit failures).
+      The w5c-flagship-b5-b6 review found ground-only connections that could overwrite
+      declared dissipation with zero power. Model availability alone is insufficient.
     boundary_type: PartBundle
     reality_checks:
       - independent_canary: "test_transitive_closure_and_wrong_polarity checks behavioral polarity against a deliberately wrong model."
+      - independent_canary: >
+          Ground-only or equal-potential auxiliary pins must leave declared watts intact
+          (SKIPPED, NOT_APPLICABLE_UNSTIMULATED). With distinct physical potentials,
+          a broken binding must instead surface as INCONCLUSIVE, CIRCUIT_BINDING_UNAVAILABLE.
     what_if_false_probe: "tests/unit/test_b1_parts_library.py"
     status: ACTIVE
 
@@ -201,14 +214,33 @@ hypotheses:
       couples Elmer FlowSolve and HeatSolve with diffuse-gray walls. Reconcile one junction
       power split in B4/B5, retain residual-gated Picard coupling and ban R_theta_JA.
       Reject out-of-regime or nonconservative results without silent 2D fallback.
+      Account for every heat source and enforce the board ceiling at its pads.
+      Distribute board heat by post-drill solid contact area across all outer copper
+      faces touched by each selected pad. Reject a required pad with no such contact.
+      In junction_2r mode (also the default), fixed-power devices without an exposed
+      pad or package escape can heat the board even when verified R_theta_JB is missing.
+      Preserve the board result, report no junction temperature, mark the junction
+      INCONCLUSIVE with MISSING_THERMAL_EVIDENCE and list it in unverified_thermal_refdes.
+      Hold the thermal study INCONCLUSIVE unless a known violation already fails it.
+      Feedback, exposed pads and active package escape still require verified R_theta_JB.
+      Exposed pads also require R_theta_JC_bot. Reject unverified bound part bundles.
+      Only explicitly cited fixed-power passives without exposed pads or package
+      escape may use pad_surface_only. Check their pad temperature against the board
+      ceiling without reporting a junction temperature or holding for missing R_theta_JB.
     basis: >
       ADR-011 replaces the no-airflow premise. Convective drift can survive apparent
       convergence, so gate solid energy, air mass and air enthalpy independently.
+      The w5c-flagship-b5-b6 review separated missing junction evidence from board
+      heat balance and found that mounting side alone misses reverse-face pads on L5-134 U1.
     boundary_type: PhysicsMetrics
     reality_checks:
       - independent_canary: >
           Compare injected power against external wall and vent heat rejection. A powered
           adiabatic sealed cavity cannot have a finite steady state even at zero Picard residual.
+      - independent_canary: >
+          Check both faces of L5-134 U1 and conserve total watts. Removing the last
+          junction rating in junction_2r mode must never yield a VERIFIED study just
+          because the device result list is empty.
     what_if_false_probe: "tests/unit/test_b5_operating_sim.py"
     status: ACTIVE
 

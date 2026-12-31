@@ -34,6 +34,7 @@ from schemas.board_ir import (
     VoltageDomainSpec,
     dumps_canonical_board_ir,
     loads_strict_board_ir,
+    validate_board_ir_integrity,
 )
 from schemas.coupled_state import (
     DeviceThermalResult,
@@ -361,6 +362,24 @@ def test_m2_calibration_thermal_and_multiphysics_schemas_roundtrip() -> None:
     assert cfg.timeout_s == 1200.0
 
 
+def test_operating_point_and_thermal_evidence_defaults():
+    op = OperatingPointResult(case_id="op", verdict=Verdict.VERIFIED)
+    assert op.skip_reason is SkipReason.NONE
+    for name in ("MISSING_THERMAL_EVIDENCE", "NOT_APPLICABLE_UNSTIMULATED", "CIRCUIT_BINDING_UNAVAILABLE"):
+        held = OperatingPointResult(case_id="op", verdict=Verdict.INCONCLUSIVE, skip_reason=name)
+        assert held.skip_reason is SkipReason[name]
+        assert OperatingPointResult.model_validate_json(held.model_dump_json()) == held
+    with pytest.raises(ValidationError):
+        OperatingPointResult(case_id="op", verdict=Verdict.SKIPPED, skip_reason="unknown")
+
+    fields = dict(board_id="test", board_ir_sha256="a" * 64, overall_verdict=Verdict.INCONCLUSIVE)
+    metrics = PhysicsMetrics(**fields)
+    assert metrics.unverified_thermal_refdes == []
+    metrics.unverified_thermal_refdes.append("U1")
+    assert PhysicsMetrics(**fields).unverified_thermal_refdes == []
+    assert PhysicsMetrics.model_validate_json(metrics.model_dump_json()) == metrics
+
+
 def test_wave2_zero_guesswork_schema_extensions() -> None:
     prov = SourceProvenance(
         source_kind="official_oem",
@@ -566,6 +585,51 @@ def test_rf_eval_window(start, stop):
         dumps_canonical_board_ir(board)
 
 
+def test_omitted_and_null_package_options_have_identical_legacy_bytes():
+    board = _multiphysics_board()
+    legacy = dumps_canonical_board_ir(board)
+    payload = json.loads(legacy)
+    assert "thermal_model_kind" not in payload["components"][0]
+    assert "spice_component_ids" not in payload["contract"]
+    payload["components"][0]["thermal_model_kind"] = None
+    payload["contract"]["spice_component_ids"] = None
+    decoded, _ = loads_strict_board_ir(json.dumps(payload))
+    assert decoded == board
+    assert dumps_canonical_board_ir(decoded) == legacy
+
+
+@pytest.mark.parametrize("ids", [[], [1]])
+@pytest.mark.parametrize("kind", ["junction_2r", "pad_surface_only"])
+def test_board_package_options_roundtrip(ids, kind):
+    payload = _multiphysics_board().model_dump()
+    payload["components"][0]["thermal_model_kind"] = kind
+    payload["contract"]["spice_component_ids"] = ids
+    board = BoardIR.model_validate(payload)
+    decoded, _ = loads_strict_board_ir(dumps_canonical_board_ir(board), require_canonical_bytes=True)
+    assert decoded.components[0].thermal_model_kind == kind
+    assert decoded.contract.spice_component_ids == ids
+
+
+@pytest.mark.parametrize("ids", [[2], [1, 1], [True], [1.0], ["1"], [[]], (1,)])
+def test_copied_spice_scope_must_reference_unique_integer_components(ids):
+    board = _multiphysics_board()
+    contract = board.contract.model_copy(update={"spice_component_ids": ids})
+    with pytest.raises(CandidateViolation, match="spice_component_ids") as exc:
+        validate_board_ir_integrity(board.model_copy(update={"contract": contract}))
+    assert exc.value.violation_code == CandidateViolationCode.CV_SCHEMA
+
+
+def test_invalid_thermal_kind_rejected_even_on_copied_component():
+    board = _multiphysics_board()
+    comp = board.components[0]
+    with pytest.raises(ValidationError):
+        ComponentInstance.model_validate(comp.model_dump() | {"thermal_model_kind": "guess"})
+    invalid = comp.model_copy(update={"thermal_model_kind": "guess"})
+    with pytest.raises(CandidateViolation, match="thermal_model_kind") as exc:
+        dumps_canonical_board_ir(board.model_copy(update={"components": [invalid]}))
+    assert exc.value.violation_code == CandidateViolationCode.CV_SCHEMA
+
+
 def test_spice_reference_has_no_package_pin():
     ref = dict(subckt_terminal="5", role="ground", reference_kind="spice_ground_ref")
     assert SubcktPinBinding(**ref).package_pin_numbers == []
@@ -605,6 +669,37 @@ def operating_contract() -> OperatingContract:
         study_validations=[dict(study="thermal", target="U1", status="MISSING_EVIDENCE_HELD", detail="Tj")],
         notes=["0.5 W limit"],
     )
+
+
+@pytest.mark.parametrize("refs,kind", [([], "pad_surface_only"), (["U1"], "junction_2r")])
+def test_operating_contract_package_options(operating_contract, refs, kind):
+    data = operating_contract.model_dump()
+    data["spice_component_refdes"] = refs
+    data["component_bindings"][0]["thermal_model_kind"] = kind
+    contract = OperatingContract.model_validate(data)
+    decoded = OperatingContract.model_validate_json(contract.model_dump_json())
+    assert decoded.component_bindings[0].thermal_model_kind == kind
+    assert decoded.spice_component_refdes == refs
+
+
+@pytest.mark.parametrize("refs", [[""], ["  "], ["U1", "U1"], [1]])
+def test_invalid_spice_reference_designators(operating_contract, refs):
+    with pytest.raises(ValidationError, match="spice_component_refdes"):
+        OperatingContract.model_validate(operating_contract.model_dump() | {"spice_component_refdes": refs})
+
+
+def test_sealed_flagship_contracts_keep_legacy_json_projection():
+    directory = Path(__file__).resolve().parents[1] / "fixtures" / "flagship_contracts"
+    files = sorted(directory.glob("*.operating_contract.json"))
+    assert len(files) == 30
+    for path in files:
+        contract = OperatingContract.model_validate_json(path.read_bytes())
+        assert contract.status == "sealed"
+        assert contract.spice_component_refdes is None
+        assert all(c.thermal_model_kind is None for c in contract.component_bindings)
+        payload = contract.model_dump(mode="json")
+        assert "spice_component_refdes" not in payload
+        assert all("thermal_model_kind" not in c for c in payload["component_bindings"])
 
 
 def test_operating_contract_terminal_roundtrip(operating_contract):
@@ -668,6 +763,7 @@ def test_operating_contract_terminal_roundtrip(operating_contract):
         (("dielectric_overrides", 0, "material"), ""),
         (("component_bindings", 0, "refdes"), ""),
         (("component_bindings", 0, "part_id"), ""),
+        (("component_bindings", 0, "thermal_model_kind"), "guess"),
         (("study_validations", 0, "target"), ""),
         (("study_validations", 0, "detail"), ""),
     ],

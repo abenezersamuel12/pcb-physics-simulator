@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
 
 from schemas.board_ir import (
     DcRailContract,
@@ -91,6 +91,7 @@ class ComponentOperatingSpec(StrictSchemaModel):
     height_nm: int | None = Field(default=None, ge=0)
     power_temp_coeff_ppm_per_k: int = 0
     thermal_pad_group_id: int | None = Field(default=None, ge=1)
+    thermal_model_kind: Literal["junction_2r", "pad_surface_only"] | None = None
     variant_max_voltage_mv: int | None = Field(default=None, gt=0)
     variant_max_current_ua: int | None = Field(default=None, gt=0)
     evidence: EvidenceCitation
@@ -115,6 +116,7 @@ class OperatingContract(StrictSchemaModel):
     voltage_domains: VoltageDomainMap
     galvanic_barriers: list[GalvanicBarrierSpec] = Field(default_factory=list)
     component_bindings: list[ComponentOperatingSpec] = Field(default_factory=list)
+    spice_component_refdes: list[str] | None = None
     terminals: list[TerminalGroupSpec] = Field(default_factory=list)
     dc_rails: list[DcRailContract] = Field(default_factory=list)
     si_routes: list[SiRouteContract] = Field(default_factory=list)
@@ -125,6 +127,27 @@ class OperatingContract(StrictSchemaModel):
     dielectric_overrides: list[DielectricOverrideSpec] = Field(default_factory=list)
     study_validations: list[StudyValidationEntry] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+    @field_validator("spice_component_refdes")
+    @classmethod
+    def validate_spice_refdes(cls, refs: list[str] | None) -> list[str] | None:
+        if refs is not None:
+            if any(not ref.strip() for ref in refs):
+                raise ValueError("SPICE reference designators must be non-empty")
+            if len(set(refs)) != len(refs):
+                raise ValueError("Duplicate SPICE reference designator")
+        return refs
+
+    @model_serializer(mode="wrap", when_used="json")
+    def _serialize_contract(self, handler: SerializerFunctionWrapHandler):
+        # B1 hashes this JSON projection for CompiledContractReceipt.
+        payload = handler(self)
+        if payload.get("spice_component_refdes") is None:
+            payload.pop("spice_component_refdes", None)
+        for binding in payload.get("component_bindings", []):
+            if binding.get("thermal_model_kind") is None:
+                binding.pop("thermal_model_kind", None)
+        return payload
 
     @model_validator(mode="after")
     def validate_voltage_consistency(self) -> OperatingContract:

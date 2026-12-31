@@ -21,7 +21,16 @@ from common_primitives.outline import (
     point,
     xy,
 )
-from common_primitives.pads import disc_points, pad_polygon_nm, pad_shapely_nm, resolve_thermal_pads
+from common_primitives.pads import (
+    courtyard_fallback_ids,
+    disc_points,
+    has_exposed_pad_pin,
+    has_trusted_package_body,
+    outer_copper_layer_ids,
+    pad_polygon_nm,
+    pad_shapely_nm,
+    resolve_thermal_pads,
+)
 from geometry_compiler import lowerer
 from operating_sim import pdn_skrf
 from schemas import board_ir as ir
@@ -179,10 +188,8 @@ def _component(*pads, group=None):
     )
 
 
-def test_explicit_thermal_group_maps_by_component_and_never_selects_nc():
-    a, b = _pad(2), _pad(4)
-    comp = _component(b, _pad(3, is_nc=True), _pad(1, 9, is_thermal_pad=True), a, group=9)
-    board = ir.BoardIR(
+def _package_board(comp):
+    return ir.BoardIR(
         board_id="thermal",
         source_format="fixture",
         components=[comp],
@@ -202,6 +209,12 @@ def test_explicit_thermal_group_maps_by_component_and_never_selects_nc():
             ]
         ),
     )
+
+
+def test_explicit_thermal_group_maps_by_component_and_never_selects_nc():
+    a, b = _pad(2), _pad(4)
+    comp = _component(b, _pad(3, is_nc=True), _pad(1, 9, is_thermal_pad=True), a, group=9)
+    board = _package_board(comp)
     assert resolve_thermal_pads(board, comp) == [a, b]
     assert resolve_thermal_pads({(3, 9): 7}, comp) == [a, b]
     assert resolve_thermal_pads({(4, 9): 7}, comp) == [comp.pads[2]]
@@ -224,6 +237,63 @@ def test_thermal_flags_and_opt_in_fallback():
     assert resolve_thermal_pads({}, comp, fallback_to_non_nc=True) == [a, b]
     thermal = _pad(3, is_thermal_pad=True)
     assert resolve_thermal_pads({}, _component(b, nc, thermal, a), fallback_to_non_nc=True) == [thermal]
+
+
+def test_exposed_pad_requires_a_non_nc_flag_or_resolved_group():
+    comp = _component(_pad(), group=9)
+    assert has_exposed_pad_pin(_package_board(comp), comp)
+    assert has_exposed_pad_pin({(3, 9): 7}, comp)
+    assert has_exposed_pad_pin({}, _component(_pad(is_thermal_pad=True)))
+    assert not has_exposed_pad_pin({}, _component(_pad(), _pad(2, is_thermal_pad=True, is_nc=True)))
+    unmatched = _component(_pad(is_nc=True), _pad(2, 8, is_thermal_pad=True), group=7)
+    with pytest.raises(AssumptionViolation, match="unresolved thermal pad group"):
+        has_exposed_pad_pin({}, unmatched)
+    assert not has_exposed_pad_pin({}, unmatched, require_explicit_group=False)
+
+
+def test_trusted_body_requires_measured_dimensions_and_non_courtyard_provenance():
+    outline = [point(0, 0), point(5, 0), point(0, 5)]
+    comp = _component().model_copy(update={"body_outline": outline, "height_nm": 500_000})
+    board = _package_board(comp)
+    assert has_trusted_package_body(board, comp)
+    for edit in ({"height_nm": 0}, {"height_nm": -1}, {"body_outline": outline[:2]}):
+        assert not has_trusted_package_body(board, comp.model_copy(update=edit))
+    assert not has_trusted_package_body(board.model_copy(update={"source_format": "easyeda"}), comp)
+    entry = ir.PreFlightAuditEntry(
+        category="human_texture_preserved", code="COURTYARD_FALLBACK", detail="fixture", affected_ids=[1, 2]
+    )
+    audit = [
+        entry,
+        entry.model_copy(update={"affected_ids": [2, 3]}),
+        entry.model_copy(update={"code": "OTHER", "affected_ids": [4]}),
+    ]
+    fallback = board.model_copy(update={"preflight_audit": audit})
+    ids = courtyard_fallback_ids(fallback)
+    assert ids == {1, 2, 3}
+    assert not has_trusted_package_body(fallback, comp)
+    assert not has_trusted_package_body(fallback, comp, courtyard_ids=ids)
+    assert has_trusted_package_body(fallback, comp.model_copy(update={"component_id": 4}), courtyard_ids=ids)
+
+
+def test_outer_copper_layers_use_physical_order_and_ignore_dielectrics():
+    board = _package_board(_component())
+    assert outer_copper_layer_ids(board) == (1, 1)
+    layers = [
+        ir.LayerSpec(layer_id=lid, name=str(lid), kind=kind, thickness_nm=35_000, z_bottom_nm=z)
+        for lid, kind, z in (
+            (2, "copper", 300_000),
+            (1, "dielectric", 0),
+            (9, "copper", 200_000),
+            (7, "copper", 100_000),
+            (5, "dielectric", 400_000),
+        )
+    ]
+    stackup = ir.StackupSpec(layers=layers)
+    assert outer_copper_layer_ids(board.model_copy(update={"stackup": stackup})) == (7, 2)
+    dielectric = ir.StackupSpec(layers=[layers[1]])
+    with pytest.raises(AssumptionViolation, match="copper layer") as exc:
+        outer_copper_layer_ids(board.model_copy(update={"stackup": dielectric}))
+    assert exc.value.hypothesis_id == HypothesisId.H11
 
 
 def test_murata_series_thru():
