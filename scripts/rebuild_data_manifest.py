@@ -31,7 +31,7 @@ PARTITION_NOTE = (
     "parts_library/catalog_manifest.json and parts_library/quarantine_manifest.json"
 )
 # Match local paths even inside notes, while retaining URLs and portable origin tags.
-LOCAL_PATH = re.compile(r"(?:/Users/|(?:^|[\s=(])(?:[A-Za-z]:[\\/]|\\\\|/)(?=\S)|file:/|:(?!//)/)")
+LOCAL_PATH = re.compile(r"(?:[/]Users/|(?:^|[\s=(])(?:[A-Za-z]:[\\/]|\\\\|/)(?=\S)|file:/|:(?!//)/)")
 
 
 def is_staging(relpath: str) -> bool:
@@ -105,6 +105,44 @@ def rebuild(data_dir: Path, out: Path) -> dict:
                 raise ValueError(f"Duplicate provenance for {name}")
             previous[name] = entry
 
+    # Only explicitly indexed, content-matched PDFs receive official provenance.
+    index = data_dir / "raw_models/oem_fetched_pdfs/datasheet_source_index.json"
+    previous.setdefault("raw_models/oem_fetched_pdfs/visual_metadata.json", {})["notes"] = (
+        "SHA-256 visual extraction sidecar for 38 official OEM PDFs"
+    )
+    if index.is_file():
+        previous[index.relative_to(data_dir).as_posix()] = dict(
+            bucket="raw_models_datasheets",
+            provenance_tier="vendor_verified",
+            rights_tag="internal_metadata",
+            source_kind="internal_authored",
+            source_origin="internal:oem_datasheet_source_index",
+            notes="Official OEM PDF download URL and SHA-256 index",
+        )
+        seen = set()
+        for row in json.loads(index.read_bytes()):
+            filename = row["filename"]
+            path = index.parent / filename
+            if (
+                filename in seen
+                or Path(filename).name != filename
+                or path.suffix != ".pdf"
+                or path.is_symlink()
+                or file_sha256(path) != row["sha256"]
+                or not row["source_origin"].startswith("https://")
+                or LOCAL_PATH.search(row["source_origin"])
+                or row["source_kind"] != "official_oem"
+                or row["rights_tag"] != "oem_public_unspecified"
+            ):
+                raise ValueError(f"Invalid OEM source index entry: {filename}")
+            seen.add(filename)
+            previous.setdefault(path.relative_to(data_dir).as_posix(), {}).update(
+                source_origin=row["source_origin"],
+                source_kind=row["source_kind"],
+                rights_tag=row["rights_tag"],
+                provenance_tier="datasheet_extracted",
+                bucket="raw_models_datasheets",
+            )
     active, staging = [], []
     for path in raw_files(data_dir):
         name = path.relative_to(data_dir).as_posix()

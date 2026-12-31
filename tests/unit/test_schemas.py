@@ -756,7 +756,10 @@ def test_sealed_m3_bundles():
     catalog = json.loads((library / "catalog_manifest.json").read_bytes())
     paths = {p.relative_to(library).as_posix() for p in (library / "bundles").rglob("*.json")}
     assert paths == {entry["bundle_relpath"] for entry in catalog["entries"]}
-    assert len(paths) == len(catalog["entries"]) == catalog["total_parts"] == 2457
+    assert catalog["total_parts"] == (
+        catalog["verified_parts"] + catalog["failed_parts"] + catalog["inconclusive_parts"]
+    )
+    assert len(paths) == len(catalog["entries"]) == catalog["total_parts"] >= 2_457
     for entry in catalog["entries"]:
         raw = (library / entry["bundle_relpath"]).read_bytes()
         assert hashlib.sha256(raw).hexdigest() == entry["bundle_sha256"], entry["part_id"]

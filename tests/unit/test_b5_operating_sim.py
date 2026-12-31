@@ -832,6 +832,7 @@ def test_verified_include_closure(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     data = tmp_path / "pcb-data"
     data.mkdir()
+    monkeypatch.setenv("PCB_DATA_DIR", str(data))
     child = data / "load.lib"
     child.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
     (data / "manifest.json").write_text(
@@ -1013,6 +1014,7 @@ def test_bare_ngspice_version(stub_ibis_ngspice):
 
 @pytest.mark.parametrize("relative", ["manifest.json", "pcb-data/manifest.json"])
 def test_data_path_from_worker_cwd(tmp_path, monkeypatch, relative):
+    monkeypatch.delenv("PCB_DATA_DIR", raising=False)
     manifest = Path(__file__).resolve().parents[2] / "pcb-data" / "manifest.json"
     ref = change(source(manifest), source_path=relative)
     monkeypatch.chdir(tmp_path)

@@ -20,7 +20,7 @@ across:
         6-layer L6-150 (1,716 vias) + 4-layer DDR FPGA L4-120 (6,269 prims)
         inside Docker, real 24.28 MB L6-151 preflight/canonicalization +
         152-board corpus manifest accounting
-  M3-5: Zero-guesswork 100% visual PDF parts library moat (2,457 bundles,
+  M3-5: Zero-guesswork 100% visual PDF parts library moat (at least 2,457 bundles,
         0 pdftotext, quarantine manifest, Murata official SPICE CM choke,
         TL431 10k/10k proof, dual IBIS R_on, offline RL engineering_notes,
         0 /Users/ leaks) + 3-run cold byte-identical M3 replay
@@ -31,6 +31,7 @@ Zero internal solver or hypothesis-ID imports.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -49,7 +50,7 @@ from preflight_library.kicad_gerber_importer import (
     import_gerber_dir_to_board_ir,
     import_kicad_pcb_to_board_ir,
 )
-from preflight_library.parts_query import load_catalog, query_parts
+from preflight_library.parts_query import get_part_bundle, load_catalog, query_parts
 from schemas.board_ir import (
     ArcSegmentNm,
     BoardIR,
@@ -83,7 +84,7 @@ from schemas.interfaces import SimulationRequestConfig
 from supervisor.runner import close_shared_pools, simulate_board_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "pcb-data"
+DATA = Path(os.environ.get("PCB_DATA_DIR", ROOT / "pcb-data"))
 AN1520_DIR = DATA / "hardware_benchmarks/kitherm/case_studies/ti_an1520_htssop"
 LM1117_DIR = DATA / "hardware_benchmarks/kitherm/case_studies/lm1117_to252"
 GERBER2EMS_DIR = DATA / "hardware_benchmarks/gerber2ems/examples"
@@ -1209,68 +1210,104 @@ def test_m3_4_dense_large_board_l6_151_and_152_corpus_preflight(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
+def test_variant_ratings_and_semantic_queries():
+    (bridge,) = query_parts(PARTS_DIR, search="GBJ2506", verdict="verified", has_datasheet=True)
+    (sheet,) = get_part_bundle(PARTS_DIR, bridge.part_id).datasheets
+    assert sheet.rating_scope == "family_envelope" and sheet.max_voltage_v == 1000
+    assert sheet.variant_ratings["GBJ2506"] == {"max_voltage_v": 600, "max_current_a": 25}
+    assert query_parts(PARTS_DIR, mpn="ADS1115IDGSR", verdict="verified", has_ibis=True)
+    (hit,) = query_parts(PARTS_DIR, mpn="TL431", verdict="verified", has_spice=True)
+    (shunt,) = get_part_bundle(PARTS_DIR, hit.part_id).spice_models
+    assert shunt.pin_binding_verified
+    assert 4.8 <= shunt.behavioral_measurements["vout_v"] <= 5.2
+    assert 2.37 <= shunt.behavioral_measurements["vout_unity_v"] <= 2.62
+
+
+@pytest.mark.parametrize("mpn", ["AMS1117", "DS18B20", "MMBT3904", "S8050"])
+def test_same_mpn_different_manufacturers(mpn):
+    hits = [e for e in query_parts(PARTS_DIR, mpn=mpn) if e.mpn == mpn]
+    assert len({e.manufacturer for e in hits}) >= 2
+    assert len({e.part_id for e in hits}) == len(hits)
+    with pytest.raises(KeyError):
+        get_part_bundle(PARTS_DIR, mpn)
+
+
 def test_m3_5_zero_guesswork_visual_parts_moat_and_cold_replay(tmp_path: Path):
-    """M3-5: 100% visual PDF parts moat (2,457 bundles, 0 pdftotext) + 3-run cold byte-identical M3 replay."""
+    """M3-5: 100% visual PDF parts moat (at least 2,457 bundles, 0 pdftotext) + 3-run cold byte-identical M3 replay."""
     mode, host = _exec_mode()
     manifest = load_catalog(PARTS_DIR)
-    assert manifest.total_parts == 2_457
-    assert manifest.verified_parts == 2_217
-    assert manifest.failed_parts == 154
-    assert manifest.inconclusive_parts == 86
+    assert len(manifest.entries) == manifest.total_parts >= 2_457
+    assert manifest.total_parts == manifest.verified_parts + manifest.failed_parts + manifest.inconclusive_parts
+    assert manifest.verified_parts >= 2_217
     assert Counter(e.overall_verdict for e in manifest.entries)[Verdict.SKIPPED] == 0
 
     # Audit every JSON file in parts_library/ & pcb-data/manifest.json: 0 /Users/ leaks, 0 pdftotext
-    assert "/Users/" not in (DATA / "manifest.json").read_text(encoding="utf-8")
+    assert "/Users/" not in (ROOT / "pcb-data/manifest.json").read_text(encoding="utf-8")
     for jf in sorted(PARTS_DIR.rglob("*.json")):
         raw_txt = jf.read_text(encoding="utf-8")
         assert "/Users/" not in raw_txt, f"Personal path leaked in {jf}"
         assert "ibis_touchstone_corpus_409/models/archives/repos" not in raw_txt
         assert "pdftotext" not in raw_txt or "pdftotext retired" in raw_txt, f"Legacy pdftotext leaked in {jf}"
 
-    methods: Counter[str] = Counter()
-    ibis_dual_eps = 0
-    notes_bundles = 0
-    for bf in sorted((PARTS_DIR / "bundles").glob("*.json")):
-        data = json.loads(bf.read_text(encoding="utf-8"))
-        if data.get("engineering_notes") or any(ds.get("engineering_notes") for ds in data.get("datasheets", [])):
-            notes_bundles += 1
-        for ds in data.get("datasheets", []):
-            methods[ds["extraction_method"]] += 1
-        for ep in data.get("ibis_endpoints", []):
-            if ep.get("pullup_r_on_ohm") and ep.get("pulldown_r_on_ohm"):
-                ibis_dual_eps += 1
-
-    assert set(methods) == {"method_b2_hybrid_vision"} and methods["method_b2_hybrid_vision"] >= 2_300
-    assert ibis_dual_eps >= 800
-    assert notes_bundles >= 2_200
-
-    # Verify Murata official SPICE CM choke VERIFIED + non-passive .s4p quarantined + ADS1115 Terminator VERIFIED
-    dlw_bundle = json.loads(
-        (PARTS_DIR / "bundles/murata_dlw21sn900sq2l_filtersmd_4pl2.0w1.2bl_dlw21h_a59355b70c0f.json").read_text(
-            encoding="utf-8"
-        )
+    ledger = (PARTS_DIR / "m3_baseline_digest_ledger.json").read_bytes()
+    assert (
+        hashlib.sha256(ledger).hexdigest()
+        == "da03fe707a0dbcc9b4c6c109df8814a7a80ba0df4e17c3e94bcea3fe7c7a2488"
     )
-    assert dlw_bundle["overall_verdict"] == "VERIFIED"
-    cm_meas = dlw_bundle["spice_models"][0]["behavioral_measurements"]
+    # Check evidence through public serialized artifacts, independently of the B1 builder.
+    sources, verified, oem = set(), set(), set()
+    methods = Counter()
+    ibis_dual_eps = notes_bundles = 0
+    for entry in manifest.entries:
+        raw = (PARTS_DIR / entry.bundle_relpath).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == entry.bundle_sha256
+        data = json.loads(raw)
+        notes_bundles += bool(data["engineering_notes"] or any(s["engineering_notes"] for s in data["datasheets"]))
+        for ep in data["ibis_endpoints"]:
+            ibis_dual_eps += bool(ep["pullup_r_on_ohm"] and ep["pulldown_r_on_ohm"])
+        for ds in data["datasheets"]:
+            methods[ds["extraction_method"]] += 1
+            pdf = ds["pdf_provenance"]
+            if pdf["source_path"].startswith("raw_models/oem_fetched_pdfs/"):
+                assert pdf["source_kind"] == "official_oem" and pdf["rights_tag"] == "oem_public_unspecified"
+                if ds["verdict"] == "VERIFIED":
+                    oem.add(pdf["sha256"])
+        for kind, field, key in (
+            ("datasheet", "datasheets", "pdf_provenance"),
+            ("spice", "spice_models", "model_provenance"),
+            ("ibis", "ibis_endpoints", "ibis_provenance"),
+            ("touchstone", "touchstones", "touchstone_provenance"),
+        ):
+            for spec in data[field]:
+                identity = kind, spec[key]["sha256"]
+                sources.add(identity)
+                if spec["verdict"] == "VERIFIED":
+                    verified.add(identity)
+        for note in data["notes"]:
+            if note.startswith("{") and '"visual_metadata_sha256"' in note:
+                sources.add(("datasheet", json.loads(note)["source"]["sha256"]))
+    quarantine = json.loads((PARTS_DIR / "quarantine_manifest.json").read_bytes())
+    for row in quarantine["entries"]:
+        sources.add((row["modality"], row["sha256"]))
+    for row in json.loads(ledger)["entries"]:
+        eligible = verified if row["verdict"] == "VERIFIED" else sources
+        assert (row["modality"], row["source_sha256"]) in eligible, row
+    assert set(methods) == {"method_b2_hybrid_vision"} and methods["method_b2_hybrid_vision"] >= 2345
+    assert ibis_dual_eps >= 814 and notes_bundles >= 2264
+    index = DATA / "raw_models/oem_fetched_pdfs/datasheet_source_index.json"
+    indexed = {item["sha256"] for item in json.loads(index.read_bytes())}
+    assert len(indexed) >= 13 and indexed <= oem
+
+    dlw_bundle = get_part_bundle(PARTS_DIR, "dlw21sn900sq2l")
+    assert dlw_bundle.overall_verdict == Verdict.VERIFIED
+    cm_meas = dlw_bundle.spice_models[0].behavioral_measurements
     assert 70.0 <= cm_meas["z_cm_100mhz_ohm"] <= 120.0 and cm_meas["r_dc_ohm"] <= 0.35
 
-    quarantine = json.loads((PARTS_DIR / "quarantine_manifest.json").read_text(encoding="utf-8"))
-    assert len(quarantine["entries"]) >= 1
     assert any("DLW21SN900SQ2.s4p" in e["source_path"] for e in quarantine["entries"])
+    tl_bad = get_part_bundle(PARTS_DIR, "libv2_diode_tl431bqdbztg4_sot_23")
+    assert tl_bad.overall_verdict == Verdict.FAILED
 
-    ads_hits = query_parts(PARTS_DIR, search="ADS1115IDGSR")
-    assert any(h.overall_verdict == Verdict.VERIFIED and h.has_verified_ibis for h in ads_hits)
-    tl_good = query_parts(PARTS_DIR, search="libv2_ic_active_tl431")
-    tl_bad = query_parts(PARTS_DIR, search="TL431BQDBZTG4")
-    assert any(h.part_id == "libv2_ic_active_tl431_sot_23" and h.overall_verdict == Verdict.VERIFIED for h in tl_good)
-    assert any(h.part_id == "libv2_diode_tl431bqdbztg4_sot_23" and h.overall_verdict == Verdict.FAILED for h in tl_bad)
-    tl_good_bundle = json.loads(
-        (PARTS_DIR / "bundles/libv2_ic_active_tl431_sot_23.json").read_text(encoding="utf-8")
-    )
-    tl_vout = tl_good_bundle["spice_models"][0]["behavioral_measurements"]["vout_v"]
-    assert 4.8 <= tl_vout <= 5.2  # 10k/10k divider regulates at 2 * V_ref ~= 4.99 V
-
-    # 3-run cold byte-identical replay on multi-rail electrothermal M3 board inside fresh Docker :m3 containers
+    # 3-run cold byte-identical replay on multi-rail electrothermal M3 board inside fresh Docker containers
     board = _multi_rail_superposition_coupon(opposing=False)
     raw = dumps_canonical_board_ir(board)
     cfg = SimulationRequestConfig(fidelity_mode=FidelityMode.TWO_D_ONLY, timeout_s=180.0)

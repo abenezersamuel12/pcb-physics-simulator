@@ -33,6 +33,15 @@ _GROUPS = (
 )
 
 
+class _PinoutEvidence(BaseModel):
+    """Cite a package drawing or ordering symbol without merging manufacturer identities."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_path: str = Field(pattern=r"^(raw_models/.+\.pdf|boards/.+\.zip)$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    locator: str = Field(min_length=1)
+
+
 class _PartMetadata(BaseModel):
     """Only fixture inputs may be overridden. Provenance and results stay immutable."""
 
@@ -62,6 +71,7 @@ class _PartMetadata(BaseModel):
     lcsc_id: str | None = None
     legacy_id: str | None = None
     package_pin_map: list[PackagePinSpec] | None = None
+    pinout_evidence: list[_PinoutEvidence] | None = Field(None, min_length=1)
     pinout: list[PackagePinSpec] | None = None
     terminal_roles: dict[str, str] | None = None
     pin_count: int | None = Field(None, gt=0)
@@ -329,6 +339,7 @@ _MANUFACTURER_ALIASES = {
     spelling.casefold(): canonical
     for canonical, spellings in {
         "aos": ("AOS", "Alpha & Omega Semiconductor (AOS)", "Alpha & Omega Semiconductor"),
+        "bourns": ("Bourns", "Bourns Inc."),
         "murata": ("Murata", "Murata Manufacturing Co., Ltd."),
         "yangjie": (
             "Yangjie",
@@ -338,9 +349,15 @@ _MANUFACTURER_ALIASES = {
         "huashuo": ("HUASHUO", "HUASHUO Semiconductor"),
         "formosa_ms": ("FMS", "Formosa MS"),
         "smc": ("SMC", "SMC Diode Solutions"),
-        "gcore": ("Gcore", "Yangzhou Gcore Semiconductor Co., Ltd."),
+        "gcore": (
+            "Gcore",
+            "Yangzhou Gcore Semiconductor Co., Ltd.",
+            "Yangzhou Gcore Semiconductor Co., Ltd. (扬州国芯半导体有限公司)",
+        ),
+        "hgsemi": ("HGSEMI", "HGSEMI (HuaGuan Semiconductor)"),
+        "umw": ("UMW", "UTD Semiconductor Co., Limited (UMW)"),
         "r_and_o": ("R+O", "Zhuhai Hongjiangcheng Technology Co., Ltd. (R+O; 宏嘉诚科技)"),
-        "texas_instruments": ("TI", "Texas Instruments"),
+        "texas_instruments": ("TI", "Texas Instruments", "TI(Texas Instruments)"),
         "stmicroelectronics": ("ST", "STMicroelectronics"),
         "onsemi": ("ON", "onsemi", "ON Semiconductor"),
         "diodes_inc": ("Diodes", "Diodes Incorporated"),
@@ -356,6 +373,8 @@ _PACKAGE_ALIASES = {
     for canonical, spellings in {
         "to252": ("TO-252", "TO-252 (DPAK)", "DPAK (TO-252)", "DPAK"),
         "to220": ("TO-220",),
+        "soic14": ("SOIC-14", "SOIC-14_L8.7-W3.9-P1.27-LS6.0-BL"),
+        "dip14": ("DIP-14", "DIP-14_L19.4-W6.4-P2.54-LS7.6-BL"),
         "soic8": ("SOP8 (D suffix)", "SOP-8", "SOP8", "SOIC-8", "SOIC 8"),
         "dip8": ("DIP-8", "DIP 8"),
         "sot23": ("SOT-23", "SOT 23"),
@@ -383,6 +402,14 @@ def _canonical_package(pkg):
 # The visually audited package record names both the order and its family.
 _ORDER_ALIASES = {
     ("murata", "dlw21sn900sq2l / dlw21sn series", "dlw21sn_2012"): "dlw21sn900sq2l",
+    ("hgsemi", "lm324/lm224", "dip14"): "lm324n",
+    ("onsemi", "lm324", "soic14"): "lm324dr2g",
+    ("texas_instruments", "opa320-q1, opa2320-q1", "vssop-8"): "opa2320aqdgkrq1",
+    ("texas_instruments", "opa376, opa2376, opa4376", "sot23-5"): "opa376aidbv",
+    ("umw", "opa2333/opa333", "sop-8 (opa2333)"): "opa2333aidr(umw)",
+    ("stmicroelectronics", "tl072, tl072a, tl072b", "soic8"): "tl072cdt",
+    ("stmicroelectronics", "tip41c / tip42c", "to220"): "tip42c",
+    ("vishay general semiconductor", "ss22, ss23, ss24, ss25, ss26", "smb (do-214aa)"): "ss26-e3/52t",
 }
 
 
@@ -819,7 +846,7 @@ def _merge(key, peers, quarantine, empty_sources):
     )
 
 
-def _unified(inputs, quarantine):
+def _unified(inputs, quarantine, metadata_rows=()):
     empty_sources = {}
     inputs = sorted(inputs, key=lambda item: item[3]["relpath"])
     _match_companions(inputs)
@@ -838,6 +865,17 @@ def _unified(inputs, quarantine):
         else:
             groups.setdefault(_group_key(b), []).append(b)
     _attach_sheets(groups, sheets)
+    verified_pdfs = {
+        (spec.pdf_provenance.source_path, spec.pdf_provenance.sha256)
+        for sheet in sheets
+        for spec in sheet.datasheets
+        if spec.verdict == Verdict.VERIFIED
+    }
+    for row in metadata_rows:
+        for citation in row.get("pinout_evidence", []):
+            source = citation["source_path"]
+            if source.endswith(".pdf") and (source, citation["sha256"]) not in verified_pdfs:
+                raise ValueError(f"Unverified pinout evidence: {source}")
     by_order = {}
     for kind, _, path, row in pending:
         if row.get("preserve_as_negative_control"):
@@ -888,6 +926,17 @@ def build_verified_parts_library(
         raise InfraViolation(InfraViolationCode.IV_OUTAGE, str(root))
     bundles = {}
     metadata = load_parts_metadata(pcb_data_dir, parts_metadata)
+    # Ordering symbols can corroborate the numbering of unnumbered banded parts.
+    # Check their exact archive bytes too, independently of the model manifest.
+    for override in metadata.values():
+        for citation in override.get("pinout_evidence", []):
+            source = citation["source_path"]
+            if source.startswith("boards/"):
+                archive = (root.parent / source).resolve()
+                if not archive.is_relative_to((root.parent / "boards").resolve()) or (
+                    hashlib.sha256(archive.read_bytes()).hexdigest() != citation["sha256"]
+                ):
+                    raise ValueError(f"Unverified ordering symbol: {source}")
     used = set()
     inputs = []
     for kind, field, path, row in _inputs(root):
@@ -903,7 +952,7 @@ def build_verified_parts_library(
             raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Invalid part_id {part_id}")
         inputs.append((kind, field, path, row))
     quarantine = []
-    for b in _unified(inputs, quarantine):
+    for b in _unified(inputs, quarantine, metadata.values()):
         if not re.fullmatch(r"[\w.+-]+", b.part_id) or b.part_id.casefold() in bundles:
             raise InfraViolation(
                 InfraViolationCode.IV_ACCOUNTING, f"Invalid or duplicate part_id {b.part_id}"

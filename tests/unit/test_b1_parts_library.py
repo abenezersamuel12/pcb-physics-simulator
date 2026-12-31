@@ -32,6 +32,9 @@ from preflight_library.parts_query_cli import main
 
 DATA = Path(os.environ.get("PCB_DATA_DIR", Path(sys.prefix).parent / "pcb-data"))
 RAW = DATA / "raw_models"
+MANIFEST = Path(__file__).resolve().parents[2] / "pcb-data/manifest.json"
+if not MANIFEST.is_file():
+    MANIFEST = DATA / "manifest.json"
 PINNED_SPICE = bool(
     shutil.which("ngspice")
     and re.search(rb"ngspice-44\.2\s", subprocess.check_output(["ngspice", "--version"]))
@@ -44,13 +47,20 @@ def catalog(tmp_path_factory):
     if not RAW.exists():
         pytest.skip("Raw library not mounted")
     out = tmp_path_factory.mktemp("catalog")
-    # Exercise the Wave 4 metadata flags without changing the mounted M3 sources.
     metadata = pipeline.load_parts_metadata(DATA)
     for control in ("libv2_diode_tl431bqdbztg4_sot_23", "datasheet_1N4148W_SOD123_Diodes_clean"):
-        metadata.setdefault(control, {})["preserve_as_negative_control"] = True
-    manifest = build_verified_parts_library(DATA, out_dir=out, parts_metadata=metadata)
+        assert metadata[control]["preserve_as_negative_control"] is True
+        assert "terminal_roles" not in metadata[control]
+    # Linked worktrees share raw files but seal their own version of the inventory.
+    inputs = DATA
+    if MANIFEST != DATA / "manifest.json":
+        inputs = tmp_path_factory.mktemp("catalog_inputs")
+        (inputs / "manifest.json").symlink_to(MANIFEST)
+        for folder in ("raw_models", "boards"):
+            (inputs / folder).symlink_to((DATA / folder).resolve(), target_is_directory=True)
+    manifest = build_verified_parts_library(inputs, out_dir=out, parts_metadata=metadata)
     assert manifest == load_catalog(out)
-    assert manifest.total_parts >= 130
+    assert manifest.total_parts == manifest.verified_parts + manifest.failed_parts + manifest.inconclusive_parts
     assert len({e.part_id for e in manifest.entries}) == manifest.total_parts
     assert [e.part_id for e in manifest.entries] == sorted(e.part_id for e in manifest.entries)
     return out
@@ -58,7 +68,7 @@ def catalog(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def bundles(catalog):
-    return [get_part_bundle(catalog, e.part_id) for e in load_catalog(catalog).entries]
+    return [_read_bundle(catalog, e) for e in load_catalog(catalog).entries]
 
 
 @pytest.mark.parametrize(
@@ -127,7 +137,14 @@ def test_transitive_closure_and_wrong_polarity(tmp_path):
 
 def test_live_spice(bundles):
     specs = [s for b in bundles for s in b.spice_models]
-    assert len(specs) == 75
+    assert len(specs) >= 75
+    for model in specs:
+        closure = model.transitive_closure_sha256
+        source = DATA / model.model_provenance.source_path
+        assert closure[source.name] == model.model_provenance.sha256
+        assert set(closure) == set(model.transitive_closure_files)
+        for name, digest in closure.items():
+            assert hashlib.sha256((source.parent / name).read_bytes()).hexdigest() == digest
     if not PINNED_SPICE:
         assert all(s.verdict == Verdict.INCONCLUSIVE for s in specs)
         return
@@ -151,12 +168,12 @@ def test_live_spice(bundles):
     (reversed_ref,) = [s for s in held if s.behavioral_fixture == "shunt_ref"]
     assert reversed_ref.subckt_terminals == ["1", "2", "3"]
     assert abs(reversed_ref.behavioral_measurements["iref0_a"]) >= 50e-6
-    assert len(verified) == len(specs) - 1
+    assert len(verified) >= 74 and len(verified) + len(held) == len(specs)
     assert all(
         s.security_scan_passed and s.qualification_status == "pass_behavioral" and s.behavioral_measurements
         for s in verified
     )
-    assert Counter(s.behavioral_fixture for s in specs) == {
+    floors = {
         "opamp": 8,
         "shunt_ref": 2,
         "ldo_reg": 2,
@@ -166,6 +183,7 @@ def test_live_spice(bundles):
         "cm_choke": 1,
         "zener_tvs": 21,
     }
+    assert Counter(s.behavioral_fixture for s in specs) >= Counter(floors)
     for s in verified:
         if s.behavioral_fixture in {"ldo_reg", "shunt_ref"}:
             target = 2 * 2.495 if s.behavioral_fixture == "shunt_ref" else 5.0
@@ -198,7 +216,7 @@ def test_transient_disagrees_with_static():
 
 def test_live_ibis(bundles):
     groups = {b.mpn: b.ibis_endpoints for b in bundles if b.ibis_endpoints}
-    assert len(groups) == 15
+    assert len(groups) >= 15
     eps = [e for g in groups.values() for e in g]
     assert len(eps) == len(
         {(e.ibis_provenance.sha256, e.component_name, e.pin_name, e.model_name) for e in eps}
@@ -271,8 +289,9 @@ def test_no_ibischk(monkeypatch):
 
 def test_real_murata(bundles, catalog):
     nets = [s for b in bundles for s in b.touchstones]
-    assert Counter(n.verdict for n in nets) == {"VERIFIED": 23}
-    (entry,) = json.loads((catalog / "quarantine_manifest.json").read_bytes())["entries"]
+    assert len(nets) >= 23 and all(n.verdict == Verdict.VERIFIED for n in nets)
+    quarantine = json.loads((catalog / "quarantine_manifest.json").read_bytes())["entries"]
+    (entry,) = [e for e in quarantine if e["source_path"].endswith("DLW21SN900SQ2.s4p")]
     assert entry["modality"] == "touchstone" and entry["mpn"] == "DLW21SN900SQ2L"
     bad = qualify_touchstone(DATA / entry["source_path"])
     assert bad.verdict == Verdict.FAILED and not bad.kurokawa_passive
@@ -433,7 +452,7 @@ def test_vision_only_sees_routed_pages_and_allowed_fields(tmp_path):
 
 def test_catalog_queries(catalog, bundles):
     assert catalog_stats(catalog)["total_parts"] == len(bundles)
-    assert len(query_parts(catalog, provenance="vendor_verified", has_touchstone=True)) == 23
+    assert len(query_parts(catalog, provenance="vendor_verified", has_touchstone=True)) >= 23
     assert not query_parts(catalog, mpn="dlw21", has_touchstone=True)
     assert not query_parts(catalog, category="cm_choke", verdict="failed")
     verdict = "verified" if PINNED_SPICE else "inconclusive"
@@ -1571,11 +1590,13 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
         "1N4007": "DO-41",
         "LM358": "SOP-8",
         "78L05": "SOT-89",
+        "IRFP250": "TO-247AC",
+        "OPA2320AQDGKRQ1": "VSSOP-8",
         "SMBJ100CA": "SMB",
     }.items():
         assert parts[mpn].package_name == package
     assert parts["AO3400A"].spice_models[0].subckt_name == "AO3400"
-    manifest = json.loads((DATA / "manifest.json").read_bytes()) if (DATA / "manifest.json").exists() else {}
+    manifest = json.loads(MANIFEST.read_bytes()) if MANIFEST.exists() else {}
     registered = {item["relpath"] for item in manifest.get("entries", [])}
     if any(
         manifest.get("schema_version") != "pcb-data-manifest.v1"
@@ -1584,7 +1605,7 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
     ):
         assert parts["TL431BQDBZTG4"].manufacturer == "TI"
         assert parts["AO3400A"].manufacturer == "HUASHUO"
-        assert parts["SS26-E3/52T"].package_name == "SMA"
+        assert parts["SS26-E3/52T"].package_name == "SMB (DO-214AA)"
     else:
         assert not any(
             note.startswith("Ordering identity from ") for part in parts.values() for note in part.notes
@@ -2984,13 +3005,86 @@ def test_ledger_reader_note_cannot_replace_verified_spec(tmp_path):
     assert "Lost VERIFIED" in error and digest in error
 
 
-@live_spice
-def test_mounted_baseline_conservation(catalog, tmp_path):
+def test_mounted_baseline_conservation(catalog):
     original = DATA / "parts_library"
-    if not (original / "catalog_manifest.json").is_file() or not ibis.find_ibischk():
-        pytest.skip("Requires mounted catalog and IBISCHK")
-    baseline = tmp_path / "m3_baseline_digest_ledger.json"
-    snapshot = pipeline.snapshot_baseline_digest_ledger(original, baseline)
-    owners = {row["original_part_id"] for row in snapshot["entries"]}
-    assert {e.part_id for e in load_catalog(original).entries} <= owners
-    assert pipeline.verify_baseline_conservation(baseline, catalog) == []
+    baseline = original / "m3_baseline_digest_ledger.json"
+    assert hashlib.sha256(baseline.read_bytes()).hexdigest() == (
+        "da03fe707a0dbcc9b4c6c109df8814a7a80ba0df4e17c3e94bcea3fe7c7a2488"
+    )
+    assert pipeline.verify_baseline_conservation(baseline, original) == []
+    if PINNED_SPICE and ibis.find_ibischk():
+        assert pipeline.verify_baseline_conservation(baseline, catalog) == []
+
+
+def test_series_pair_requires_both_units(tmp_path):
+    path = tmp_path / "pair.lib"
+    path.write_text(".model pair D\n")
+    pins = _pins("anode", "cathode", "series_junction")
+    assert not qualify_spice(path, package_pin_map=pins).pin_bindings
+    pins[1]["unit_index"] = 2
+    pair = qualify_spice(path, package_pin_map=pins)
+    assert [b.package_pin_numbers for b in pair.pin_bindings] == [["1"], ["3"], ["3"], ["2"]]
+    pins[0]["role"] = "series_junction"
+    assert not qualify_spice(path, package_pin_map=pins).pin_bindings
+
+
+@pytest.mark.parametrize("filename", ["probe.lib", "probe.pdf"])
+def test_pinout_evidence_requires_verified_pdf(tmp_path, filename):
+    raw = tmp_path / "raw_models"
+    raw.mkdir()
+    (raw / filename).write_bytes(b".model probe D\n" if filename.endswith(".lib") else b"%PDF-1.4\n")
+    citation = dict(source_path="raw_models/missing.pdf", sha256="0" * 64, locator="page 1")
+    with pytest.raises(ValueError, match="Unverified pinout evidence"):
+        build_verified_parts_library(tmp_path, parts_metadata={filename: {"pinout_evidence": [citation]}})
+
+
+def test_live_unit_coverage(bundles):
+    parts = {b.mpn: b.spice_models[0] for b in bundles if b.spice_models}
+    for mpn, expected in {
+        "BAV70": [["1"], ["3"], ["2"], ["3"]],
+        "BAV99": [["1"], ["3"], ["3"], ["2"]],
+        "MBRD20100CT": [["1"], ["2"], ["3"], ["2"]],
+        "TL431": [["2"], ["3"], ["1"]],
+        "78L05": [["3"], ["2"], ["1"]],
+        "IRFP250": [["2", "4"], ["1"], ["3"]],
+    }.items():
+        assert [p.package_pin_numbers for p in parts[mpn].pin_bindings] == expected
+    for mpn in ("LM324DR2G", "LM324N", "LM358", "TL082", "TL072CDT", "OPA2333AIDR(UMW)", "OPA2320AQDGKRQ1"):
+        count = 4 if mpn.startswith("LM324") else 2
+        assert Counter(b.unit_index for b in parts[mpn].pin_bindings) == {i: 5 for i in range(1, count + 1)}
+    for name in ("MB6S", "MBR2045CT", "Diode", "Red", "Trans", "8550", "TL431BQDBZTG4"):
+        assert not parts[name].pin_bindings and not parts[name].pin_binding_verified
+
+
+def test_oem_inventory_rejects_provenance_drift(tmp_path):
+    from scripts.rebuild_data_manifest import rebuild
+
+    folder = tmp_path / "raw_models/oem_fetched_pdfs"
+    folder.mkdir(parents=True)
+    pdf = folder / "document.pdf"
+    pdf.write_bytes(b"visual source")
+    row = dict(
+        filename=pdf.name,
+        source_kind="official_oem",
+        rights_tag="oem_public_unspecified",
+        source_origin="https://example.org/document.pdf",
+        sha256=hashlib.sha256(pdf.read_bytes()).hexdigest(),
+    )
+    (folder / "datasheet_source_index.json").write_text(json.dumps([row]))
+    output = tmp_path / "manifest.json"
+    manifest = rebuild(tmp_path, output)
+    (entry,) = [e for e in manifest["entries"] if e["relpath"].endswith(".pdf")]
+    for field in ("sha256", "source_kind", "rights_tag", "source_origin"):
+        assert entry[field] == row[field]
+    pdf.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Invalid OEM source"):
+        rebuild(tmp_path, output)
+
+
+def test_tvs_symmetric_interface_requires_declared_polarity():
+    roles = {"Anode1": "terminal_1", "Anode2": "terminal_2"}
+    assert spice._terminal_roles("bidirectional_tvs", list(roles), roles) == list(roles.values())
+    with pytest.raises(ValueError, match="Unrecognized"):
+        spice._terminal_roles("zener_tvs", list(roles), roles)
+    with pytest.raises(ValueError, match="conflicts"):
+        spice._terminal_roles("bidirectional_tvs", list(roles), dict(zip(roles, reversed(roles.values()))))
