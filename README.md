@@ -29,6 +29,7 @@ Given a canonical whole-number-nanometre **`BoardIR`** (compiled from `EasyEDA P
 | Path | Role |
 | --- | --- |
 | `LICENSE` | Binding Proprietary Evaluation-Only & Confidentiality License |
+| `DESIGN_DECISIONS_AND_EARNED_INSIGHTS.md` | Full lineage of what informed `ADR-001..011`, `H-01..H-12`, and every earned physical, numerical, and red-team insight |
 | `PRODUCT.md` | Locked product scope and solver stack contract |
 | `architecture/` | `macro_map.md` (6-subsystem DAG) and `assumptions.yaml` (falsifiable hypotheses `H-01..H-12`) |
 | `decisions/` | Architectural Decision Records (`ADR-001` through `ADR-011`) |
