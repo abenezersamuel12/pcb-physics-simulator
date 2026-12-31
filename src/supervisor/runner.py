@@ -174,11 +174,13 @@ def run_pipeline_stages(
             build_states(board, build, states, events)
         stage = "multiphysics"
         with measure(timings, stage):
-            fields, physics = solve_fields(
+            fields, physics, error = solve_fields(
                 board, canonical, build, states, config, extractor_mod, operating_mod, parts
             )
             if fields is not None:
-                reconcile_results(board, fields, physics, states, events, config)
+                reconcile_results(
+                    board, fields, physics, states, events, config, operating_failed=error is not None
+                )
     except (CandidateViolation, AssumptionViolation) as exc:
         error = exc
         check = {

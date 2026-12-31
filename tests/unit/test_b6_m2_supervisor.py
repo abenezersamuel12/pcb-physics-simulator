@@ -16,7 +16,7 @@ import pytest
 
 from operating_sim import simulator
 from schemas.board_ir import MAX_BOARD_IR_BYTES, dumps_canonical_board_ir, loads_strict_board_ir
-from schemas.coupled_state import PhysicsMetrics
+from schemas.coupled_state import OperatingPointResult, PhysicsMetric, PhysicsMetrics
 from schemas.errors import AssumptionViolation, FidelityMode, InfraViolation, SkipReason, Verdict
 from schemas.facts_bundle import dumps_canonical_facts_bundle, seal_facts_bundle
 from schemas.field_model import FieldModel
@@ -74,8 +74,8 @@ def run(data, *, transform=None, operate=None, config=None, severed=()):
         facts = extract_fixture(board, canonical, build, **kwargs).model_dump()
         if board.contract.thermal:
             facts["thermal_field"] = dict(
-                study_id="t",
-                observable_key="thermal:t",
+                study_id=board.contract.thermal.study_id,
+                observable_key="thermal:" + board.contract.thermal.study_id,
                 solver_backend="fixture",
                 verdict="VERIFIED",
                 ambient_temp_k=298.15,
@@ -1650,3 +1650,117 @@ def test_colima_catalog_only_no_data(tmp_path):
         with snapshot_for(cache, mount) as path:
             assert {p.name for p in path.iterdir()} == {"catalog", ".verified"}
             assert json.loads((path / ".verified").read_text())["file_count"] == 2
+
+
+@pytest.mark.parametrize("iteration", [1, 2])
+def test_b5_fault_keeps_latest_qualified_fields(iteration):
+    error = AssumptionViolation("H-11", "Missing junction rating")
+
+    def extract(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        facts["thermal_field"]["max_board_temp_k"] = 306.0 if state else 305.0
+
+    def step(*args, **kwargs):
+        if iteration == 1 or kwargs["prior_state"]:
+            raise error
+        return simulator.simulate_operating_point(*args, **kwargs)
+
+    b = run(study(mixed=True), transform=extract, operate=step, config=ROI)
+    assert b.overall_verdict == Verdict.FAILED and not b.infra_events
+    assert b.assumption_violations == [error.to_dict()]
+    assert b.field_model.thermal_field.max_board_temp_k == 304.0 + iteration
+    assert b.physics_metrics is None
+    assert SkipReason.SCHEMA_INVALID not in b.accounting.skip_reasons.values()
+    assert {"si:s", "rf:r"} <= set(b.accounting.verified_ids)
+    assert set(b.accounting.held_ids) == {"dc:V_OUT+", "dc:V_OUT-", "pi:p", "thermal:t"}
+    for m in b.metrics:
+        assert m.verdict == (Verdict.VERIFIED if m.domain in ("si", "rf") else Verdict.INCONCLUSIVE)
+
+
+def test_b5_fault_still_checks_field_accounting():
+    def extract(facts, state, modes):
+        mixed_fields(facts, state, modes)
+        facts["si_lines"][0]["z0_error_bounds"] = None
+
+    def step(*args, **kwargs):
+        raise AssumptionViolation("H-11", "Missing junction rating")
+
+    b = run(study(mixed=True), transform=extract, operate=step, config=ROI)
+    assert [e.code for e in b.infra_events] == ["IV-ACCOUNTING"]
+    assert b.accounting.skip_reasons["si:s"] == SkipReason.SCHEMA_INVALID
+    assert "rf:r" in b.accounting.verified_ids
+
+
+@pytest.mark.parametrize("coupled", [True, False])
+def test_thermal_cap_holds_only_coupled_dc(coupled):
+    def cap(facts, state, modes):
+        facts["thermal_field"].update(verdict="SKIPPED", skip_reason="COMPLEXITY_CAP_EXCEEDED")
+
+    data = study()
+    data["contract"]["thermal"]["couple_dc_joule_heat"] = coupled
+    b = run(data, transform=cap)
+    assert b.accounting.skip_reasons["thermal:t"] == SkipReason.COMPLEXITY_CAP_EXCEEDED
+    assert {"dc:V_OUT+", "dc:V_OUT-"} <= set(
+        b.accounting.held_ids if coupled else b.accounting.verified_ids
+    )
+
+
+@pytest.mark.parametrize("rated", [False, True])
+def test_unrated_heat_holds_study_but_preserves_converged_devices(rated):
+    def step(*args, **kwargs):
+        p = simulator.simulate_operating_point(*args, **kwargs)
+        pad = PhysicsMetric(
+            key="thermal:L1:pad_temp", domain="thermal", value=303.0, unit="K",
+            verdict="VERIFIED", method="pad", error_bounds=bounds("K"),
+        )
+        missing = PhysicsMetric(
+            key="thermal:R9:tj", domain="thermal", unit="K", method="junction",
+            verdict="INCONCLUSIVE", skip_reason=SkipReason.MISSING_THERMAL_EVIDENCE,
+        )
+        return p.model_copy(update=dict(unverified_thermal_refdes=["R9"], metrics=[*p.metrics, pad, missing]))
+
+    data = study(active=rated)
+    data["contract"]["thermal"]["study_id"] = "board_thermal"
+    b = run(data, operate=step)
+    assert b.physics_metrics.final_coupled_state.converged
+    assert len(b.physics_metrics.device_thermals) == int(rated)
+    assert b.overall_verdict == Verdict.INCONCLUSIVE
+    assert b.accounting.held_ids == ["thermal:board_thermal"]
+    assert {"dc:V_OUT+", "dc:V_OUT-"} <= set(b.accounting.verified_ids)
+    metrics = {m.key: m for m in b.metrics}
+    assert metrics["thermal:board_thermal"].verdict == Verdict.INCONCLUSIVE
+    missing = metrics["thermal:R9:tj"]
+    assert missing.verdict == Verdict.INCONCLUSIVE and missing.value is None
+    assert missing.skip_reason == SkipReason.MISSING_THERMAL_EVIDENCE
+    for key in ["thermal:L1:pad_temp"] + (["thermal:J1:tj"] if rated else []):
+        assert metrics[key].verdict == Verdict.VERIFIED and metrics[key].error_bounds
+
+
+@pytest.mark.parametrize(
+    "key, reason, expected",
+    [
+        ("spice:Q1", SkipReason.NOT_APPLICABLE_UNSTIMULATED, Verdict.VERIFIED),
+        ("op:Q1", SkipReason.CIRCUIT_BINDING_UNAVAILABLE, Verdict.INCONCLUSIVE),
+        ("ibis:Q1", SkipReason.CIRCUIT_BINDING_UNAVAILABLE, Verdict.INCONCLUSIVE),
+        ("thermal:R9:tj", SkipReason.MISSING_THERMAL_EVIDENCE, Verdict.INCONCLUSIVE),
+    ],
+)
+def test_auxiliary_sealing(key, reason, expected):
+    status = Verdict.SKIPPED if expected == Verdict.VERIFIED else Verdict.INCONCLUSIVE
+    metric = PhysicsMetric(
+        key=key, domain="thermal" if key.startswith("thermal:") else "dc",
+        unit="K" if key.startswith("thermal:") else "V", method="fixture",
+        verdict=status, skip_reason=reason,
+    )
+
+    def step(*args, **kwargs):
+        p = simulator.simulate_operating_point(*args, **kwargs)
+        cases = list(p.operating_points)
+        if key.startswith("spice:") or key.startswith("op:"):
+            cases.append(OperatingPointResult(case_id=key, verdict=status, skip_reason=reason))
+        return p.model_copy(update=dict(operating_points=cases, metrics=[*p.metrics, metric]))
+
+    b = run(study(), operate=step)
+    assert b.physics_metrics.overall_verdict == Verdict.VERIFIED
+    assert not b.accounting.held_ids and b.overall_verdict == expected
+    assert metric in b.metrics
