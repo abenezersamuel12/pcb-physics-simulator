@@ -1,4 +1,4 @@
-# `blank-slate-pcb-simulator`
+# PCB Physics Simulator
 
 > [!CAUTION]
 > **PROPRIETARY & CONFIDENTIAL — STRICT EVALUATION-ONLY ACCESS ([LICENSE](LICENSE))**
@@ -15,7 +15,7 @@
 
 ## Overview
 
-`blank-slate-pcb-simulator` is a pure, stateless, deterministic PCB multiphysics verifier and pre-flight board/component pipeline running inside isolated `--network none` containers.
+**PCB Physics Simulator** is a pure, stateless, deterministic PCB multiphysics verifier and pre-flight board/component pipeline running inside isolated `--network none` containers.
 
 Given a canonical whole-number-nanometre **`BoardIR`** (compiled from `EasyEDA Pro` or `KiCad / Gerber X2` + an explicit `operating_contract.v1` sidecar) and SHA-256-verified **`PartBundle`** models, it produces sealed **`FactsBundle`** measurements with explicit numerical, model, dimensional, and input uncertainty decomposition (`ErrorDecomposition`) across:
 
