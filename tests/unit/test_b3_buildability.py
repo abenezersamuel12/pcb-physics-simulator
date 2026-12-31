@@ -2805,3 +2805,110 @@ def test_two_barriers_use_independent_degrees_in_either_order():
         by_id = {m.barrier_id: m for m in measurements}
         assert by_id[1].slot_grooves_effective == [1]
         assert by_id[2].slot_grooves_rejected_narrow == [1]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dense_contacts_match_exhaustive_floating_paths(reverse):
+    """Independent enumeration, including two floating islands and a zero-cost leg."""
+    from itertools import pairwise, permutations
+    from buildability.insulation_25d import _routes
+
+    solid = box(-10 * MM, -10 * MM, 10 * MM, 10 * MM)
+    banks = [
+        [box(x * MM, k * 50000, (x + width) * MM, k * 50000 + 20000) for k in range(24)]
+        for x, width in [(-6, 1), (5, 1), (-4, 3), (-1, 4)]
+    ]
+    contacts = [(i, 0, part) for i, parts in enumerate(banks) for part in parts]
+    # Opposite-face decoys cannot improve a path shorter than the board thickness.
+    contacts += [(0, 5 * MM, box(0, 0, 10, 10)), (1, 5 * MM, box(7 * MM, 0, 8 * MM, MM))]
+    if reverse:
+        contacts.reverse()
+
+    def gap(i, j):
+        return min(a.distance(b) for a in banks[i] for b in banks[j])
+
+    expected = min(
+        sum(gap(i, j) for i, j in pairwise((0, *via, 1)))
+        for n in range(3)
+        for via in permutations([2, 3], n)
+    )
+    assert expected == 3 * MM
+    assert _routes(solid, solid, contacts, 5 * MM, 4) == (expected, expected, True)
+
+
+def test_dense_wrap_streams_rays_and_never_allocates_pair_table(monkeypatch):
+    import numpy as np
+    import shapely as sh
+    from buildability.insulation_25d import _BATCH, _routes
+
+    solid = box(-10 * MM, -10 * MM, 10 * MM, 10 * MM)
+    # More segments on a single pad than fit in a batch. The right lip is 1 mm away.
+    pad = Polygon([(9 * MM, y) for y in range(-3000, 3001)] + [(8 * MM, 3000), (8 * MM, -3000)])
+    shortest, full = sh.shortest_line, np.full
+    sizes = []
+
+    def bounded(a, b, **kwargs):
+        sizes.append(np.broadcast(a, b).size)
+        assert sizes[-1] <= _BATCH
+        return shortest(a, b, **kwargs)
+
+    def no_square(shape, *args, **kwargs):
+        assert not (isinstance(shape, tuple) and len(shape) == 2 and shape[0] == shape[1] > 1)
+        return full(shape, *args, **kwargs)
+
+    monkeypatch.setattr(sh, "shortest_line", bounded)
+    monkeypatch.setattr(np, "full", no_square)
+    monkeypatch.setattr(np, "triu_indices", lambda *_: pytest.fail("dense triangle"))
+    contacts = [(0, 0, pad), (1, 1530000, box(8 * MM, -100, 9 * MM, 100))]
+    assert _routes(solid, solid, contacts, 1530000, 2) == (3530000, 3530000, False)
+    assert sum(sizes) > _BATCH
+
+
+def test_nested_contacts_keep_point_and_interior_overlap():
+    from shapely import GeometryCollection, MultiLineString
+    from buildability.insulation_25d import _routes
+
+    solid = box(0, 0, 10 * MM, 10 * MM)
+    left = GeometryCollection([
+        MultiLineString([[(0, 0), (0, MM)], [(0, 2 * MM), (0, 3 * MM)]]),
+        GeometryCollection([Point(0, 6 * MM)]),
+    ])
+    right = box(MM, 6 * MM, 2 * MM, 7 * MM)
+    assert _routes(solid, solid, [(0, 0, left), (1, 0, right)], MM, 2) == (MM, MM, False)
+    # Distance between nested areas is zero despite their disjoint boundaries.
+    inner = right.buffer(-100)
+    assert _routes(solid, solid, [(0, 0, inner), (1, 0, right)], MM, 2) == (0, 0, False)
+
+
+def test_dense_blocked_nearest_uses_other_visible_contacts():
+    from buildability.insulation_25d import _routes
+
+    solid = box(-10 * MM, -10 * MM, 10 * MM, 10 * MM) - box(-MM, -4 * MM, MM, 4 * MM)
+    a = box(-2 * MM, -MM, -1500000, MM)
+    b = box(1500000, -MM, 2 * MM, MM)
+    far = Point(-8 * MM, 0).buffer(500000, quad_segs=1100)
+    c, d = box(-3 * MM, 6 * MM, -2 * MM, 7 * MM), box(2 * MM, 6 * MM, 3 * MM, 7 * MM)
+    contacts = [(0, 0, a), (0, 0, c), (1, 0, b), (1, 0, d), (0, 0, far)]
+    assert _routes(solid, solid, contacts, 1530000, 2) == (a.distance(b), c.distance(d), False)
+
+
+def test_invalid_insulation_copper_rejected_before_nearest_query():
+    b = board()
+    b.voltage_domains.galvanic_barriers.append(barrier())
+    bow = Polygon([(0, 0), (3, 2), (0, 2), (2, 0)])
+    with pytest.raises(AssumptionViolation, match="Invalid copper"):
+        check_insulation(b, canonical(b, [(1, 1, bow), GAP[1]]))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_plated_chain_preserves_both_zero_cost_crossings(reverse):
+    slots = [box(-2, -3, -1, 3), box(1, -3, 2, 3)]
+    if reverse:
+        slots.reverse()
+    # Two 0.25 mm access gaps plus the 2 mm strip between plated walls.
+    left, right = box(-3, -1, -2.25, 1), box(2.25, -1, 3, 1)
+    buried = safety([(4, 1, left), (5, 2, right)], slots, plated=True, stackup=FOUR)
+    assert buried.measured_dti_nm == 2500000
+    exposed = safety([(1, 1, left), (3, 2, right)], slots, plated=True)
+    assert exposed.floating_metal_bridged
+    assert exposed.measured_air_clearance_nm == exposed.measured_creepage_25d_nm == 2500000
