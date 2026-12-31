@@ -1185,3 +1185,139 @@ def test_conjugate_undershoot_bound_and_rejection(monkeypatch):
     temp[0] = 297.14
     with pytest.raises(AssumptionViolation, match="undershoot"):
         el.extract_thermal_elmer_3d(b, c)
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_slot_axial_conductance_and_dc_heat(filled):
+    b, c = case(cold(), via=filled, power=0, pads=())
+    outline = [pt(x, y) for x, y in [(3.5, 5), (4, 4.5), (7.5, 4.5), (7.5, 6), (7, 6.5), (3.5, 6.5)]]
+    b.drills[0] = b.drills[0].model_copy(
+        update=dict(kind="slot_pth", center=pt(5.5, 5.5), slot_outline=outline, drill_diameter_nm=2 * MM)
+    )
+    # The DC barrel centre coincides with a 1 mm sheet-bin centre in the bore.
+    cells = [heat(5.5, 5.5)]
+    d = th._domain(b, c, spatial_joule_heat_map=cells)
+    outer = sh.Polygon(list(map(th._xy, outline)))
+    bore = sh.Polygon() if filled else outer.buffer(-0.025, join_style="round")
+    assert all(sh.equals(d.bores[k], bore) for k in range(3))
+    net = th._network(d)
+    n = len(net.area)
+    wall = (outer.area - bore.area) * 1e-6
+    background = (100 - outer.area) * 1e-6 / (0.0005 / th.Z + 0.0000175 / th.CU)
+    for z in (0, 1):
+        g = -net.matrix[z * n : (z + 1) * n, (z + 1) * n : (z + 2) * n].sum()
+        assert g - background == pytest.approx(th.CU * wall / 0.0005175, rel=1e-11)
+    assert net.face_area[1].sum() == pytest.approx((100 - bore.area) * 1e-6, rel=1e-12)
+    assert np.any(net.volume == 0) == (not filled)
+    assert not np.any(net.source[net.volume == 0])
+    assert sum(net.source[-n:]) == pytest.approx(0.01)
+    result = th.extract_thermal_2d(b, c, spatial_joule_heat_map=cells)
+    assert result.energy_balance_residual <= 1e-6
+
+
+def test_invalid_and_clipped_slots():
+    b, c = case(cold(), via=False)
+    for points in ([], rect(4, 4, 11, 5).exterior, rect(4, 4, 6, 4.01).exterior):
+        b.drills[0] = b.drills[0].model_copy(update=dict(kind="slot_pth", slot_outline=points))
+        with pytest.raises(AssumptionViolation, match="slot|Clipped barrel|Slot"):
+            th._domain(b, c)
+
+
+def test_routed_grid_projects_only_normals_and_preserves_anchors():
+    # Two narrow strips. The short end caps do not warrant grid lines.
+    d = th._domain(*case(cold(), pads=((4, 4, 4.002, 5),)))
+    d.layers[-1].metal = sh.union_all([sh.box(4.72, 3.135, 4.83, 5.911), sh.box(2.138, 5.34, 4.29, 5.45)])
+    x, y, _ = th._grid(d, True)
+    assert {4.72, 4.83, 4, 4.002} <= set(x)
+    assert {5.34, 5.45} <= set(y)
+    assert not {2.138, 4.29}.intersection(x)
+    assert not {3.135, 5.911}.intersection(y)
+    # Staggered layers put many different parallel edges 1 um apart.
+    for layer, offset in zip(d.layers, (0, 0.001, 0.002)):
+        layer.metal = sh.union_all(
+            [sh.box(v + offset, 0, v + offset + 0.1, 10) for v in np.arange(0.1, 10, 0.2)]
+        )
+    coarse, fine = (th._grid(d, flag)[0] for flag in (False, True))
+    assert len(coarse) < len(fine) < 30
+    for axis in (coarse, fine):
+        assert {4, 4.002} <= set(axis)
+        assert np.diff(axis)[axis[:-1] != 4].min() >= 0.25 - 1e-12
+
+
+def test_sealed_schur_matches_direct_lu(monkeypatch):
+    from time import perf_counter
+    from scipy.sparse.linalg import splu
+
+    d = th._domain(*cavity())
+    m = th._network(d)
+    sizes = []
+    factor = th._factor
+
+    def record(a):
+        sizes.append(a.shape[0])
+        return factor(a)
+
+    monkeypatch.setattr(th, "_factor", record)
+    start = perf_counter()
+    schur = th._coupled(d, m)
+    assert perf_counter() - start < 5
+    assert set(sizes) == {len(m.source) + 2 * len(m.area)}
+    assert th._balance(d.power, schur[2], schur[3]) <= 1e-6
+
+    def direct(matrix, rhs, free, box_start):
+        return splu(matrix[free][:, free]).solve(rhs[free])
+
+    monkeypatch.setattr(th, "_solve_free", direct)
+    reference = th._coupled(d, m)
+    for index in (0, 1, 4):
+        np.testing.assert_allclose(schur[index], reference[index], rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("fixed", [[], [3], [4], [3, 4]])
+def test_schur_fixed_nodes(fixed):
+    matrix = th.sparse.csc_matrix(
+        [
+            [5, -1, 0, -1, -1],
+            [-1, 5, -1, -1, -1],
+            [0, -1, 5, -1, -1],
+            [-1, -1, -1, 6, -1],
+            [-1, -1, -1, -1, 6],
+        ],
+        dtype=float,
+    )
+    rhs = np.arange(5, dtype=float)
+    free = np.ones(5, bool)
+    free[[1, *fixed]] = False
+    expected = th._factor(matrix[free][:, free]).solve(rhs[free])
+    np.testing.assert_allclose(th._solve_free(matrix, rhs, free, 3), expected, rtol=1e-12, atol=0)
+
+
+def test_multigrid_on_stiff_conductance_chain():
+    # Alternating slivers, isolated bore placeholders and a known temperature field.
+    n = 50000
+    g = np.resize([1.0, 1e3, 1.0, 0.0, 0.0], n - 1)
+    matrix = th.sparse.diags([-g, np.r_[0, g] + np.r_[g, 0] + 0.1, -g], [-1, 0, 1], format="csr")
+    expected = np.linspace(1, 2, n)
+    pre = th.LinearOperator(matrix.shape, matvec=th._v_cycle(matrix), dtype=float)
+    actual, info = th.cg(matrix, matrix @ expected, M=pre, rtol=1e-10, maxiter=100)
+    assert info == 0
+    np.testing.assert_allclose(actual, expected, rtol=1e-8)
+
+
+def test_tiled_copper_preserves_coverage_and_face_apertures():
+    x = np.linspace(0, 10, 101)
+    iy, ix = np.indices((100, 100)).reshape(2, -1)
+    metal = sh.Point(5, 5).buffer(4.27, quad_segs=256)
+    pieces = th._local_copper(metal, x, x, ix, iy)
+    cells = sh.box(x[ix], x[iy], x[ix + 1], x[iy + 1])
+    area = sh.area(cells) * 1e-6
+    np.testing.assert_allclose(
+        th._coverage(pieces, cells, area), th._coverage(metal, cells, area), atol=1e-12
+    )
+    boundary = (ix % 16 == 15) & (ix < 99)
+    edges = sh.linestrings(np.stack([np.c_[x[ix + 1], x[iy]], np.c_[x[ix + 1], x[iy + 1]]], axis=1)[boundary])
+    np.testing.assert_allclose(
+        sh.length(sh.intersection(pieces[boundary], edges)),
+        sh.length(sh.intersection(metal, edges)),
+        atol=1e-12,
+    )

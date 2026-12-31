@@ -14,7 +14,7 @@ import math
 import numpy as np
 from scipy import sparse
 from scipy.integrate import BDF, solve_ivp
-from scipy.sparse.linalg import cg, splu
+from scipy.sparse.linalg import LinearOperator, cg, splu
 import shapely as sh
 from shapely.affinity import scale
 
@@ -88,14 +88,29 @@ class Layer:
 @dataclass
 class Barrel:
     point: sh.Point
-    outer: float
-    inner: float
+    radius: float | None
+    inner: float | None
     first: int
     last: int
+    outer_poly: sh.Geometry
+    inner_poly: sh.Geometry
+
+    @property
+    def outer(self):
+        # The separate Elmer mesher still extrudes cylindrical liners only.
+        _require(self.radius is not None, "3D cylindrical liner cannot represent a plated slot")
+        return self.radius
+
+    @property
+    def snapped_centroid(self):
+        centre = self.outer_poly.centroid
+        return round(centre.x, 6), round(centre.y, 6)
 
     @property
     def area(self):
-        return math.pi * (self.outer**2 - self.inner**2)
+        if self.radius is None:
+            return self.outer_poly.difference(self.inner_poly).area
+        return math.pi * (self.radius**2 - self.inner**2)
 
 
 @dataclass
@@ -135,12 +150,18 @@ class Domain:
     exclusions: list[str]
     outer: sh.Geometry
     packages: list[Package]
+    pad_anchors: tuple[set, set]
 
     def barrel_cells(self):
         # B4 DC exports via I²R at the drill centre on each end layer.
-        return {
-            (k, v.point.x, v.point.y): i for i, v in enumerate(self.vias) for k in range(v.first, v.last + 1)
-        }
+        cells = {}
+        for i, v in enumerate(self.vias):
+            for k in range(v.first, v.last + 1):
+                cells[k, v.point.x, v.point.y] = i
+                if v.radius is None:
+                    # Slot centroids can differ from the declared drill origin.
+                    cells.setdefault((k, *v.snapped_centroid), i)
+        return cells
 
     @property
     def ambient(self):
@@ -166,6 +187,24 @@ class Domain:
             )
             * 1e-6
         )
+
+
+def _rounded_land_anchors(pad, metal, anchors):
+    """Resolve the corner centres of exposed rounded lands on powered packages."""
+    radius = pad.corner_radius_nm
+    if radius is None:
+        radius = min(pad.width_nm, pad.height_nm) / 4
+    bounds = _pad(pad).bounds
+    for axis in (0, 1):
+        lo, hi = bounds[axis::2]
+        a, b = lo + radius / MM, hi - radius / MM
+        if b - a < 1:
+            continue
+        for edge in bounds[1 - axis :: 2]:
+            line = sh.LineString([(a, edge), (b, edge)] if not axis else [(edge, a), (edge, b)])
+            if metal.boundary.intersection(line).length >= 1:
+                anchors[axis].update((round(a, 6), round(b, 6)))
+                break
 
 
 def _domain(
@@ -245,19 +284,36 @@ def _domain(
     vias = []
     for _, v in sorted(drills.items()):
         pt = sh.Point(_xy(v.center))
-        r = v.drill_diameter_nm / (2 * MM)
-        if not outline.intersects(pt.buffer(r)):
-            continue
         kind = getattr(v, "kind", "via")
         if kind in ("npth", "slot_npth"):
             continue
-        _require(kind != "slot_pth", "Plated slot barrel is not cylindrical")
-        _require(outline.covers(pt.buffer(r)), f"Clipped barrel {v.drill_id}")
         plating = fab.via_plating_thickness_nm or v.plating_thickness_nm or board.stackup.plating_thickness_nm
-        inner = 0 if filled.get(getattr(v, "via_template_id", None)) else r - plating / MM
-        _require(inner >= 0, "Via plating exceeds radius")
+        solid = filled.get(getattr(v, "via_template_id", None))
+        if kind == "slot_pth":
+            _require(len(v.slot_outline) >= 3, f"Missing slot outline {v.drill_id}")
+            outer = sh.Polygon(list(map(_xy, v.slot_outline)))
+            _require(outer.is_valid and outer.area > 0, f"Invalid slot outline {v.drill_id}")
+            if crop_box and not outline.intersects(outer):
+                continue
+            _require(outline.covers(outer), f"Clipped barrel {v.drill_id}")
+            _require(plating > 0, f"Invalid slot plating {v.drill_id}")
+            bore = sh.Polygon() if solid else outer.buffer(-plating / MM, join_style="round")
+            _require(solid or bore.area > 0, f"Slot plating closes bore {v.drill_id}")
+            ring = outer.difference(bore)
+            _require(ring.is_valid and ring.area > 0, f"Invalid slot wall {v.drill_id}")
+            r = inner = None
+        else:
+            r = v.drill_diameter_nm / (2 * MM)
+            if not outline.intersects(pt.buffer(r)):
+                continue
+            _require(outline.covers(pt.buffer(r)), f"Clipped barrel {v.drill_id}")
+            inner = 0 if solid else r - plating / MM
+            _require(inner >= 0, "Via plating exceeds radius")
+            # Match B2's 48-gon for contacts, independently of integration resolution.
+            outer = pt.buffer(r, quad_segs=12)
+            bore = pt.buffer(inner, quad_segs=12)
         first, last = sorted([index[v.start_layer_id], index[v.end_layer_id]])
-        vias.append(Barrel(pt, r, inner, first, last))
+        vias.append(Barrel(pt, r, inner, first, last, outer, bore))
 
     # Remove physical bores from the contact area even for pre-drill sheets.
     # A filled via restores the copper disc in post-drill geometry.
@@ -267,11 +323,9 @@ def _domain(
         if relevant:
             if layer.lid in copper_ids:
                 # Match B2's 48-gon at integer nm even for post-drill-only inputs.
-                walls = sh.union_all(
-                    [sh.set_precision(v.point.buffer(v.outer, quad_segs=12), 1e-6) for v in relevant]
-                )
+                walls = sh.union_all([sh.set_precision(v.outer_poly, 1e-6) for v in relevant])
                 layer.metal = sh.union(layer.metal, walls, grid_size=1e-6).intersection(outline)
-            holes = sh.union_all([v.point.buffer(v.inner, quad_segs=12) for v in relevant if v.inner])
+            holes = sh.union_all([v.inner_poly for v in relevant if not v.inner_poly.is_empty])
             sh.prepare(holes)
             bores[k] = holes
     resolved = {(p.component_id, p.pad_id): _poly(p.polygon) for p in canonical.topology.resolved_terminals}
@@ -289,6 +343,7 @@ def _domain(
         i for row in board.preflight_audit if row.code == "COURTYARD_FALLBACK" for i in row.affected_ids
     }
     contacts = []
+    pad_anchors = (set(), set())
     openings = [[], []]
     contract = board.contract.thermal
     for c in sorted(board.components, key=lambda c: c.component_id):
@@ -304,6 +359,8 @@ def _domain(
         patches = []
         outside = 0
         for p in sorted(c.pads, key=lambda p: p.pad_id):
+            if power and p.shape == "roundrect" and p.rotation_mdeg % 90000 == 0:
+                _rounded_land_anchors(p, face.metal, pad_anchors)
             if p not in group and not c.has_soldermask_opening:
                 continue
             shape = resolved.get((cid, p.pad_id))
@@ -379,6 +436,7 @@ def _domain(
     drill_centres = {
         _xy(v.center) for v in drills.values() if getattr(v, "kind", "via") not in ("npth", "slot_npth")
     }
+    drill_centres.update(v.snapped_centroid for v in vias if v.radius is None)
     excluded_heat = []
     for j in spatial_joule_heat_map or ():
         _require(j.layer_id in index, "Unknown Joule layer")
@@ -422,10 +480,11 @@ def _domain(
         exclusions,
         sh.LineString(list(map(_xy, [*o.outer_ring, o.outer_ring[0]]))).intersection(outline),
         packages,
+        pad_anchors,
     )
 
 
-def _axis(lo, hi, regions, features, fine):
+def _axis(lo, hi, regions, features, fine, copper=(), dense=False):
     # Merge projected hot intervals before subdividing. Preserve contact edges.
     # Snap derived polygon boundaries back to the nm lattice.
     edges = sorted(
@@ -442,6 +501,21 @@ def _axis(lo, hi, regions, features, fine):
         if v - merged[-1] >= 0.001 and hi - v >= 0.001:
             merged.append(v)
     merged.append(hi)
+    # Copper is optional refinement. Never displace an anchor or introduce
+    # a sliver next to one. A sparse set of pour boundaries can resolve
+    # 10 um gaps without multiplying the grid across a routed board.
+    spacing = (0.25 if fine else 0.5) if dense else 0.01
+    extra = []
+    j = 1
+    for v in sorted(copper):
+        if not lo < v < hi:
+            continue
+        while merged[j] < v:
+            j += 1
+        left = max(merged[j - 1], extra[-1] if extra else lo)
+        if min(v - left, merged[j] - v) >= spacing - 1e-12:
+            extra.append(v)
+    merged = sorted(merged + extra)
     result = [lo]
     for a, b in zip(merged, merged[1:]):
         hot = any(left < (a + b) / 2 < right for left, right in regions)
@@ -459,22 +533,45 @@ def _grid(d, fine):
     features = [c.shape.bounds for c in d.contacts if c.watts]
     for v in d.vias:
         if territory.covers(v.point):
-            features.append(v.point.buffer(v.outer).bounds)
+            features.append(v.outer_poly.bounds)
             features.append(v.point.bounds)
-    # Keep long axial copper edges on cell boundaries even for sub-grid gaps.
-    for layer in d.layers:
+    # Each segment constrains only its constant (normal) coordinate.
+    # Include short necks meeting a heated land, even on a wider pour.
+    contacts = {
+        (len(d.layers) - 1) * side: sh.union_all([c.shape for c in d.contacts if c.watts and c.side == side])
+        for side in (0, 1)
+    }
+    sh.prepare(territory)
+    copper = [set(), set()]
+    local = [set(), set()]
+    for z, layer in enumerate(d.layers):
         for part in sh.get_parts(layer.metal):
-            if part.geom_type == "Polygon":
-                for ring in (part.exterior, *part.interiors):
-                    xy = sh.get_coordinates(ring)
-                    for (x, y), (u, v) in zip(xy, xy[1:]):
-                        if (x == u or y == v) and max(abs(u - x), abs(v - y)) >= 1:
-                            features.append((x, y, u, v))
+            if part.geom_type != "Polygon":
+                continue
+            for ring in (part.exterior, *part.interiors):
+                xy = sh.get_coordinates(ring)
+                delta = np.abs(np.diff(xy, axis=0))
+                for i in (0, 1):
+                    ids = np.flatnonzero((delta[:, i] == 0) & (delta[:, 1 - i] >= 0.25))
+                    if not len(ids):
+                        continue
+                    lines = sh.linestrings(np.stack([xy[ids], xy[ids + 1]], axis=1))
+                    keep = delta[ids, 1 - i] >= 1
+                    if z in contacts:
+                        keep |= sh.dwithin(contacts[z], lines, 1e-6)
+                    coords = np.round(xy[ids[keep], i], 6)
+                    copper[i].update(coords)
+                    local[i].update(coords[sh.intersects(territory, lines[keep])])
+    # If projected boundaries alone exceed one per mm, use only actual
+    # intersections with hot territory. Coverage still integrates all copper.
+    dense = any(len(copper[i]) > d.outline.bounds[i + 2] - d.outline.bounds[i] for i in (0, 1))
     axes = []
     for i in (0, 1):
         lo, hi = d.outline.bounds[i::2]
         intervals = [h.bounds[i::2] for h in sh.get_parts(territory)]
-        axes.append(_axis(lo, hi, intervals, [p[j] for p in features for j in (i, i + 2)], fine))
+        anchors = [v for p in features for v in p[i::2]]
+        projections = (local[i] if dense else copper[i]) | d.pad_anchors[i]
+        axes.append(_axis(lo, hi, intervals, anchors, fine, projections, dense))
     x, y = axes
     n = (len(x) - 1) * (len(y) - 1) * len(d.layers)
     if n > 4_000_000:
@@ -539,12 +636,35 @@ def _sheet_weights(d, tree, z, x, y, solid):
     return idx[pos], areas[pos] / areas[pos].sum()
 
 
+def _local_copper(metal, x, y, ix, iy):
+    """Limit polygon overlays to tiles, with a halo covering both adjacent cells."""
+    if len(ix) < 10_000 or sh.get_num_coordinates(metal) < 1000:
+        return np.broadcast_to(metal, ix.shape)
+    stride = 16
+    tiles = []
+    for j in range(0, len(y) - 1, stride):
+        for i in range(0, len(x) - 1, stride):
+            # Clip strictly beyond the geometry queried, including at the board edge.
+            piece = sh.clip_by_rect(
+                metal,
+                x[i] - 0.001,
+                y[j] - 0.001,
+                x[min(i + stride + 1, len(x) - 1)] + 0.001,
+                y[min(j + stride + 1, len(y) - 1)] + 0.001,
+            )
+            # Fast rectangle clipping is allowed to return invalid polygons.
+            tiles.append(piece if piece.is_valid else metal)
+    sh.prepare(tiles)
+    return np.asarray(tiles)[(iy // stride) * math.ceil((len(x) - 1) / stride) + ix // stride]
+
+
 def _coverage(metal, cells, area):
     """Integrate only partial cells. Thin traces may miss every cell centre."""
+    metal = np.broadcast_to(metal, cells.shape)
     full = sh.covers(metal, cells)
     partial = ~full & sh.intersects(metal, cells)
     f = full.astype(float)
-    f[partial] = sh.area(sh.intersection(metal, cells[partial])) * 1e-6 / area[partial]
+    f[partial] = sh.area(sh.intersection(metal[partial], cells[partial])) * 1e-6 / area[partial]
     return np.clip(f, 0, 1)
 
 
@@ -597,7 +717,8 @@ def _network(d, fine=True):
         sheet_power.append((z, u, v, p))
 
     dz = np.array([s.depth * 0.001 for s in d.layers])[:, None]
-    fraction = np.array([_coverage(s.metal, cells, area) for s in d.layers])
+    local = [_local_copper(s.metal, x, y, ix, iy) for s in d.layers]
+    fraction = np.array([_coverage(metal, cells, area) for metal in local])
     background = np.array([s.material(False) for s in d.layers]).T[:, :, None]
     conductor = np.array([s.material(True) for s in d.layers]).T[:, :, None]
     kxy, kz, capacity = background + (conductor - background) * fraction
@@ -605,12 +726,23 @@ def _network(d, fine=True):
     removed = np.zeros_like(kz)
     bridges = np.zeros((count - 1, n))
     for number, v in enumerate(d.vias):
-        disc = v.point.buffer(v.outer, quad_segs=24)
-        ring = disc.difference(v.point.buffer(v.inner, quad_segs=24)) if v.inner else disc
+        if v.radius is None:
+            disc, bore = v.outer_poly, v.inner_poly
+        else:
+            disc = v.point.buffer(v.outer, quad_segs=24)
+            bore = v.point.buffer(v.inner, quad_segs=24)
+        ring = disc.difference(bore) if not bore.is_empty else disc
         idx, w = overlap(ring)
         whole, frac = overlap(disc)
-        a = w * v.area * 1e-6
-        full = frac * math.pi * v.outer**2 * 1e-6
+        if v.radius is None:
+            a = w * ring.area * 1e-6
+            full = frac * disc.area * 1e-6
+            # Avoid leaving roundoff-sized conductors in fully drilled cells.
+            covered = sh.covers(disc, cells[whole])
+            full[covered] = area[whole[covered]]
+        else:
+            a = w * v.area * 1e-6
+            full = frac * math.pi * v.outer**2 * 1e-6
         for z in range(v.first, v.last + 1):
             source[z, idx] += barrel_power.get((number, z), 0.0) * w
         span = slice(v.first, v.last + 1)
@@ -662,7 +794,8 @@ def _network(d, fine=True):
                 else:
                     start, stop = np.c_[x[i], y[j + 1]], np.c_[x[i + 1], y[j + 1]]
                 edges = sh.linestrings(np.stack([start, stop], axis=1))
-                length = sh.length(sh.intersection(layer.metal, edges)) * 0.001
+                metal = local[z][a[partial]]
+                length = sh.length(sh.intersection(metal, edges)) * 0.001
                 aperture = XY + (layer.kxy - XY) * length / face[partial]
                 limit = _face_g(
                     aperture, aperture, width[a[partial]], width[b[partial]], face[partial] * dz[z, 0]
@@ -674,7 +807,7 @@ def _network(d, fine=True):
                 cut[partial] = (
                     sh.intersects_xy(layer.metal, X[i], Y[i])
                     & sh.intersects_xy(layer.metal, X[j], Y[j])
-                    & ~sh.covers(layer.metal, segments[partial])
+                    & ~sh.covers(metal, segments[partial])
                 )
                 g[cut] = _face_g(XY, XY, width[a[cut]], width[b[cut]], face[cut] * dz[z, 0])
             connected = valid & ~void[z, a] & ~void[z, b]
@@ -889,6 +1022,52 @@ def _jacobi_cg(matrix, rhs):
     return step
 
 
+def _aggregate(a):
+    """Pair free nodes along their strongest diagonally scaled conductance."""
+    n = a.shape[0]
+    # Negative off-diagonals are links. The row scaling is constant within
+    # each comparison. Break ties by CSR order, then match in node order.
+    values = a.data / np.sqrt(a.diagonal())[a.indices]
+    best = np.minimum.reduceat(values, a.indptr[:-1])
+    hits = np.flatnonzero(values == np.repeat(best, np.diff(a.indptr)))
+    neighbours = a.indices[hits[np.searchsorted(hits, a.indptr[:-1])]]
+    labels = np.arange(n)
+    taken = np.zeros(n, bool)
+    for i, j in enumerate(neighbours):
+        if not taken[i] and not taken[j]:
+            labels[j] = i
+            taken[i] = taken[j] = True
+    groups = np.unique(labels, return_inverse=True)[1]
+    return sparse.csr_matrix((np.ones(n), groups, np.arange(n + 1)), shape=(n, groups.max() + 1))
+
+
+def _v_cycle(a):
+    """Symmetric aggregation multigrid for the grounded conductance matrix."""
+    diagonal = a.diagonal()
+    _require(np.all(diagonal > 0), "Unanchored thermal cell")
+    if a.shape[0] <= 45_000:
+        return _factor(a).solve
+    # Two pairings per level. Galerkin restriction sums parallel paths and
+    # preserves constant temperature within each aggregate.
+    p = _aggregate(a)
+    coarse = (p.T @ (a @ p)).tocsr()
+    q = _aggregate(coarse)
+    p = p @ q
+    if p.shape[1] >= 0.9 * p.shape[0]:
+        # Almost all cells are isolated (e.g. bore placeholders).
+        return lambda r: r / diagonal
+    restrict = p.T.tocsr()
+    solve = _v_cycle((q.T @ (coarse @ q)).tocsr())
+    relax = (2 / 3) / diagonal
+
+    def cycle(r):
+        x = relax * r
+        x += p @ solve(restrict @ (r - a @ x))
+        return x + relax * (r - a @ x)
+
+    return cycle
+
+
 def _steady(d, m):
     u = np.zeros_like(m.source)
     power = d.power
@@ -897,7 +1076,7 @@ def _steady(d, m):
     reference = next((sink - d.ambient for sink, h, _ in (_law(d, s) for s in range(2)) if h is None), 0.0)
     if not reference and power and any(_law(d, s)[1] == "natural" for s in range(2)):
         u.fill(1.0)
-    previous = lu = None
+    previous = lu = preconditioner = None
     for _ in range(60):
         losses, diag, faces, pout, throughput = _boundary(d, m, u, reference)
         residual = m.matrix @ u + losses - m.source
@@ -906,16 +1085,24 @@ def _steady(d, m):
         ):
             return u + reference, faces, pout, throughput
         _require(np.any(diag > 0), "No thermal sink")
-        if len(u) > 150_000:
-            step = _jacobi_cg(m.matrix + sparse.diags(diag), residual)
-        else:
-            if not np.array_equal(diag, previous):
-                try:
+        try:
+            if len(u) > 60_000:
+                # Only the boundary diagonal changes. Use the initial LU as
+                # a preconditioner, switching to multigrid above the LU limit.
+                # Always solve against the current Newton matrix.
+                matrix = (m.matrix + sparse.diags(diag)).tocsr()
+                if preconditioner is None:
+                    apply = _v_cycle(matrix) if len(u) > 150_000 else _factor(matrix).solve
+                    preconditioner = LinearOperator(matrix.shape, matvec=apply, dtype=float)
+                step, info = cg(matrix, residual, M=preconditioner, rtol=1e-8, atol=0.0, maxiter=2000)
+                _require(info == 0, f"Preconditioned CG did not converge ({info})")
+            else:
+                if not np.array_equal(diag, previous):
                     lu = _factor(m.matrix + sparse.diags(diag))
-                except RuntimeError as exc:
-                    raise AssumptionViolation(HypothesisId.H11, "Singular thermal system") from exc
-                previous = diag
-            step = lu.solve(residual)
+                    previous = diag
+                step = lu.solve(residual)
+        except RuntimeError as exc:
+            raise AssumptionViolation(HypothesisId.H11, "Singular thermal system") from exc
         scale = 1.0
         while np.min(d.ambient + reference + u - scale * step) <= 0 and scale > 1e-9:
             scale *= 0.5
@@ -1204,6 +1391,24 @@ def _cavity_h(d, side, delta, height=0.0):
     return (natural**3 + forced**3) ** (1 / 3)
 
 
+def _solve_free(matrix, rhs, free, box_start):
+    """Eliminate the sparse board block before solving for free cavity nodes."""
+    sparse_free = np.flatnonzero(free[:box_start])
+    box_free = box_start + np.flatnonzero(free[box_start:])
+    lu = _factor(matrix[sparse_free][:, sparse_free])
+    y0 = lu.solve(rhs[sparse_free])
+    if not len(box_free):
+        return y0
+    # The conductance matrix is symmetric. The last one or two columns
+    # connect every exposed cell and must stay out of the sparse ordering.
+    columns = matrix[:, box_free]
+    b = columns[sparse_free]
+    c = columns[box_free].toarray()
+    y = lu.solve(b.toarray())
+    box = np.linalg.solve(c - b.T @ y, rhs[box_free] - b.T @ y0)
+    return np.concatenate((y0 - np.einsum("ij,j->i", y, box), box))
+
+
 def _coupled(d, m):
     """Solve surface, case, air and wall unknowns together in temperature rises.
 
@@ -1318,9 +1523,19 @@ def _coupled(d, m):
         free[list(fixed)] = False
         sol = np.zeros_like(u)
         sol[list(fixed)] = list(fixed.values())
+        if e:
+            # Solve for the Picard correction. Evaluate A u as link differences
+            # plus the row sum times u_i, so nearly isothermal, stiff copper
+            # links do not lose the small net flux to cancellation.
+            sol[free] = u[free]
+            a = matrix.tocoo()
+            flux = np.bincount(a.row, weights=a.data * (sol[a.col] - sol[a.row]), minlength=size)
+            residual = forcing - (flux + sol * (matrix @ np.ones(size)))
+        else:
+            residual = forcing - matrix @ sol
         try:
-            sol[free] = _factor(matrix[free][:, free]).solve((forcing - matrix @ sol)[free])
-        except RuntimeError as exc:
+            sol[free] += _solve_free(matrix, residual, free, air)
+        except (RuntimeError, np.linalg.LinAlgError) as exc:
             raise AssumptionViolation(HypothesisId.H11, "Singular enclosure/package system") from exc
         _require(np.isfinite(sol).all(), "Nonfinite package or cavity temperature")
         if np.max(abs(sol - u)) < 1e-8 * max(1, np.max(abs(sol))):
