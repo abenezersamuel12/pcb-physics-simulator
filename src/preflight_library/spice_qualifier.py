@@ -87,6 +87,8 @@ _DIODE = {"anode": ("a",), "cathode": ("k", "c")}
 _ROLES = {
     "diode": _DIODE,
     "zener_tvs": _DIODE,
+    # Symmetric suppressors have two interchangeable ends, no physical cathode.
+    "bidirectional_tvs": {"terminal_1": ("t1", "anode1"), "terminal_2": ("t2", "anode2")},
     "mosfet": {"drain": ("d",), "gate": ("g",), "source": ("s",)},
     "bjt": {"collector": ("c",), "base": ("b",), "emitter": ("e",)},
     "ldo_reg": {"input": ("in", "vin"), "ground": ("gnd", "g"), "output": ("out", "vout")},
@@ -146,10 +148,18 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
     if len({p.pin_number.strip().casefold() for p in pins}) != len(pins):
         return []
     by_role = {}
+    junction = None
     for pin in pins:
         if pin.role.casefold() in {"nc", "no_connect", "not_connected"}:
             continue
         name = pin.pin_name
+        if category == "diode" and pin.role == "series_junction":
+            # Explicit K1/A2 pad of a series pair. Never infer a second die
+            # from a lone two-terminal model or from the package lead count.
+            if junction or pin.unit_index != 1 or len(pins) != 3:
+                return []
+            junction = pin
+            continue
         if category == "opamp":
             # Unit membership must be declared, never inferred from a name alone.
             name = name.removeprefix(str(pin.unit_index))
@@ -158,6 +168,10 @@ def _bindings(category, terminals, roles, package_pin_map, pin_count):
         if not role or role == "ground_ref" or (named and named != role):
             return []
         by_role.setdefault((pin.unit_index, role), []).append(pin)
+    if junction:
+        if set(by_role) != {(1, "anode"), (2, "cathode")}:
+            return []
+        by_role[1, "cathode"] = by_role[2, "anode"] = [junction]
     units = {idx for idx, _ in by_role}
     if not units or units != set(range(1, len(units) + 1)):
         return []
@@ -272,7 +286,8 @@ def _fixture(
 
     def instance(tag, pins, device):
         if roles and kind == "X":
-            nodes = dict(zip(_ROLES[category], pins.split(), strict=True))
+            order = "bidirectional_tvs" if category == "zener_tvs" and bidirectional else category
+            nodes = dict(zip(_ROLES[order], pins.split(), strict=True))
             pins = " ".join(nodes[r] for r in roles)
         return f"{'X' if kind == 'X' else device}{tag} {pins} {name}\n"
 
@@ -582,10 +597,11 @@ def qualify_spice(
         }.get(kind, "unknown")
         if kind == "X" and n == 3 and _mos_models(text, name, kind):
             category = "mosfet"
-    roles = _terminal_roles(category, terminals, terminal_roles)
+    interface = "bidirectional_tvs" if category == "zener_tvs" and bidirectional else category
+    roles = _terminal_roles(interface, terminals, terminal_roles)
     if kind == "X" and len(re.findall(r"(?im)^\.subckt\s+" + re.escape(name) + r"(?=\s|$)", text)) != 1:
         roles = []
-    bindings = [] if flags else _bindings(category, terminals, roles, package_pin_map, pin_count)
+    bindings = [] if flags else _bindings(interface, terminals, roles, package_pin_map, pin_count)
     measurements = {}
     version = "unavailable"
 

@@ -1,6 +1,6 @@
 {
-  "combined_total_bytes": 1936616544,
-  "combined_total_files": 4915,
+  "combined_total_bytes": 1953584093,
+  "combined_total_files": 4929,
   "entries": [
     {
       "bucket": "corpus_152_en",
@@ -13696,6 +13696,17 @@
     },
     {
       "bucket": "raw_models_datasheets",
+      "bytes": 543940,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/AOD4185_AOS_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "802ddad7fe99d4e597e764385da570b3f9699725d9c8a1755682113476f9991b",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.aosmd.com/res/datasheets/AOD4185.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
       "bytes": 635738,
       "notes": "Official OEM datasheet fetched directly from manufacturer",
       "provenance_tier": "datasheet_extracted",
@@ -13729,6 +13740,17 @@
     },
     {
       "bucket": "raw_models_datasheets",
+      "bytes": 586086,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/IRFP250_Vishay_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "c38b5b0c8a0110cd970a38840fea247a192a0cbf6997aece91dfa3a1bfcdea09",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.vishay.com/docs/91212/irfp250.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
       "bytes": 231450,
       "notes": "Official OEM datasheet fetched directly from manufacturer",
       "provenance_tier": "datasheet_extracted",
@@ -13740,6 +13762,28 @@
     },
     {
       "bucket": "raw_models_datasheets",
+      "bytes": 109344,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/LL4148_Vishay_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "75c314add79b6841ad4a6bd02928e3addb2beef1e9b48190cdd76fd01bbca30f",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.vishay.com/docs/85557/ll4148.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 751500,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/LM324_onsemi_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "379d4dcddee8b24fded1a3274709eed59a1550f8ce0177f87c1d0215de1eee6d",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.onsemi.com/pdf/datasheet/lm324-d.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
       "bytes": 2712955,
       "notes": "Official OEM datasheet fetched directly from manufacturer",
       "provenance_tier": "datasheet_extracted",
@@ -13748,6 +13792,17 @@
       "sha256": "49391342cf3b05f89ae94607257ef03f678ae9f1a3bdd388252adb8b00da043d",
       "source_kind": "official_oem",
       "source_origin": "oem_direct:LM7805_official.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 2182068,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/LM78L_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "be0f52138ef67c846647e20e31ab86f81eb93cc7fd835bbdb1ce4d70fc5bfaa0",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/lm78l.pdf"
     },
     {
       "bucket": "raw_models_datasheets",
@@ -13784,6 +13839,50 @@
     },
     {
       "bucket": "raw_models_datasheets",
+      "bytes": 410745,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/MMSZ5221B_onsemi_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "4837a3f55220195cbea6147ab44e87bc1030d9094b82a8acf404bac2a9f89d61",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.onsemi.com/pdf/datasheet/mmsz5221bt1-d.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 1058217,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/OPA2320Q1_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "8fc7020cde545578da1a192d4bc7878ecaf21670f458987e6b58a82ba4a7aab3",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/opa2320-q1.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 1944688,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/OPA2333_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "cd5571f3446fd2e784d2e88d4a646bf021a529a48bdf8147eb281f34cca5b5e3",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/opa2333.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 1697472,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/OPA376_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "73a7914431a5f1ca2d9d02133b5ee841222813e1248273ec412d3d84de0ff8f5",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/opa376.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
       "bytes": 178686,
       "notes": "Official OEM datasheet fetched directly from manufacturer",
       "provenance_tier": "datasheet_extracted",
@@ -13803,6 +13902,17 @@
       "sha256": "054575a791ba8da81e6d1c7b6c685203adade306cb8d27679cd7aba8f6fce3be",
       "source_kind": "official_oem",
       "source_origin": "oem_direct:SN74LVC1G3157DBVR_official.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 155360,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/SS22_SS26_Vishay_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "4bcd8bc129f30bebec70f23514eb14ec9954a311f019e1141930541a612760f6",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.vishay.com/docs/88748/ss22.pdf"
     },
     {
       "bucket": "raw_models_datasheets",
@@ -13828,6 +13938,17 @@
     },
     {
       "bucket": "raw_models_datasheets",
+      "bytes": 515413,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/TL072_ST_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "06dbd386b618b3ccf70e659d324a85c7f3f4d703b863f170c8a2c51349338984",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.st.com/resource/en/datasheet/tl072.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
       "bytes": 5553830,
       "notes": "Official OEM datasheet fetched directly from manufacturer",
       "provenance_tier": "datasheet_extracted",
@@ -13836,6 +13957,28 @@
       "sha256": "f01c5b77693f2dfa67518adcb7d7afda77d37199571b54db089c031511fad3f6",
       "source_kind": "official_oem",
       "source_origin": "oem_direct:TL082CPE4_official.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 4427954,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/TPS16530_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "d4bc05782e1f10af0b08acdcc8654af0234d5d5db61eda19df1eddffbd770d55",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/tps1653.pdf"
+    },
+    {
+      "bucket": "raw_models_datasheets",
+      "bytes": 2465984,
+      "notes": "",
+      "provenance_tier": "datasheet_extracted",
+      "relpath": "raw_models/oem_fetched_pdfs/TPS54360_TI_official.pdf",
+      "rights_tag": "oem_public_unspecified",
+      "sha256": "c2743e51e9f180e3efd7afb2ce1ac792906576207f4e318f9b6075f3ab5c56a8",
+      "source_kind": "official_oem",
+      "source_origin": "https://www.ti.com/lit/ds/symlink/tps54360.pdf"
     },
     {
       "bucket": "raw_models_datasheets",
@@ -13860,24 +14003,35 @@
       "source_origin": "oem_direct:XTR111AIDGQR_official.pdf"
     },
     {
+      "bucket": "raw_models_oem_pdfs",
+      "bytes": 3707,
+      "notes": "",
+      "provenance_tier": "explicit_hold",
+      "relpath": "raw_models/oem_fetched_pdfs/datasheet_source_index.json",
+      "rights_tag": "community_unverified_license",
+      "sha256": "4aca7f67cc3e143f113cb3adabd415bdf818894e9384ec8676231177fbe210dc",
+      "source_kind": "unofficial_community",
+      "source_origin": "pcb-data:raw_models/oem_fetched_pdfs/datasheet_source_index.json"
+    },
+    {
       "bucket": "raw_models_datasheets",
-      "bytes": 199873,
+      "bytes": 259027,
       "notes": "SHA-256 visual extraction sidecar for 25 official OEM PDFs",
       "provenance_tier": "datasheet_extracted",
       "relpath": "raw_models/oem_fetched_pdfs/visual_metadata.json",
       "rights_tag": "internal_metadata",
-      "sha256": "8b779d4fe7dd729b177f5659e01b8144bfe3961f05af4e1dc59f9e1cb83d4050",
+      "sha256": "f7aadccd90d49705faba56b516e00d38b6044135c45cbc3571cc5de8ffca9de0",
       "source_kind": "official_oem",
       "source_origin": "visual_reader:oem_fetched_pdfs"
     },
     {
       "bucket": "raw_models_metadata",
-      "bytes": 2673,
+      "bytes": 55571,
       "notes": "Explicit fixture limits and pin metadata overrides",
       "provenance_tier": "vendor_verified",
       "relpath": "raw_models/parts_metadata.json",
       "rights_tag": "internal_metadata",
-      "sha256": "a803d00c0aebc42c31ad162dc5ef5c4d73491be7c2979e4d6366df063fcf0c70",
+      "sha256": "690172c4f45a8ccfcc14dca2a980a33e336901c9771f8fd23cb87d70345cd8d8",
       "source_kind": "official_oem",
       "source_origin": "repo:pcb-data/raw_models/parts_metadata.json"
     },
@@ -33059,12 +33213,12 @@
     },
     {
       "bucket": "raw_models_datasheets",
-      "bytes": 4368525,
+      "bytes": 4371544,
       "notes": "SHA-256 visual extraction sidecar covering 100% of ULGP PDFs (0 pdftotext)",
       "provenance_tier": "datasheet_extracted",
       "relpath": "raw_models/ulgp_assets/visual_metadata.json",
       "rights_tag": "internal_metadata",
-      "sha256": "592bf093869e1eb28096eba10c9d673f184c2882479a616c26ae061feb507934",
+      "sha256": "c82cde0c4faaede33809cdcc6e82bce181e6e621f5d68a85c7016c61230deba4",
       "source_kind": "unofficial_community",
       "source_origin": "visual_reader:ulgp_assets"
     },
@@ -61442,8 +61596,8 @@
       "files": 5
     },
     "raw_models_datasheets": {
-      "bytes": 1493714259,
-      "files": 1026
+      "bytes": 1510625203,
+      "files": 1039
     },
     "raw_models_ibis": {
       "bytes": 3063994,
@@ -61454,8 +61608,12 @@
       "files": 12
     },
     "raw_models_metadata": {
-      "bytes": 6056567,
+      "bytes": 6109465,
       "files": 2
+    },
+    "raw_models_oem_pdfs": {
+      "bytes": 3707,
+      "files": 1
     },
     "raw_models_spice": {
       "bytes": 159527,
@@ -61470,6 +61628,6 @@
       "files": 10
     }
   },
-  "total_bytes": 1867315241,
-  "total_files": 2352
+  "total_bytes": 1884282790,
+  "total_files": 2366
 }
