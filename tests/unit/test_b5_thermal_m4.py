@@ -136,3 +136,33 @@ def test_legacy_sheet_contact_requires_positive_island_for_each_pad(area, resist
     board_w = (dev.t_junction_k - dev.t_board_pad_k) / resistance
     case_w = (dev.t_junction_k - dev.t_case_top_k) / 18
     assert board_w + case_w == pytest.approx(0.1, abs=1e-10)
+
+
+def test_outer_contact_per_pad_after_drilling():
+    from operating_sim.thermal_coupling import _contact
+
+    b, c = package_case()
+    comp = b.components[0]
+    first, second = comp.pads
+    bottom = second.model_copy(update={"layer_ids": [1]})
+    assert _contact(c, comp, [first, bottom])
+    assert not _contact(c, comp, [first, second.model_copy(update={"layer_ids": [2]})])
+    assert not _contact(c, comp, [first, bottom.model_copy(update={"net_id": 2})])
+    c.exact_fab_view.post_drill_copper[0].polygons[:] = [rect(0, 0, 5, 10)]
+    assert not _contact(c, comp, [first, bottom])
+    assert _contact(c, comp, [first, bottom.model_copy(update={"layer_ids": [1, 3]})])
+
+
+def test_only_verified_datasheets_constrain_explicit_ratings():
+    from test_b5_operating_sim import bundle, fixture, sheet
+
+    guide = sheet(document_kind="application_note", r_theta_jb_k_per_w=9.0)
+    matched = sheet(r_theta_jb_k_per_w=20.0001)
+    conflict = sheet(r_theta_jb_k_per_w=19.0)
+    data = fixture()
+    parts = bundle(datasheets=[guide, matched])
+    assert evaluate_thermal_coupling(*data, parts=parts)[0][0].t_junction_k == 330
+    with pytest.raises(AssumptionViolation, match="explicit .* conflicts"):
+        evaluate_thermal_coupling(*data, parts=bundle(datasheets=[conflict]))
+    with pytest.raises(AssumptionViolation, match="conflicting"):
+        evaluate_thermal_coupling(*data, parts=bundle(datasheets=[matched, conflict]))
