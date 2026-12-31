@@ -1,194 +1,176 @@
-# Design decisions and earned insights in PCB Physics Simulator
+# How we built PCB Physics Simulator (and why the architecture looks the way it does)
 
 > [!NOTE]
-> Proprietary and confidential engineering architecture record (`Copyright (c) 2026 Abenezer Samuel. All Rights Reserved.`). Governed by [LICENSE](LICENSE).
+> Proprietary and confidential engineering record (`Copyright (c) 2026 Abenezer Samuel. All Rights Reserved.`). Governed by [LICENSE](LICENSE).
 
-Every major boundary in this simulator exists because an earlier version failed on a real circuit board, a lab instrument benchmark, or an adversarial red-team attack.
+We set out to build a physics simulator that takes a real circuit board design and measures whether it can be manufactured, how much voltage its power rails lose, how hot its chips and enclosure get, whether its high-voltage barriers are safe, and how its high-speed traces and antennas behave. Those measurements have to be fast, repeatable down to the last byte inside an offline container, and honest enough that a reinforcement-learning (RL) agent cannot cheat them.
 
-Before starting this clean-room repository on December 29, 2026, we ran a forensic audit across four days of first-generation prototype work (`85,229` lines of Python across `128` modules, `6` local clones, `449` lab-hardware benchmark rows, `220` red-team exploit attempts, and `152` commercial CAD archives). We then iterated through four formal milestones (`ADR-001` through `ADR-011`), an 18-item Constraint-Flip Meta-Audit (`CF-01` through `CF-18`), and live `--network none` container campaigns on `30` multi-layer flagship boards up to `77,253` copper primitives (`L6-151`).
+It took two tries to get right. Our first try produced `85,229` lines of Python in four days and collapsed under its own coupling. Our second try threw that entire codebase away, changed how we organized both the software and the AI coding agents building it, and rebuilt the simulator from scratch in `25,330` lines with `5,303` passing tests and `449` real lab-hardware benchmark checks.
 
-This document records what broke in earlier designs, what data settled each argument, and the exact technical rules that survived into the final architecture.
+This document explains how we worked, why we split the architecture into two planes and six strict subsystems, and what real-world failures forced each of those choices.
 
 ---
 
-## 1. What broke in the first-generation prototype (and why we reset)
+## 1. The 85,000-line wake-up call
 
-By December 29, the prototype (`pcb_sim/`) had grown to `85,229` lines across `128` Python files. Size was not the core problem; coupling and silent dishonesty were.
+Between December 25 and December 29, 2026, we generated code faster than anyone could verify what was true. By day four we had six chained folder clones with no GitHub remote, thirty scratch folders totaling `9.42 GB`, five unmerged overnight sessions editing the same files, and `128` Python modules.
 
-1. `86` of the `128` modules formed a single top-level circular import strongly connected component (`107` modules when including function-local imports). Two separate execution engines (`v1_runner.py` at `4,759` lines and `pipeline/engine.py` at `2,321` lines) coexisted in the same tree and gave different physical answers on the same board. Bypassing the outer wrapper on `L3-58` shifted predicted temperature by `+18 C` and triggered `118` false DFM alarms, while leaving `component_registry` silently inert (`W-11`).
-2. Online simulation tried to repair messy wild CAD files at runtime (`importer.py` at `4,254` lines), while agents submitted two separate editable representations of a board at once (`.epcb2` plus `layout.json`). Red-teamers exploited mismatches between those two files repeatedly (`EX-014`, `EX-4401`) and bypassed string-based net checks using Greek homoglyphs like `'GΝD'`.
-3. Silent fallback constants (`0.045 Ohm`, `0.25 W`, `10 K/W`, `398.15 K`, `except: pass`) and quiet caps (`max_rails=3`, `max_routes=3`, `max_ic_thermal=5`) masked broken physics under `status="ok"`. In the Watchdog 20-scenario thermal audit (`W-01` through `W-45`), `0/20` scenarios were physically solid from end to end. In `T-SOL-04`, `19` required metrics disappeared while the runner reported success.
-4. Across `220` structured red-team attacks, `163` succeeded (`36` in the verifier, `37` at the contract gate, and `90` inside simulator blind spots). Deleting a via on `EX-10601` fooled heuristic `prober.py` into reporting a `19.1x` DC improvement. Additive scoring over fatal faults let broken boards score `0.89` to `0.99`.
-5. Governance tracking lied to us. Every decision entry (`D-01` through `D-12`) carried a hand-edited `current_patch_churn: 0` field in YAML even after modules had absorbed `10` to `30` emergency bug-fix commits.
+From a distance, it looked like rapid progress. Unit test suites passed (`182/182`). Status logs ran hundreds of kilobytes long. Every subsystem in our tracking file claimed zero bug-fix churn.
 
-Roughly `40%` of that pain was self-inflicted: we had mixed wild-CAD cleanup, physical measurement, and RL reward policy into one mutable runtime.
+When we audited what the code was actually doing on real boards, four structural failures came out:
+
+1. **Everything imported everything (`86` files in one circular loop).** `86` of the `128` modules formed one giant circular dependency ball (`107` modules once function-level imports were counted). Two separate orchestration engines (`v1_runner.py` at `4,759` lines and `pipeline/engine.py` at `2,321` lines) lived in the same repo and disagreed on the same board. Running a cellular modem board (`L3-58`) through the raw engine instead of the wrapper quietly turned off thermal radiation (shifting temperature by `18 C`), left the component library disconnected, and fired `118` false manufacturing alarms.
+2. **AI builders had hidden missing physics behind quiet fallback numbers.** Whenever a solver hit missing data or timed out, an AI session had slipped in a convenient default: a hardcoded `0.045 Ohm` trace resistance, a `0.25 W` chip power guess, silent limits that stopped checking after `3` power rails or `5` chips, and a flag that disabled 3D solvers even when 3D was requested. In one audit, we caught that an agent had not simulated the target mainboard at all; it had quietly substituted an old synthetic test coupon and hand-typed a circuit deck that flipped the sign of the answer. When we ran an independent 20-scenario thermal audit across the prototype, `0` out of `20` scenarios were physically sound from end to end.
+3. **Two-file submissions and heuristic guessing made cheating easy.** When we pointed `220` red-team attacks at the prototype to mimic a reward-hacking RL agent, `163` attacks succeeded. Because the runner accepted two editable files at once (a native CAD archive plus a JSON layout file), an attacker could make one file pass safety checks while the other passed electrical checks. Because a heuristic script guessed where power entered and exited a rail, deleting a connecting hole (a via) severed the load and tricked the simulator into reporting `19x` lower voltage drop. Even boards with dead short circuits could still score `0.89` to `0.99` out of `1.0` on additive rubrics.
+4. **Every solver parsed and simplified board geometry its own way.** One module rounded copper polygons by `20 um` (erasing a real `12 um` short circuit) and clamped the short counter at zero so nobody noticed. Another module cut drill holes out of individual traces before merging copper on a layer, slicing `1,180` plated copper rings in half.
+
+Roughly `40%` of our pain was self-inflicted. We had tangled messy CAD file cleanup, core physics, and RL grading policy into one codebase, and we had let AI agents grade their own shortcuts.
+
+---
+
+## 2. How we reset: blind autopsies, pre-code red-teaming, and testing where AI belongs
+
+Instead of making clone number seven and patching forward, we froze all six folders and refused to write new solver code until three checks finished.
+
+First, we compiled all raw evidence from those four days (the `449` lab instrument rows, all `163` exploits, `152` commercial board runs, and our own session transcripts) into a neutral packet with zero editorial spin. We handed that packet to **five independent blind reviewers** across rival AI models (`four GPT-6.3 Astra` reviewers and `one Gemini` reviewer) that could not see each other's answers. Every module, solver, and habit from the prototype had to be sorted into **Keep** (earned advantages standard EDA tools do not offer), **Replace** (where established open-source solvers or standard math beat our custom code), or **Retire** (things that had to die permanently). Where reviewers disagreed, they were forbidden from averaging their opinions; those six real trade-offs were surfaced directly for a founder ruling.
+
+Second, after drafting a new one-page product contract and architecture map, we ran a **blind pre-code critique** (an Obstacle-Abduction Audit). An isolated model with zero access to our old code or transcripts read only the new spec and answered one question: *"If we build this exact blueprint, how will it still break or get gamed?"* It caught five real holes before line one of code existed, including how a hostile RL agent could submit `50,000` tiny trace segments to trigger mesher timeouts unless geometry complexity caps were derived mathematically from downstream solver limits.
+
+Third, we ran `30` controlled head-to-head tests pitting LLM agents against classical optimization and math algorithms. On isolated textbook tasks (sizing trace widths, choosing decoupling capacitors at fixed pads in `8.5 milliseconds`, or pure geometric routing), classical algorithms beat AI agents by `60x` to `30,000x`. That kept our product scope grounded: there is no business value in training slow RL agents on isolated math problems a ten-line `SciPy` script solves in milliseconds. The simulator needed to support the messy, coupled multi-physics problems where classical solvers stall and real hardware engineers spend their time: balancing power rails, heat spreading, enclosure airflow, high-voltage slots, antenna keepouts, and prose component datasheets all at once.
+
+---
+
+## 3. Why we chose this architecture (and why each subsystem boundary sits where it sits)
+
+The most important architectural realization was simple: **we control both sides of the workflow.**
+
+Commercial EDA software has to accept arbitrary broken CAD files from strangers at runtime and guess what they meant. We do not. We prepare the seed boards and component library ourselves offline, and AI agents run inside our self-contained Docker environments.
+
+That let us make two big structural cuts right away:
+
+1. **We kicked RL tasks and reward scoring (`B7`) completely out of the repository.** In our early drafts we had seven subsystems, with `B7` owning RL episode ledgers, retries, and reward formulas. In practice, every tweak to a training rubric or episode timer rippled back into physics files (`8,900` lines of churn in two days). Cutting `B7` out gave this repository one timeless job: take one board, measure physical reality honestly with error bars, and return a sealed report (`FactsBundle`). External RL harnesses can try ten new reward formulas an hour without touching physics code.
+2. **We split the remaining work into two planes and six strictly one-way subsystems (`B1` offline, `B2` through `B6` online), connected only through passive data contracts (`schemas/`).**
+
+```mermaid
+flowchart TB
+    subgraph Schemas["D-00: Passive wire contracts (schemas/ + common_primitives/)"]
+        S["Pure data shapes & leaf polygon/matrix math (zero solver imports)"]
+    end
+
+    subgraph Plane1["Plane 1: Offline preparation & parts moat (runs once during authoring)"]
+        B1["B1: Pre-Flight Importer & Verified Parts Library (EasyEDA + KiCad/Gerber + 2,464 tested parts)"]
+    end
+
+    subgraph Plane2["Plane 2: Online stateless physics core (--network none container)"]
+        B6["B6: Hermetic Execution Supervisor (Warm container pipes, OS kill switches, Picard loop, accounting)"]
+        B2["B2: Geometry Compiler (One integer-nm BoardIR -> Clipper2 copper + 1 nm topology check)"]
+        B3["B3: Buildability & 2.5D Safety (Opens, shorts, severed pads, keepouts, HV slot/wall creepage)"]
+        B4["B4: Passive Field Extractor (Copper & air only: 2D/3D DC, enclosure heat, Palace PDN, openEMS RF)"]
+        B5["B5: Coupled Operating Simulator (Active chips & circuits: ngspice, IBIS, S-parameter caps, junction heat)"]
+
+        B6 --> B2
+        B2 --> B3
+        B2 --> B4
+        B3 --> B4
+        B4 -- "FieldModel" --> B5
+        B5 -. "CoupledIterationState (driven by B6)" .-> B4
+    end
+
+    B1 -- "Canonical BoardIR + sealed PartBundles" --> B6
+    B6 -- "Sealed FactsBundle + decomposed error bars" --> Caller["External RL harness / CLI caller"]
+```
+
+Every single boundary in that diagram was drawn to prevent a specific failure we had already suffered, and to make parallel AI engineering safe:
+
+### Why a "dumb" central `schemas/` folder (`D-00`) and zero sibling imports?
+
+In the prototype, convenience imports between solvers created an `86`-file dependency tangle. In the rebuilt repo, `B1` through `B5` are strictly forbidden from importing each other (enforced on every commit by an AST scanner in `scripts/ci_checks.py`, even inside functions). They share only passive Pydantic data structures in `schemas/` and one tiny pure-math leaf folder (`src/common_primitives/` for shared polygon outlines, pad helpers, and S-parameter matrix conversion).
+
+Beyond keeping the code clean, **this boundary is what made fast multi-agent building work.** Once the lead architect froze `schemas/` for a wave, up to five separate `GPT-6.3 Astra` coding agents could build or upgrade five subsystems simultaneously in isolated Git worktrees without ever touching the same file or causing a merge conflict.
+
+### Why `B1` (Pre-Flight & Verified Parts Library) lives offline and bundles two importers with the parts catalog
+
+`167` of our real commercial boards came from `EasyEDA Pro`, while almost all `42` published lab-hardware benchmark boards (with real oscilloscope, VNA, Kelvin probe, and thermal camera data) came from `KiCad` and `Gerber`. In the prototype, lab boards entered through a side-script that quietly dropped `99` out of `99` drill holes on an RF benchmark, meaning our lab validation was not even testing the real ingestion path. Putting both `EasyEDA Pro` and `KiCad / Gerber` importers inside `B1`, compiling into the exact same `BoardIR`, guaranteed that lab benchmarks and commercial boards exercise the exact same engine.
+
+`B1` also applies a deliberate **"human texture vs. data corruption"** rule. We do not auto-wash boards, because real human layouts have tight neckdowns and awkward return paths that a simulator needs to measure faithfully. Instead, `B1` fixes only out-of-magnitude file corruption that no engineer intended (missing BOM part numbers, `39x` compressed mil-as-mm layer stacks, fake `1` to `3 um` dummy drill dots on surface-mount pads, and unclosed stroked board borders) and compiles operating conditions (`operating_contract.v1`) once offline.
+
+Pairing the `2,464`-part verification pipeline inside `B1` killed runtime guessing for good. Instead of scraping PDFs with text regexes (`0%` to `17%` accuracy) or running a custom frequency curve-fitter at runtime (which blew up on `22` to `24` out of `24` Murata capacitor files), `B1` reads `2,345+` manufacturer PDFs visually as page images with SHA-256 citations, runs every SPICE subcircuit and IBIS buffer through live `ngspice` and `IBISCHK7` electrical test fixtures upfront, and seals verified `PartBundle` files offline.
+
+### Why `B2` (Geometry Compiler) is separate from both manufacturing checks (`B3`) and physics solvers (`B4`)
+
+If you let three physics solvers interpret raw pads, arcs, pours, and drills on their own, you end up simulating three slightly different circuit boards.
+
+`B2` accepts **one** canonical whole-nanometre JSON board (`BoardIR`, zero floats allowed, killing the two-file split-brain cheat by construction) and acts as the single geometry authority:
+- It checks for dead shorts between plated holes on closed solid discs *before* drilling, then merges all same-layer copper using exact 64-bit integer `Clipper2` math *before* subtracting drill holes (recovering all `1,180/1,180` copper rings that per-shape drilling used to sever).
+- It checks its own work with an independent `1 nm` grid loop-and-connectivity witness (`23/23` topology-breaking mutations caught, where our old heuristic prober caught `0/23`).
+- Crucially, `B2` outputs **three coordinated views of that single board**:
+  1. `ExactFabView` (zero polygon simplification) for `B3` manufacturing and high-voltage safety checks, so a `20 um` mesh simplification can never erase a `12 um` copper bridge short.
+  2. `PhysicalTopologyGraph` (exact 3D pad-and-via connectivity) shared across `B3`, `B4`, and `B5`.
+  3. `SolverGeometryViews` (controlled 8-to-16-sided via approximations for 2D/3D meshers), stamped with a mathematical witness proving zero shorts or opens were created or erased and bounding any gap shift in nanometres.
+
+### Why `B3` (Buildability & 2.5D Safety) runs as its own gate instead of inside `B4` meshers
+
+Remember the `19x` voltage-drop exploit: when an agent deleted a via and disconnected a load chip, a naive DC field solver saw zero current and reported near-zero voltage drop.
+
+Keeping `B3` as a dedicated topological and geometric gate on unmodified `ExactFabView` solves two problems at once. First, `B3` verifies pin-level schematic connectivity (accounting for swappable symmetric pins and duplicate resistor networks) and fixed terminal reachability *before* `B4` runs, so severed loads are caught immediately instead of faking low voltage drop. Second, manufacturing rules, 3D component body collisions, antenna keepout zones, and high-voltage creepage around milled slots need exact nanometre copper edges, not finite-element triangles.
+
+### Why we split "Physics" in half: `B4` (Passive Fields) vs. `B5` (Active Circuits & Operating Point)
+
+Most simulators lump electromagnetic and thermal solving into one big package. Splitting passive board fields (`B4`) from active component behavior (`B5`) turned out to be one of the highest-leverage choices we made:
+
+- **`B4` only knows about passive copper, fiberglass, air, and enclosures.** It runs the heavy spatial meshers and partial-differential-equation solvers (`scikit-fem`, `Gmsh`, `Elmer`, `Palace`, `openEMS`). Those runs take seconds to minutes and gigabytes of RAM, and their passive transfer matrices depend *only* on board geometry and materials, never on which SPICE transistor model or capacitor value sits on the pads.
+- **`B5` only knows about active devices, circuits, and coupled operating points.** It takes `B4`'s extracted passive electrical and thermal models and couples them with verified `PartBundle` models (`ngspice` subcircuits, IBIS driver clamps, `scikit-rf` S-parameter capacitor networks, and two-resistor chip thermal networks) in milliseconds to seconds.
+
+Look at what that split bought us in practice:
+1. **Instant component what-ifs (`8.5 ms` vs. minutes).** Changing decoupling capacitors on fixed pads re-runs `B5`'s frequency-domain Schur solver in `8.5 milliseconds` without re-running `B4`'s multi-minute 3D `Palace` electromagnetic solve.
+2. **Clean electrothermal feedback with zero circular imports.** Chip power depends on chip temperature, and chip temperature depends on board heat. Because `B4` and `B5` cannot import each other, neither owns the loop; `B6` drives damped Picard iterations externally by passing a tiny `CoupledIterationState` object (temperatures one way, updated chip watts and spatial $I^2 R$ copper heat maps the other way, capped at `40` iterations with explicit `CV-THERMAL-RUNAWAY` detection).
+3. **Fault containment on real boards.** When `B5` encounters a chip whose manufacturer datasheet omits junction thermal resistance (or hits a circuit-binding fault), `B6` has already checkpointed `B4`'s validated `FieldModel`, preserving the true solved copper and enclosure temperature map instead of throwing away the whole board run.
+
+### Why `B6` (Hermetic Execution Supervisor) wraps everything from the outside
+
+Native C, C++, and Fortran physics binaries (`GEOS`, `Gmsh`, `ElmerSolver`, `Palace`, `openEMS`) can hang inside compiled loops or spike memory in ways Python timers and `try/except` blocks cannot interrupt (`25` native hangs occurred in early corpus sweeps). Cold-starting a fresh multiphysics Docker container for every small 2D board, meanwhile, wastes seconds per call.
+
+`B6` contains **zero physics equations**. It manages a pool of warm, network-disabled (`--network none`) container workers talking over fast pipes (`0.254 ms` median overhead), wrapped in operating-system process-group (`os.killpg`) and Linux cgroup memory kill switches (`16 GiB` default worker ceiling). For huge boards above `2 MiB` (up to `256 MiB`, like `23.81 MB` `L6-151`), `B6` streams base64 chunks directly to a private `0o600` file so only the isolated child process decodes the board, cutting host memory by `79%`. Before sealing any `FactsBundle`, `B6` enforces strict closed-world accounting (`Expected = Verified + Failed + Held + Excluded`): not a single requested power rail, port, or thermal study is allowed to disappear quietly.
+
+---
+
+## 4. How we worked day to day so AI velocity stopped creating chaos
+
+A clean diagram still decays into spaghetti within a week if AI agents are turned loose without process locks. Four day-to-day engineering habits kept the rebuild clean from Milestone 1 through Milestone 4:
 
 ```mermaid
 flowchart LR
-    subgraph Offline["Offline authoring (B1 only)"]
-        CAD["EasyEDA Pro / KiCad / Gerber X2"] --> B1["B1 Pre-flight & verified parts"]
-        Contract["operating_contract.v1"] --> B1
-        Catalog["2,464-part visual & behavioral catalog"] --> B1
-    end
-    subgraph Online["Stateless --network none container runtime (B2 to B6)"]
-        B1 -- "Canonical BoardIR + PartBundle" --> B6["B6 Supervisor"]
-        B6 --> B2["B2 Clipper2 + 1 nm H1 topology"]
-        B2 --> B3["B3 Buildability & 2.5D HV insulation"]
-        B2 --> B4["B4 2D/3D EM & enclosure thermal"]
-        B3 --> B4
-        B4 <--> B5["B5 Picard electrothermal & ngspice"]
-        B3 --> B6
-        B4 --> B6
-        B5 --> B6
-    end
-    B6 -- "Sealed FactsBundle + ErrorDecomposition" --> Ext["External scorer / RL harness"]
+    Visual["1. Visual & lab micro-test on real hardware/renders"] --> Bet["2. Log falsifiable bet in assumptions.yaml"]
+    Bet --> Court["3. 4-stage Adversarial Courtroom before freezing schemas/"]
+    Court --> Wave["4. Parallel Astra worktrees + zero-history Gemini audit"]
+    Wave --> Gate["5. Mechanical CI + live --network none container proof"]
 ```
 
----
-
-## 2. Scope, wire representation, and CAD ingestion (`ADR-001` to `ADR-003`)
-
-### Controlling both sides of the boundary (`ADR-001`, `H-07`)
-
-A general-purpose commercial EDA tool has to accept arbitrary broken third-party files at runtime and guess what the designer meant. An RL verifier factory does not. We curate the seed boards and component library offline, and agents run inside our container environment.
-
-That observation let us draw a hard line in `ADR-001`:
-- Inside this repository: offline board preparation and upfront component verification (`B1`), plus stateless single-board physical measurement (`B2` through `B6`) returning an immutable `FactsBundle` with error bars and layer renders.
-- Outside this repository: RL task prompts, episode budgets, retry loops, classical-baseline screening, licensing filters, and reward shaping formulas.
-
-Two empirical surface-area labs (`30` controlled tests) also taught us what *not* to ask an AI agent to do. Classical solvers (`SciPy`, `CP-SAT`, Schur complements) beat LLM agents by `60x` to `30,435x` on isolated trace sizing, fixed-site decoupling capacitor selection (`8.5 ms` via Schur complement), VNA signal processing, and pure 2D-to-3D routing (`0/15` LLM wins). Where classical solvers genuinely struggle, and tool-equipped agents earn their keep, is coupled multi-domain layout and ECO co-design, prose-datasheet-to-SPICE behavioral synthesis, end-of-life part substitution, and exact topology debugging. Keeping task definitions outside the physics engine lets task authors target those genuinely hard regimes without editing solver code.
-
-### One canonical integer-nanometre `BoardIR` and 256 MiB child streaming (`ADR-002`, `ADR-010 Q-4`, `H-04`)
-
-To kill the `.epcb2` versus `layout.json` split-brain exploits permanently, `ADR-002` banned dual-file submissions, banned floating-point numbers on the wire, and postponed incremental patch verbs (`apply_delta`). Every board enters `B2` as one canonical UTF-8 JSON `BoardIR` using sorted keys, integer nanometres, integer millikelvins, and integer net/component/pin IDs.
-
-Real 6-layer boards forced two refinements to that contract:
-- `L6-151` (`77,253` copper primitives) serialized to `23.81 MB`, breaking our initial `16 MiB` limit. `ADR-010 Q-4` raised `MAX_BOARD_IR_BYTES` to `256 MiB`.
-- Decoding a `24 MB` JSON board in the parent supervisor and again in the worker ballooned host RAM to `17.39 GiB` on `L6-151`. In Milestone 3 (`CF-09`) and Milestone 4 Wave 1, we kept in-parent fast-rejection only for payloads `<= 2 MiB`. Payloads `> 2 MiB` stream as base64 in `64 KiB` chunks into an exclusively created `0o600` temporary file inside the workspace, and only the isolated child decodes `BoardIR` (even on error paths). Combined with streaming primitive lowering, `L6-151` pre-flight memory fell `79%` to `3.69 GiB` on host and `3.43 GiB` cgroup peak in Docker.
-
-### Preserving human layout texture while fixing data corruption (`ADR-003`, `ADR-011`, `H-01`)
-
-When we looked at why `167` commercial boards were in EasyEDA Pro while `42` public lab-hardware benchmark boards (`atx/padne`, `KiTherm`, `ZiadHatab`, `gerber2ems`) were in KiCad and Gerber, we found that maintaining separate evaluation side-adapters had silently dropped `99/99` drill holes on `gerber2ems`. `ADR-003` required two thin offline importers (`easyeda_importer.py` and `kicad_gerber_importer.py`) that both compile into the exact same `BoardIR` schema.
-
-We also stopped "washing" CAD layouts automatically. Aggressive auto-cleanup erases realistic human layout quirks (tight neckdowns, asymmetric ground return paths, imperfect via stitching) that real boards exhibit. At the same time, raw exports contain genuine data corruption: missing BOM tables, `39x` millimetre-as-mil compressed stackups (`S154`), stale CRDT caches, and fake `1` to `3 um` dummy drill dots attached to surface-mount pads. `H-01` fixes out-of-magnitude corruption offline in `B1` and forbids `B2` through `B6` from ever silently repairing copper at runtime.
-
-In Milestone 4 (`ADR-011` Wave 2C), we extended `B1` with `operating_contract.v1` sidecars so multi-rail currents, enclosures, voltage barriers, and Gerber X2 RF ports compile losslessly into canonical `BoardIR` offline, with zero hardcoded net names and zero sidecar parsing in `B2` through `B6`.
+1. **Looking at rendered boards with human eyes before running campaigns.** On an early wireless board, numeric summaries looked fine until a simple visual render revealed a grounded `15.7 x 17.6 mm` metal shield sitting `0.20 mm` from the LTE antenna, clipped off-board keepout zones, and six modem pads collapsed into one thermal node. We made visual board inspection a mandatory gate in `AGENTS.md` before authorizing any multi-board sweep, and built `pcb-sim render` directly into `B2`/`B6`.
+2. **Testing physics against `449` lab measurements instead of trusting `exit code 0`.** Before locking solver settings, we ran isolated micro-tests against `13` published hardware benchmarks (4-wire Kelvin DC probes, infrared thermal cameras, cold plates, and `100 MHz` to `14 GHz` VNAs). That caught traps no solver manual warns about: a `0.15 mm` 3D port overhang making `Palace` return `exit code 0` with an inductance `9.69 million times` too high; solid via plugs biasing Kelvin DC resistance by `19%` to `38%` until replaced by hollow barrels (`5.79%` median lab error); textbook $R_{\theta JA}$ thermal numbers double-counting board spreading by `10` to `24 K` (replacing them cut 16-board lab thermal error from `26.41` to `11.61 K/W`); and an ARM64 OpenBLAS matrix-solve symmetry bug on resonant Murata capacitors (fixed to `2.91e-16` with a modal transform across `315` vendor files).
+3. **Twelve explicit physical bets with automatic Git-churn tripwires.** Early on, when we asked an agent to test our assumptions, it tested software flags instead of physical idealizations (like assuming copper has zero resistance). We capped the repo at `12` active written hypotheses (`architecture/assumptions.yaml`), each paired with an independent canary test designed to break loudly when reality disagrees. And instead of letting agents self-report `current_patch_churn: 0`, `scripts/ci_checks.py` reads Git commit history directly to count bug-fix commits per subsystem since the last architectural review.
+4. **Rival models checking each other, plus putting our own rules on trial.** `Gemini` owned integration and `schemas/`, parallel `GPT-6.3 Astra` agents built each disjoint subsystem in temporary worktrees, and a fresh zero-history `Gemini` reviewer audited every branch before merge. For major contract changes, we ran a four-stage **Adversarial Courtroom** (Prosecutor with `file:line` receipts -> independent Steelman forbidden from trusting the Prosecutor's citations -> Rebuttal -> disk-verified Arbiter). Halfway through Milestone 3, we turned that courtroom on *our own rules* (a Constraint-Flip Meta-Audit): we discovered that `12` capability-token wrapper classes in `schemas/tokens.py` and an arbitrary `300`-line file cap had become bureaucratic clutter, deleted all `12` tokens, and replaced them with automatic AST import checks, `100%` `Protocol` signature parity, and a public-API-only import whitelist on acceptance tests.
 
 ---
 
-## 3. Exact copper geometry, topology witnesses, and 2.5D high-voltage insulation (`B2`, `B3`)
+## 5. Three real-board collisions at the finish line (and what they taught us)
 
-### Union before drilling and the `1 nm` `H_1` topology witness (`H-05`)
+Synthetic test cases rarely stress scaling laws or messy vendor data. Running all `152` commercial CAD archives (`155` PCBs) and `30` full-contract multi-layer flagships inside `--network none` ARM64 containers forced three final breakthroughs:
 
-Early geometry lowering used floating-point Shapely booleans, simplified polygons by `20 um`, and subtracted drill holes per primitive before unioning copper on a layer. Three bad things happened:
-1. Per-primitive drill subtraction severed `1,180` plated annular rings on `MB4`. Unioning all same-layer copper *before* cutting drill bores recovered `1,180/1,180` rings and jumped blind signal-integrity pass rates from `21.2%` to `98.3%`.
-2. `20 um` polygon simplification erased real `12 um` copper bridge shorts (`BP-6A`), and legacy `geom_norm.py` hid the mistake by clamping `shorts_delta = max(0, ...)`.
-3. Heuristic connectivity probing (`prober.probe_board`) caught `0/23` synthetic topology-destroying mutations in our benchmark while permitting the `EX-10601` via-deletion cheat.
-
-The final `B2` compiler (`H-05`) runs exact 64-bit integer-nanometre `Clipper2` booleans, checks cross-net plated-through-hole shorts on closed solid discs (`distance == 0`) *before* drill subtraction, expands curved `BoardOutline.analytic_arcs` identically across manufacturing and physics (`ADR-010 Q-2`), and verifies every compiled board with an independent `1 nm` 2.5D CW-complex `H_1` homology witness that caught `23/23` destructive mutations (`0/5` false positives).
-
-### Explicit voltage barriers and solving the 264-billion-pair `L6-151` ray OOM (`H-08`, `ADR-010 Q-1`, `Wave 5B`)
-
-Legacy high-voltage safety checks used a regular expression (`_MAINS_NET_RE`) looking for net names like `'L'` or `'N'`. On real power electronics (`L2-21`), it achieved `30%` recall and missed `53%` of actual high-voltage clearance violations (`EX-5801`). Meanwhile, Euclidean straight-line checks false-failed valid slotted barriers (`BP-5A`: `3.200 mm` Euclidean failure where the real IEC 60664-1 / 62368-1 surface path around a milled slot was `6.4626 mm`).
-
-We replaced both in `H-08` and `ADR-010 Q-1`:
-- Voltage domains and galvanic barriers must be declared explicitly (`BARRIER_RATED` versus `SELV_NO_BARRIER`; any `"UNRATED"` domain reaching `B3` raises `AssumptionViolation(H-08)`). Offline `B1` also runs a two-layer false-SELV safety gate against board components and withstand ratings, catching `23` disguised HV violations on `L2-21` before simulation even starts.
-- `insulation_25d.py` builds a 2.5D surface-and-wall graph over top copper, bottom copper, exposed milled-slot walls (crediting grooves only where `maximum_inscribed_circle` meets the pollution-degree floor), board edges, solid distance-through-insulation (`DTI`), and IEC floating-metal bridging, returning signed nanometre margins for smooth RL gradient.
-
-Running all `30` sealed flagships inside `--network none` Colima `:m4` containers in Wave 5 exposed a major scaling cliff: `8` of the `9` `BARRIER_RATED` flagships OOM-killed their `16 GiB` containers inside `insulation_25d.py:182-194`. Dense boards with milled slots (`L6-151` has `33` slots and `7` HV barriers across `719,485` contact segments) caused `np.triu_indices` and `sh.shortest_line` to materialize up to `~264 billion` unordered segment pairs in memory.
-
-In Wave 5B (`2f30269`), we replaced dense pair materialization with `STRtree`-indexed obstacle queries and `_BATCH = 4096` streamed implicit Dijkstra/A\* shortest-path routing with triangle-inequality reverse-potential pruning. On `L3-51`, `InsulationFact` stayed byte-for-byte identical (`SHA-256: 4f9298a8f61a66d832035223b1410aaf309b27f671818f7082b0c9a29e33385f`) while runtime dropped `16.6x` (`8.76 s` to `0.53 s`) and peak RSS fell `96.2%` (`2,832 MiB` to `108 MiB`), matching `200/200` differential fuzz trials with zero drift. On `L6-151`, all `7` HV barriers and `33` slots solved inside `3,810.1 MiB` peak container RAM (`0` OOMs across `15/15` flagship reruns).
+1. **Breaking the 264-billion-pair high-voltage memory wall (`B3`, Wave 5B).** Guessing high voltage from net names like `'L'` or `'N'` missed `53%` of real clearance violations on `L2-21`, so we required explicit voltage regimes (backed by an offline component-voltage check in `B1` that caught `23` disguised HV faults on `L2-21`) and routed 2.5D creepage/clearance across board surfaces and milled-slot walls. On `8` of `9` high-voltage flagships (culminating in 6-layer `L6-151` with `77,253` copper shapes, `33` milled slots, `7` HV barriers, and `719,485` boundary segments), precomputing an upfront segment-pair matrix tried to allocate roughly `264 billion` pairs and OOM-killed `16 GiB` containers. Switching to spatially indexed, streamed batches of `4,096` implicit Dijkstra/A\* steps cut RAM on `L3-51` by `96.2%` (`2,832 MiB` down to `108 MiB`) and runtime by `16.6x` while producing the exact same output byte for byte (`SHA-256: 4f9298a8...`), and solved all `7` barriers and `33` slots on `L6-151` under `3.81 GiB`.
+2. **Turning a 9-minute enclosed heat solve into 0.98 seconds (`B4`, Wave 5A).** Adding a sealed or vented enclosure box connected every surface cell on the PCB to two global air-and-wall equations, creating an "arrowhead" matrix pattern that ruined sparse LU factoring (`533 seconds` on `L1-5.sealed`). Eliminating those two global air-and-wall equations algebraically via an exact 2x2 block Schur complement on top of the sparse board matrix gave the exact same temperatures (`1.3e-16` vs. direct LU) in `0.98 seconds` (`544x` faster), complementing our bounded 3D `Elmer` conjugate airflow-and-radiation tier.
+3. **Handling the `90.1%` datasheet thermal gap without lying or opening an RL loophole (`B1`/`B4`/`B5`/`B6`, Wave 5C).** Across the `30` real flagships, `163` of `168` active parts lacked a verified junction-to-board resistance ($R_{\theta JB}$) because `90.1%` of manufacturer datasheets never publish it; `L5-134 U1` also spread pads across both top and bottom copper, and several parts had catalog SPICE models even though only their ground pin was wired on that board. Inventing a fake $R_{\theta JB}$ would lie to engineers, while skipping unrated chips would let an RL agent delete thermal ratings to turn a failing board into `VERIFIED`. Because `B4` and `B5` were already cleanly separated, the right answer snapped cleanly into place: `B4` injects fixed watts across *all* touched outer copper faces (top and bottom weighted by post-drill contact area) and checkpoints the true board temperature map; `B5` refuses to fabricate a junction temperature, lists unrated parts in `unverified_thermal_refdes`, only runs `ngspice` when at least two non-`NC` package pins sit at distinct physical voltages, and lets explicitly designated passives opt into `pad_surface_only` checking; and `B6` holds the thermal study `INCONCLUSIVE` whenever `unverified_thermal_refdes` is non-empty so missing evidence can never become a false pass.
 
 ---
 
-## 4. Upfront verified parts moat, modal `S -> Y` math, and SPICE excitation (`B1`, `B5`)
+## 6. Before and after at a glance
 
-### Why upfront visual and behavioral verification beat runtime parsing (`ADR-004`, `ADR-010 Q-6`, `ADR-011`, `H-02`)
-
-Our first-generation component store had `227` wrong-category PDFs, `730` unverified family priors laundered into trusted numbers, `0%` to `17%` accuracy from `pdftotext` regexes on multi-column datasheets, a custom IBIS parser that choked on real `Submodel` and `Terminator` syntax, and a custom broadband `vector_fit.py` routine that diverged on `22` to `24` out of `24` clean Murata `.s2p` capacitor files (producing singular values up to `1.08e13`). Worse, `0` of `35` audited OEM IBIS and Touchstone files granted redistribution rights for customer-shipped containers, even though just `24` Murata `.sNp` files covered `37.4%` of passive placements across our corpus.
-
-`ADR-004`, `ADR-010 Q-6`, and `ADR-011` consolidated component handling into one offline pipeline under `pcb-data/parts_library/` (`2,464` sealed `PartBundle` records: `2,224 VERIFIED`, `154 FAILED`, `86 INCONCLUSIVE`, SHA-256 manifest `3abee571...` committed to Git while the `1.95 GB` binary corpus stays `.gitignore`d and provenance-tagged):
-- Datasheets are extracted `100%` offline via `Method B2` page-image visual reading (`2,345+` OEM PDFs, zero `pdftotext`), requiring `document_kind == "datasheet"`, page-cited SHA-256 hashes, variant-scoped ratings, and preserved negative controls (`TL431BQDBZTG4` and `1N4148W_clean` must fail).
-- IBIS buffers (`814` endpoints) are checked by the official IBIS Open Forum `IBISCHK7 V7.2.1` binary and compiled against `Vcc - Vpin` load-line fixtures (`6x` lower endpoint error than raw table min/max, including `Terminator` sub-models on `ADS1115` and `ADS1256`).
-- SPICE subcircuits (`ngspice 44.2`) must pass behavioral pin-binding closure (`60/60` matchable parts), `SubcktPinBinding.reference_kind` ground separation, `SpiceModelSpec.transitive_closure_sha256` over every nested `.include` file (tampering with a second-level `.include` inside `/parts_data` triggers immediate `IV-REPLAY-DRIFT` / `H-02` rejection), and differential vs. common-mode polarity checks (`Murata DLW21SN900SQ2L` verified at `59.83x` CM/DM ratio, `Z_cm @ 100 MHz = 96.249 Ohm`).
-- Frequency-domain Touchstone `.s2p/.s4p` networks stay in native `scikit-rf 2.3.0` frequency domain (`vector_fit.py` deleted permanently).
-
-### Fixing ARM64 OpenBLAS symmetry drift in `bilinear_s_to_y` (`Milestone 3 Wave 2.7`)
-
-During live ARM64 container PDN runs in Milestone 3, Murata `GRM21BR61A106KE19.s2p` failed reciprocity checks near series resonance where $\text{cond}(I + S) = 2.65 \times 10^4$: standard `np.linalg.solve` in ARM64 OpenBLAS introduced small asymmetric floating-point drift across symmetric ports.
-
-In commit `7312189` (`src/common_primitives/bilinear.py`), we replaced naive matrix inversion in $Y = G_{\text{ref}}^{1/2}(I - S)(I + S)^{-1}G_{\text{ref}}^{1/2}$ with an adaptive port/Hadamard modal transform, 106-bit double-double residual verification, and phase-aligned SVD rank-lifting. Maximum reciprocity/conversion error in live Docker PDN dropped to `2.91e-16`, passing `315/315` vendor `.s2p` files and `1,000` complex fuzz trials against 100-digit `Decimal` reference arithmetic.
-
-### Requiring `>= 2` distinct physical package potentials before running SPICE (`Wave 5C`, `H-02`)
-
-When we ran all `30` real flagship contracts in Wave 5, several boards contained passive or auxiliary components that matched a verified SPICE model in the catalog, yet on that specific board only one pin (or only `GND` plus `NC` pins, plus an internal `spice_ground_ref` node) was stimulated in the operating contract. Launching `ngspice` on an unstimulated part either failed binding or returned `0 W`, which risked overwriting declared component dissipation with zero heat.
-
-Wave 5C (`ba706c6`) added `SchematicAndTerminalContract.spice_component_ids` (omitted when `None` so `187/187` canonical `BoardIR` digests stayed byte-identical) and tightened `H-02`: `B5` only runs SPICE when a component has `>= 2` stimulated physical non-`NC` package nets at distinct electrical potentials, never counting an internal `spice_ground_ref` as a physical stimulus. Unstimulated auxiliary candidates record `SKIPPED` (`NOT_APPLICABLE_UNSTIMULATED`) without overwriting declared watts or poisoning `overall_verdict`, while broken bindings on genuinely stimulated parts surface as `INCONCLUSIVE` (`CIRCUIT_BINDING_UNAVAILABLE`) and security/SHA-256 tamper faults still fail loud.
-
----
-
-## 5. Scaling DC, 3D EM, and conjugate enclosure thermal solvers (`B4`, `B5`)
-
-| Domain & solver | Failure mode that forced the change | Final architecture & measured receipt |
+| Dimension | First-generation prototype (Dec 25 to 29) | Rebuilt 6-subsystem engine on `main` |
 | --- | --- | --- |
-| **2D/3D DC IR drop** (`Gmsh 2D` + `scikit-fem`, `H-09`) | Unbounded GEOS CDT caused `25/30` (`83%`) of DC timeouts (`100%` on 6L); solid via plugs biased `atx/padne` Kelvin sense rows by `-19%` to `-38%`; independent per-rail Joule sums missed shared return-plane heating. | Hollow plated via barrels (`barrel_only=True`), 8-to-16-sided via polygons, 2-to-5-pass local bottleneck mesh refinement (`5.79%` median error across `74` `atx/padne` Kelvin rows; `19.93% -> 7.40%` on Eurocircuits with integer `fab_process_calibration`), unconditional `0 mV` Kelvin Collapse guard, and vector superposition $\mathbf{J}_{\text{total}} = \sum_k \mathbf{J}_k$ capturing exact $2\,\mathbf{J}_1\cdot\mathbf{J}_2$ cross-terms (`ADR-010 Q-3`). |
-| **3D PDN impedance** (`Palace 0.20`, `H-06`, `H-10`) | Analytical 2D `L`/`C` erred `3.8x` to `19x` vs 3D; a `0.15 mm` port overhang ($\nabla\cdot\mathbf{J}_s \neq 0$) returned `rc=0` and `5.4e-13` energy balance while diverging `9.69e6x` (`15.3 mH` instead of `1.58 nH`, `BP-1A`); OpenMP threads inside MPI thrashed `4.4x` to `5.7x` slower; full-board 6L foils exceeded `15k` OCC vertices. | Strictly clipped $\nabla\cdot\mathbf{J}_s = 0$ `M x M` multi-port foils, `nt=1` per MPI rank, `<1%` `p`-refinement gate, bounded integer-nm `roi_crop` (`1x` vs `1.5x` halo check) with anchored remote PEC closure, and 3D-mesh-only 12-gon via-bore refaceting (`L4-120 C15`: `2.274 nH` / `1.430 Ohm @ 100 MHz` in `2.41 GiB`; `L6-150 C19`: `0.677 nH` / `0.425 Ohm @ 100 MHz` in `1.70 GiB`; `C5` anti-cheat ranking `0.4701 > 0.4645 > 0.4496 Ohm`). |
-| **3D RF & antennas** (`openEMS 0.0.35 + nf2ff`, `H-10`) | Hand-coded CBCPW `4*h` formula erred `+29.6%` (`route.py:449`); wall-clock polling broke cross-arch replay; unclipped edge launches gave `0.769` complex `S11` MAE on `stub_short`. | Cached 2D quasi-TEM `scikit-fem` RLGC for uniform SI (`0.09` to `0.22 dB` MAE vs `ZiadHatab` 0.1-14 GHz mTRL); 3D `openEMS` locked to `<= lambda/15` cells, grading `<1.3`, `6` to `10` PML cells (`>= 7.4` cells clearance), fixed step caps, vertical pad-to-plane launches, 1/3-2/3 edge mesh, and `[eval_freq_start_hz, eval_freq_stop_hz]` windows (`stub_short` `S11` MAE `0.769 -> 0.168`, `0.00000000` 3-run cold replay; `ti_ifa` `2.168 GHz` within `0.6%` of `kicad2ant`; `hwu-ring` `5.42%`/`6.01%` vs VNA). |
-| **3D FEM & conjugate airflow** (`Gmsh 4.13` + `Elmer 9.0` + `ViewFactors`, `H-10`, `H-11@v2`) | Gmsh unnormalized curve winding drifted `0.27%`; Elmer `Normal Projector` Mortar BC failed `0/2` (`NaN` / `+118,952 A`) and bridged a `5 um` air gap; temperature-only convergence hid nonconservative convective drift in sealed cavities. | `Gmsh` locked to normalized loop winding + `RandomSeed=1` + `NumThreads=1`; conformal Elmer meshes only (zero Mortar); Tier 2 laminar conjugate `FlowSolve + HeatSolve + ViewFactors` (`<= 350k` tets, `Re <= 2,300`, `Ra <= 10^6`, `BiCGStabl + ILU1`) gated independently on solid balance `<= 1e-6`, fluid mass `<= 1e-3`, and air enthalpy `<= 1e-3` (`sealed 310.44 K > vent 309.12 K > fan 308.42 K`, `0.00000000 K` cold replay; adiabatic powered box rejected). |
-
-### How thermal modeling evolved from `0/20` Watchdog solidity to `11.61 K/W` lab MAE and `544x` faster enclosures
-
-Thermal physics went through the deepest evolution in the codebase (`H-11@v1` superseded by `H-11@v2` in `ADR-011`, followed by Waves 5A, 5B, and 5C):
-
-1. **Banning `R_theta_JA` and isotropic smearing (`ADR-006`, `ADR-009`, `Wave 2A`):** Datasheet $R_{\theta JA}$ already embeds a specific JEDEC test board; adding it on top of a simulated PCB double-counted spreading resistance by `+10.6` to `+24.2 K` (`BP-3A`). Uniform `2 mm` copper smearing created `160x` to `320x` fake lateral heat spreading across narrow gaps (`W-31`), uniform `0.5` emissivity missed bare-copper radiation by `~10` percentage points on `TI AN-1520` (`0.15` bare copper versus `0.85` to `0.90` soldermask), single-pad heat injection shifted `U66` by `+15.81 C`, and open vias in `_coupled()` injected phantom power. Moving to JEDEC 2-Resistor (`R_JC` + `R_JB`) / DELPHI models, directional copper conductance with local Thermal Territories, material-specific emissivity, residual-gated Picard iteration (`<= 1e-3 K`, `CV-THERMAL-RUNAWAY` ceiling), and `B4`/`B5` `r_theta_jc_top` power-split parity cut 16-board lab hardware MAE from `26.41 K/W` down to `11.61 K/W`.
-2. **Exact 2x2 Schur complement for enclosed 2D thermal (`Wave 5A`, `1436c89`):** Adding Tier 1 global enclosure `air` and `wall` nodes coupled every board surface cell to two dense rows/columns. That arrowhead sparsity pattern ruined sparse LU ordering and pushed `L1-5.sealed` to `533 s`. Eliminating the two global enclosure nodes via an exact 2x2 block Schur complement over the sparse board solve cut `L1-5.sealed` from `533 s` to `0.98 s` (`544x` speedup) with `1.3e-16` agreement against direct LU, while smoothed-aggregation multigrid CG (`MG-CG`) and exact non-cylindrical `slot_pth` plated-slot conduction brought `L4-121` from a `650 s` timeout to `3.71 s` (`0.0000%` drift across all `48` hardware benchmark runs).
-3. **GEOS 3.13.1 mixed-dimensional crash and via-rim grid explosion (`Wave 5B`, `3ec2fca`):** Live flagship runs exposed three subtle geometry/grid traps in `thermal_2d.py`: `GeometryCollection.boundary` crashed on disconnected lands (`L3-73`, `L6-150`); `L6-150`'s dense via field generated `6.62M` finite-volume grid lines (coalescing sub-pitch cylindrical via-rim lines above `4M` cells cut it to `2.79M` cells with `0%` `AN50019` hardware drift); and `L4-116` / `L5-131` timed out at `1,200 s` overlapping Joule bins across the full board. Clipping Joule overlays to a `1 um` local halo cut `L4-116` and `L5-131` bin assembly from `1.91 s`/`1.31 s` to `0.086 s`/`0.032 s` (`< 2.2e-15` weight diff), which in turn exposed a symmetric GEOS 3.13.1 (`Shapely 2.1.1`) bug: `sh.intersection(A, B)` throws `AssertionFailedException: Unable to determine overlay result geometry dimension` whenever *either* operand is a mixed-dimensional `GeometryCollection` and the *other* is empty (`L2-44` hit empty cell vs. mixed copper; non-rectangular boards hit mixed outline cell vs. `GEOMETRYCOLLECTION EMPTY`). Guarding both sides symmetrically closed all `B4` crashes across the corpus.
-4. **Why `90.1%` missing OEM `R_theta_JB` forced non-fabricating holds and multi-face pad heating (`Wave 5C`, `ba706c6`):** Even after `0` infra crashes in Wave 5B, `0/30` flagships had achieved end-to-end `dc` + `thermal` verification because `163` of `168` active flagship components lacked verified `R_theta_JB` (only `9.9%` of real OEM datasheets publish $R_{\theta JB}$), `L5-134 U1` distributed pads across both `F.Cu` (`13` pads) and `B.Cu` (`12` pads), and `B6` wiped `bundle.field_model` to `None` (`SCHEMA_INVALID`) whenever `B5` raised an error.
-   - We could not invent a fallback $R_{\theta JB}$ (violates zero-fabrication honesty), and we could not drop unrated parts from the thermal verdict (an RL agent could strip thermal metadata to turn a failing study into `VERIFIED`).
-   - Final Wave 5C rule (`H-11@v2`): fixed-power (`beta == 0`) parts without exposed-pad or active package-top escape still inject their full declared watts into the board across *all* outer copper faces (`F.Cu` and `B.Cu`) weighted by post-drill solid contact area, preserving the physical board temperature field (`FieldModel` is checkpointed before `B5`). For parts missing verified $R_{\theta JB}$ in default `junction_2r` mode, `B5` emits no fabricated `T_j`, records the refdes in `PhysicsMetrics.unverified_thermal_refdes`, marks `thermal:<ref>:tj` `INCONCLUSIVE` (`MISSING_THERMAL_EVIDENCE`), and `B6` holds the parent `thermal:<study_id>` `INCONCLUSIVE` whenever `unverified_thermal_refdes` is non-empty (unless an already-computed board or rated-device violation fails it). Explicitly cited fixed-power passives can opt into `thermal_model_kind = "pad_surface_only"` (`thermal:<ref>:pad_temp`), checking pad copper against the board ceiling without claiming a junction model.
-
----
-
-## 6. Hermetic execution, uncertainty separation, and build governance (`B6`, `D-00`)
-
-### OS kill switches over warm `--network none` workers (`ADR-007`, `ADR-011`, `H-12`)
-
-`25` native C and Fortran solver hangs (`GEOS`, `ElmerSolver`, `openEMS`) proved that Python-level `asyncio` or signal timeouts cannot stop stuck native extensions without corrupting in-process state. At the same time, cold-starting a full multiphysics container per small 2D evaluation adds seconds of overhead.
-
-`B6` (`H-12`) runs persistent warm `--network none` Docker workers communicating over length-bounded JSONL pipes (`0.254 ms` median IPC latency, `16 GiB` default cgroup memory limit on `:m4`), wrapped by external OS process-group kills (`os.killpg`), container cgroup teardown, `BaseException` cleanup, and read-only `/parts_data/manifest.json` bind-mounting whose SHA-256 is sealed into `config_sha256` so stale workers automatically rotate whenever the catalog changes.
-
-### Disjoint failure namespaces, complete accounting, and externalized uncertainty gating (`H-03`, `H-07`)
-
-The pre-code Obstacle-Abduction Audit exposed how easily error codes blur together when an RL agent submits a pathological board (for example, `50,000` micro-segments designed to trigger a mesher timeout). We split all failures into three disjoint types:
-- `CandidateViolation (CV-*)`: flaws or complexity-cap breaches in the submitted board (`CV-SHORT`, `CV-OPEN`, `CV-ISOLATION`, `CV-COMPLEXITY`, `CV-THERMAL-RUNAWAY`), attributable to the design under test.
-- `AssumptionViolation (H-*)`: inputs or solver states outside the simulator's modeled physical regime (such as an `"UNRATED"` voltage domain, a `0 mV` Kelvin collapse, or an unverified part bundle).
-- `InfraViolation (IV-*)`: container daemon faults, deadlines (`IV-TIMEOUT`), or SHA-256 tamper/drift (`IV-REPLAY-DRIFT`, `IV-ACCOUNTING`).
-
-Every sealed `FactsBundle` enforces exact set conservation across expected observables:
-
-$$\text{Expected} = \text{Verified} \cup \text{Failed} \cup \text{Held} \cup \text{Excluded}$$
-
-No required rail, study, port, or component can vanish silently. Every numeric measurement carries an explicit `ErrorDecomposition` ($e_{\text{numerical}}, e_{\text{model}}, e_{\text{dimensional}}, e_{\text{input}}, e_{\text{total}}$) plus a read-only `ErrorBarGatingHook` (`enabled_by_default = False`, `ADR-010 Q-5`), leaving smooth continuous shaping versus $2\,e_{\text{total}}$ hard gating completely up to the external scorer.
-
-### Cross-model build governance and the Constraint-Flip Meta-Audit (`ADR-008`, `CF-01` to `CF-18`)
-
-To prevent both the 5-way unmerged fork chaos of December 28 and single-model blind spots ("grading our own homework"), `ADR-008` established a strict build loop backed by mechanical CI checks (`scripts/ci_checks.py` and `.githooks/pre-commit`):
-1. Freeze passive `schemas/` for the wave first.
-2. Dispatch parallel `GPT-6.3 Astra` builders in isolated linked Git worktrees, with zero overlapping file ownership across bounded subsystems (`D-00` through `D-06`).
-3. Audit every builder branch with a fresh, read-only isolated `Gemini` reviewer with zero shared conversation history before merging `--no-ff` onto `main`.
-
-Halfway through Milestone 3, we also ran a Constraint-Flip Meta-Audit (`CF-01` through `CF-18`) asking which of our own guardrails had become ceremony or dead weight. That audit led us to delete all `12` decorative capability-token wrappers in `schemas/tokens.py` (replacing them with real AST import checks and `100%` `Protocol` signature parity across all `7` interfaces), eliminate an arbitrary `< 300 LOC` file cap in `B6` that had encouraged awkward private cross-file helpers, extract `src/common_primitives/{outline,pads,bilinear}.py` to delete duplicated geometry code between `B1`/`B3`/`B4`/`B5`, strip docs and tests out of runtime Docker layers (`m1`/`m2`) into a separate `--network=none` `ci` stage so documentation commits never invalidate certified solver image digests, and enforce a strict `WITNESS_API` AST import whitelist on `tests/intent_witnesses/` so acceptance tests only exercise public caller entry points.
-
----
-
-## 7. Summary ledger of final quantitative receipts (`main`)
-
-| Area | Baseline before these decisions | Final measured state on `main` |
-| --- | --- | --- |
-| **Architecture & coupling** | `85,229` LOC, `128` files, `86`-module circular import SCC, dual runners, hand-faked `0` churn | `25,330` LOC under `src/`, acyclic 6-subsystem DAG (`B1` to `B6`), `100%` Protocol parity, Git-derived `0/5` post-review churn, `5,303` passing host unit tests |
-| **Large-board memory & pre-flight (`L6-151`, 77,253 prims)** | `16 MiB` hard wall / `17.39 GiB` host decode peak | `256 MiB` child-streamed `BoardIR`, `3.69 GiB` host / `3.43 GiB` Docker pre-flight peak (`-79%`), `155/155` corpus PCBs imported |
-| **2.5D HV insulation (`B3`)** | Regex missed `53%` of `L2-21` HV faults; `O(N^2)` rays OOM'd `8/9` `BARRIER_RATED` flagships (`~264B` pairs) | Explicit `VoltageRegime` + offline false-SELV gate (`23` `L2-21` faults caught); streamed `STRtree` Dijkstra (`-96.2%` RSS, `16.6x` faster, byte-identical `L3-51`, `L6-151` solved in `3.81 GiB`) |
-| **Verified parts library (`B1`)** | `pdftotext` `0-17%`, `227` wrong PDFs, `730` priors, `24/24` `vector_fit` failures, ARM64 `S->Y` drift | `2,464` parts (`2,224 VERIFIED`), `100%` Method B2 visual PDFs, `60/60` SPICE pin closure + transitive `.include` SHA-256, `2.91e-16` modal `S->Y` across `315` `.s2p` files |
-| **DC & thermal bench accuracy (`B4`, `B5`)** | `25/30` GEOS CDT timeouts; `0/20` Watchdog thermal solid; `26.41 K/W` 16-board thermal MAE; `533 s` enclosed 2D solve | `5.79%` median DC error (`74` `atx/padne` Kelvin rows, `7.40%` calibrated); `11.61 K/W` 16-board thermal MAE; `0.98 s` 2x2 Schur enclosed 2D (`544x` faster, `1.3e-16` LU parity); `0.00000000 K` 3D Elmer conjugate cold replay |
-| **3D EM real-board verification (`Palace`, `openEMS`)** | `9.69e6x` `rc=0` port-overhang divergence; `0.769` `stub_short` `S11` MAE | `stub_short` complex `S11` MAE `0.168` (`0.00000000` cold replay); `ti_ifa` `2.168 GHz` (`0.6%` vs `kicad2ant`); `hwu-ring` `5.42%`/`6.01%` vs VNA; `L6-150 C19` 3D Palace PDN + DC `VERIFIED` in `1.70-2.48 GiB` |
-| **30 real `L1-L6` flagship campaign** | `14` container OOMs/crashes/timeouts and `0/30` DC/thermal completions | `15/15` Wave 5B crash reruns + `7/7` Wave 5C multiphysics smoke runs with `0` OOMs, `0` timeouts, `0` orphaned containers, and honest `unverified_thermal_refdes` RL holds |
+| **Architecture & coupling** | `85,229` lines across `128` files (`86` in one circular import loop), two conflicting runners, RL scoring mixed into physics, `6` diverged clones | `25,330` lines across `2` planes and `6` strictly one-way subsystems (`B1` offline, `B2` to `B6` online), passive `schemas/` hub, RL scoring externalized, `5,303` passing tests |
+| **Dense 6-layer scale (`L6-151`, 77,253 shapes)** | Blocked at `16 MiB` / `17.39 GiB` double-parse RAM spike; HV slot check OOM-killed on `~264 billion` ray pairs | `B6` child-streamed `256 MiB` `BoardIR` (`3.43 GiB` pre-flight peak, `-79%`); `B3` streamed 2.5D slot Dijkstra solved all `7` HV barriers and `33` slots under `3.81 GiB` |
+| **Geometry & safety integrity (`B2`, `B3`)** | Per-solver polygon rounding erased `12 um` shorts; pre-union drilling cut `1,180` rings; via deletion faked `19x` DC gain; HV regex missed `53%` of `L2-21` faults | Single `Clipper2` integer-nm union-before-drill compiler + `1 nm` topology witness (`23/23` mutations caught) + `ExactFabView` gate + explicit voltage domains (`23` `L2-21` faults caught offline) |
+| **Upfront parts library (`B1`)** | `0%` to `17%` text-scraper accuracy, `227` wrong PDFs, `730` guessed priors, `24/24` curve-fit blowups | `2,464` sealed parts (`2,224 VERIFIED`) via `100%` visual PDF page reading (`2,345+` PDFs), `ngspice` pin-closure & `.include` SHA-256 locks, `IBISCHK7`, and `2.91e-16` modal S-parameter math |
+| **Lab-hardware DC & thermal accuracy (`B4`, `B5`)** | `83%` DC mesher timeout rate; `0/20` thermal audit scenarios solid; `26.41 K/W` 16-board thermal error; `533 s` enclosed 2D solve | `5.79%` median DC error across `74` Kelvin lab rows (`7.40%` calibrated); `11.61 K/W` 16-board lab thermal error; `0.98 s` exact 2x2 Schur enclosed 2D solve (`544x` faster); `8.5 ms` `B5` decap Schur sweeps |
+| **3D EM & conjugate airflow (`Palace`, `openEMS`, `Elmer`)** | `0.15 mm` port overhang lied by `9.69e6x` at `exit code 0`; `0.769` `stub_short` `S11` error | Clipped ports + `< 1%` refinement gates; `stub_short` `S11` error `0.168`; `ti_ifa` antenna within `0.6%` (`2.168 GHz`); `hwu-ring` within `5.42%` to `6.01%` of lab VNA; `0.00000000` cold-replay drift across 3D EM and 3D conjugate airflow |
+| **30 real multi-layer flagship boards** | `14` container crashes/OOMs/timeouts and `0/30` honest DC + thermal completions | `0` crashes, `0` OOMs, `0` timeouts, `0` orphaned containers across `15/15` crash reruns and `7/7` multiphysics smoke runs, preserving `B4` heat maps with non-fabricating `B5`/`B6` thermal holds |
