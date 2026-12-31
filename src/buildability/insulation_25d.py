@@ -2,13 +2,11 @@
 
 from collections import defaultdict
 from functools import lru_cache
-from itertools import combinations, groupby, pairwise, product
+from itertools import pairwise, product
 from math import ceil, hypot, inf
 
 import numpy as np
 import shapely as sh
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
 from shapely import Point, Polygon, maximum_inscribed_circle
 
 from common_primitives.outline import expanded_outline
@@ -51,8 +49,17 @@ def _wall_contact(shape, boundary):
     return sh.union_all([p for p in kept if p is not None and not p.is_empty])
 
 
+def _atoms(shape):
+    """GEOS overlays can nest multi-geometries inside collections."""
+    if hasattr(shape, "geoms"):
+        for part in shape.geoms:
+            yield from _atoms(part)
+    elif not shape.is_empty:
+        yield shape
+
+
 def _segments(shape):
-    for part in sh.get_parts(shape):
+    for part in _atoms(shape):
         if isinstance(part, Point):
             yield part
         else:
@@ -60,24 +67,60 @@ def _segments(shape):
                 yield from (sh.LineString([a, b]) for a, b in pairwise(ring.coords) if a != b)
 
 
-def _shortest(weights, sources, **kwargs):
-    # Sparse explicit zeros retain equipotential links.
-    i, j = np.where(np.isfinite(weights))
-    return dijkstra(csr_matrix((weights[i, j], (i, j)), shape=weights.shape), indices=sources, **kwargs)
+_BATCH = 4096
+
+
+def _batches(items):
+    for start in range(0, len(items), _BATCH):
+        yield items[start : start + _BATCH]
+
+
+def _features(shape):
+    """Vectorize each ring independently, never connecting disjoint components."""
+    lines, points = [], []
+    for part in _atoms(shape):
+        if isinstance(part, Point):
+            points.append(part)
+        elif isinstance(part, Polygon):
+            lines.extend(sh.get_rings(part))
+        else:
+            lines.append(part)
+    xy, ids = sh.get_coordinates(lines, return_index=True)
+    use = (ids[:-1] == ids[1:]) & (xy[:-1] != xy[1:]).any(axis=1)
+    edges = sh.linestrings(np.stack([xy[:-1][use], xy[1:][use]], axis=1))
+    return sh.points(sh.get_coordinates(shape)), np.concatenate((edges, np.asarray(points, dtype=object)))
+
+
+def _projections(a, b, face, bound):
+    best = bound
+    for left, right in ((a, b), (b, a)):
+        vertices, edges = left[0], right[1]
+        if len(edges) < len(vertices):
+            vertices, edges = edges, vertices
+        tree = sh.STRtree(edges) if len(vertices) > 1 else None
+        for item in vertices:
+            ids = (
+                tree.query(item, predicate="dwithin", distance=best)
+                if tree is not None and best < inf
+                else np.arange(len(edges))
+            )
+            for batch in _batches(ids):
+                distances = sh.distance(item, edges[batch])
+                order = np.flatnonzero(distances < best)
+                order = order[np.argsort(distances[order])]
+                for start in range(0, len(order), 128):
+                    near = order[start : start + 128]
+                    rays = sh.shortest_line(item, edges[batch[near]])
+                    ok = sh.covers(face, rays) | (distances[near] == 0)
+                    if ok.any():
+                        best = distances[near[ok][0]]
+                        break
+    return best if best < bound else inf
 
 
 def _visible_gap(a, b, face):
-    """For a blocked chord, check perpendicular feet on every arm and hole in both directions."""
-    best = inf
-    for left, right in ((a, b), (b, a)):
-        vertices = sh.points(sh.get_coordinates(left))
-        edges = np.asarray(list(_segments(right)))
-        for k in range(0, len(vertices), 64):
-            rays = sh.shortest_line(vertices[k : k + 64, None], edges).ravel()
-            distances = sh.length(rays)
-            ok = sh.covers(face, rays) | (distances == 0)
-            best = min(best, distances[ok].min(initial=inf))
-    return best
+    """For a blocked chord, check both sets of perpendicular feet, including holes."""
+    return _projections(_features(a), _features(b), face, inf)
 
 
 def _turns(base):
@@ -94,78 +137,225 @@ def _turns(base):
     return np.concatenate(turns) if turns else np.empty((0, 2))
 
 
-def _plane(base, terminals, *, single_pair=False):
-    """Planar visibility graph. Each terminal or non-creditable void is one zero-cost node."""
-    face = base.buffer(GRID, join_style="mitre")
-    sh.prepare(face)
-    n = len(terminals)
-    shapes = np.asarray([*terminals, *sh.points(_turns(base))])
-    weights = np.full((len(shapes), len(shapes)), inf)
-    i, j = np.triu_indices(len(shapes), 1)
-    rays = sh.shortest_line(shapes[i], shapes[j])
-    lengths = sh.length(rays)
-    ok = (lengths == 0) | sh.covers(face, rays)
-    weights[i[ok], j[ok]] = lengths[ok]
-    # A known path through a shortcut bounds the length of every useful leg.
-    bound = (weights[0, 2:n] + weights[1, 2:n]).min(initial=inf) if n > 2 else inf
-    for k in np.flatnonzero(~ok & (i < n) & (lengths < (bound if single_pair else inf))):
-        x, y = i[k], j[k]
-        weights[x, y] = _visible_gap(shapes[x], shapes[y], face)
-    return np.minimum(weights, weights.T)
+def _network(size, lower, edge, *, source=0, target=1, blocked=None, limit=inf):
+    """Dijkstra over equipotentials, with a reverse search on optimistic leg costs.
+
+    Every continuation costs at least its relaxed distance to the target, even
+    through a chain of zero-cost bridges. Only an actual path sets an upper bound.
+    Keep one label per vertex, generating edges as needed.
+    """
+
+    def search(start, goal, potential):
+        dist = np.full(size, inf)
+        dist[start] = 0
+        pending = set(range(size))
+        pending.discard(blocked)
+        direct = inf
+        while pending:
+            i = min(pending, key=dist.__getitem__)
+            pending.remove(i)
+            if i == goal or dist[i] == inf:
+                break
+            for j in sorted(pending, key=lambda v: v != goal):
+                if potential is None:
+                    dist[j] = min(dist[j], dist[i] + lower(i, j))
+                    continue
+                cutoff = min(limit, dist[goal]) if goal is not None else limit
+                budget = min(dist[j], cutoff - potential[j]) - dist[i]
+                if budget <= 0 or lower(i, j) >= budget:
+                    continue
+                cost = edge(i, j, budget)
+                if i == start and j == goal:
+                    direct = cost
+                dist[j] = min(dist[j], dist[i] + cost)
+        return dist, direct
+
+    if target is None:  # All distances to plated walls, excluding the opposite bank.
+        return search(source, None, np.zeros(size))[0]
+    potential = search(target, None, None)[0] if size > 2 else np.zeros(size)
+    dist, direct = search(source, target, potential)
+    return dist[target], dist[target] < direct
+
+
+class _Plane:
+    """Implicit planar visibility graph. Bends occur only at substrate reflex vertices."""
+
+    def __init__(self, base, terminals):
+        self.face = base.buffer(GRID, join_style="mitre")
+        sh.prepare(self.face)
+        self.shapes = np.asarray([*terminals, *sh.points(_turns(base))])
+        self.n = len(terminals)
+
+    def __getitem__(self, pair):
+        i, j = pair
+        a, b = self.shapes[[i, j]]
+        ray = sh.shortest_line(a, b)
+        if not ray.length or self.face.covers(ray):
+            return ray.length
+        return _visible_gap(a, b, self.face) if min(i, j) < self.n else inf
+
+    def distance(self, limit):
+        """A* between two terminals. Projected distance to the goal is consistent."""
+        shapes, face = self.shapes, self.face
+
+        @lru_cache(maxsize=2)
+        def features(k):
+            return _features(shapes[k])
+
+        dist = np.full(len(shapes), inf)
+        dist[0] = 0
+        remaining = np.zeros(len(shapes))
+        remaining[2:] = sh.distance(shapes[1], shapes[2:])
+        pending = np.ones(len(shapes), bool)
+        while True:
+            scores = np.where(pending, dist + remaining, inf)
+            i = scores.argmin()
+            if scores[i] >= limit or i == 1:
+                return dist[1]
+            pending[i] = False
+            for ids in _batches(np.flatnonzero(pending)):
+                rays = sh.shortest_line(shapes[i], shapes[ids])
+                lengths = sh.length(rays)
+                budgets = np.minimum(dist[ids], limit - remaining[ids]) - dist[i]
+                use = lengths < budgets
+                valid = use & ((lengths == 0) | sh.covers(face, rays))
+                dist[ids[valid]] = dist[i] + lengths[valid]
+                for k in np.flatnonzero(use & ~valid & ((i == 0) | (ids == 1))):
+                    j = ids[k]
+                    left = features(0) if i == 0 else (shapes[[i]],) * 2
+                    right = features(1) if j == 1 else (shapes[[j]],) * 2
+                    gap = _projections(left, right, face, budgets[k])
+                    dist[j] = min(dist[j], dist[i] + gap)
+                limit = min(limit, dist[1])
+
+
+def _plane(base, terminals):
+    return _Plane(base, terminals)
+
+
+def _nearest(left, right):
+    if len(left) > len(right):
+        left, right = right, left
+    ids, distances = right.query_nearest(left.geometries, all_matches=False, return_distance=True)
+    x, y = ids[:, distances.argmin()]
+    return sh.shortest_line(left.geometries[x], right.geometries[y])
+
+
+def _detour(base, left, right, budget):
+    """A blocked nearest pair is not necessarily the winning pair. Use a
+    visible witness to restrict the search to components within its radius.
+    """
+    if len(left) > len(right):
+        left, right = right, left
+    if sum(sh.get_num_coordinates(t.geometries).sum() for t in (left, right)) <= _BATCH:
+        terminals = [sh.union_all(t.geometries) for t in (left, right)]
+        return _plane(base, terminals).distance(budget)
+    best = budget
+    if best == inf:
+        ids, distances = right.query_nearest(left.geometries, all_matches=False, return_distance=True)
+        for k in np.argsort(distances):
+            i, j = ids[:, k]
+            ray = sh.shortest_line(left.geometries[i], right.geometries[j])
+            if base.covers(ray):
+                best = ray.length
+                break
+    for a in left.geometries:
+        parts = right.geometries
+        if best < inf:
+            parts = parts[right.query(a, predicate="dwithin", distance=best)]
+        for b in parts:
+            ray = sh.shortest_line(a, b)
+            if ray.length < best:
+                if not ray.length or base.covers(ray):
+                    best = ray.length
+                else:
+                    best = min(best, _plane(base, [a, b]).distance(best))
+    return best if best < budget else inf
 
 
 def _dti(metal, layers, outer, solid, shortcuts, plated_shortcuts=()):
+    nearest = lru_cache(maxsize=512)(_nearest)
+    banks = [{lid: sh.STRtree(parts) for lid, parts in bank.items()} for bank in metal]
+    extras = [sh.STRtree([g]) for g in (*shortcuts, *plated_shortcuts)]
     best = inf
-    for a, b in product(*metal):
+    for a, b in sorted(product(*metal), key=lambda pair: pair[0] != pair[1]):
         if a == b and a in outer:
             continue
         lo, hi = sorted((layers[a], layers[b]), key=lambda layer: layer.z_bottom_nm)
         dz = max(0, hi.z_bottom_nm - lo.z_bottom_nm - lo.thickness_nm)
-        left, right = metal[0][a], metal[1][b]
-        ray = sh.shortest_line(left, right)
-        distance = ray.length
-        if shortcuts or (distance and not solid.covers(ray)):
-            graph = _plane(solid, [left, right, *shortcuts], single_pair=True)
-            distance = _shortest(graph, 0)[1]
-        best = min(best, hypot(distance, dz))
+        if dz >= best and not plated_shortcuts:
+            continue
+        shapes = [banks[0][a], banks[1][b], *extras]
+
+        def ray(i, j):
+            return nearest(shapes[min(i, j)], shapes[max(i, j)])
+
+        def lower(i, j):
+            return ray(i, j).length
+
+        def edge(i, j, budget):
+            chord = ray(i, j)
+            if not chord.length or solid.covers(chord):
+                return chord.length
+            return _detour(solid, shapes[i], shapes[j], budget)
+
+        start = 2 + len(shortcuts)
+        if dz < best:
+            # A visible pair of legs through one shortcut is a feasible
+            # witness, even if the shortest bank-to-bank chord is blocked.
+            for k in range(2, start):
+                x, y = ray(0, k), ray(1, k)
+                via = hypot(x.length + y.length, dz)
+                if via < best and (not x.length or solid.covers(x)) and (not y.length or solid.covers(y)):
+                    best = via
+            distance, _ = _network(start, lower, edge, limit=best)
+            best = min(best, hypot(distance, dz))
         if plated_shortcuts:
-            # Through-board plated slots short Z across all layers (dz = 0).
-            # Mask out the opposite domain so neither layer can teleport through it.
-            p_start = 2 + len(shortcuts)
-            p_end = p_start + len(plated_shortcuts)
-            p_graph = _plane(solid, [left, right, *shortcuts, *plated_shortcuts], single_pair=False)
-            g0 = p_graph.copy()
-            g0[1, :] = g0[:, 1] = inf
-            g1 = p_graph.copy()
-            g1[0, :] = g1[:, 0] = inf
-            d0 = _shortest(g0, 0)
-            d1 = _shortest(g1, 1)
-            p_best = (d0[p_start:p_end] + d1[p_start:p_end]).min(initial=inf)
-            best = min(best, p_best)
+            # Through-board plating shorts Z. Never traverse the opposite domain for free.
+            d0, d1 = (
+                _network(len(shapes), lower, edge, source=i, target=None, blocked=1 - i, limit=best)
+                for i in (0, 1)
+            )
+            best = min(best, (d0[start:] + d1[start:]).min())
     return None if best == inf else best
 
 
-def _mesh(solid, contacts, height):
+def _mesh(solid, contacts, height, levels=(), best=inf):
     """Sample the wall rings independently of copper. The fourth coordinate is arc length."""
     nodes, lengths, parts, initial = [], [], [], []
     neighbors = defaultdict(list)
-    levels = {0, height, *(z for _, z, _ in contacts)}
+    levels = {0, height, *levels, *(z for _, z, _ in contacts)}
     if height > 0:
         levels.add(height / 2)
     rings = sh.get_rings(sh.get_parts(solid))
     for r, ring in enumerate(rings):
         lengths.append(ring.length)
         s = 0
-        for a, b in pairwise(ring.coords):
+        xy = sh.get_coordinates(ring)
+        edges = sh.linestrings(np.stack([xy[:-1], xy[1:]], axis=1))
+        active = np.ones(len(edges), bool)
+        if best < inf:
+            # A path visiting ANY point of this span projects to at least
+            # these two distances, and still has to cover the full rise.
+            (_, z1, left), (_, z2, right) = contacts
+            dx, dy = sh.distance(edges, left), sh.distance(edges, right)
+            active = np.hypot(dx + dy, z1 - z2) <= best
+        for index, (a, b) in enumerate(pairwise(ring.coords)):
             d = hypot(b[0] - a[0], b[1] - a[1])
             count = max(2, min(24, ceil(d / 500000)))
             for z in (0, height):
                 segment = ((*a, z, s), (*b, z, s + d))
                 for p in segment:
                     neighbors[r, p[:3]].append(segment)
+            if not active[index]:
+                s += d
+                continue
             for k in range(count):
                 xy = tuple(x + (y - x) * k / count for x, y in zip(a, b))
                 for z in sorted(levels if not k else (0, height)):
+                    if best < inf and z in (0, height):
+                        if hypot(dx[index], z - z1) + hypot(dy[index], z - z2) > best:
+                            continue
                     initial.append((*xy, z, s + d * k / count))
                     if z in (0, height):
                         nodes.append((Point(xy), ((*a, z, s), (*b, z, s + d)), r))
@@ -187,50 +377,83 @@ def _mesh(solid, contacts, height):
             nodes.append((segment, ((*a, z, s), (*b, z, t)), r))
         if first < len(nodes):
             parts.append((owner, np.arange(first, len(nodes))))
-    return n, *map(np.asarray, zip(*nodes)), np.array(lengths), parts, np.asarray(initial), neighbors
-
-
-def _matrices(mesh, face, core, height):
-    """Every wall path is also a clearance candidate. Air adds unobstructed chords."""
-    n, nodes, spans, loops, lengths, parts, initial, _ = mesh
-    size = len(nodes)
-    z = np.r_[initial[:, 2], spans[n:, 0, 2]]
-    owner = np.full(size, -1)
-    for key, indices in parts:
-        owner[indices] = key
-    i, j = np.triu_indices(size, 1)
-    keep = (i < n) | (owner[i] != owner[j])
-    i, j = i[keep], j[keep]
-    dz = abs(z[i] - z[j])
-    flat = (dz == 0) & ((z[i] == 0) | (z[i] == height))
-    rays = sh.shortest_line(nodes[i], nodes[j])
-    chord = np.hypot(sh.length(rays), dz)
-    visible = flat.copy()
-    visible[flat] = sh.covers(face, rays[flat]) | (chord[flat] == 0)
-    clearance = flat.copy()
-    # Interior copper cannot begin a straight ray between elevations.
-    exposed = ~sh.contains_properly(core, nodes)
-    through = ~flat & exposed[i] & exposed[j]
-    clearance[through] = sh.disjoint(core, rays[through])
-    same = (loops[i] == loops[j]) & (loops[i] >= 0)
-    s = np.r_[initial[:, 3], spans[n:, :, 3].mean(axis=1)]
-    half = abs(spans[:, 0, 3] - spans[:, 1, 3]) / 2
-    half[:n] = 0
-    perimeter = lengths[loops[i]]
-    gap = abs(s[i] - s[j]) % perimeter
-    arc = np.where(
-        same, np.hypot(np.maximum(0, np.minimum(gap, perimeter - gap) - half[i] - half[j]), dz), inf
+    return (
+        n,
+        *map(np.asarray, zip(*nodes)),
+        np.array(lengths),
+        parts,
+        np.asarray(initial).reshape(-1, 4),
+        neighbors,
     )
 
-    def matrix(ok):
-        cost = np.full((size, size), inf)
-        wall = np.zeros((size, size), bool)
-        straight = np.where(ok, chord, inf)
-        cost[i, j] = np.minimum(arc, straight)
-        wall[i, j] = arc < straight
-        return np.minimum(cost, cost.T), wall | wall.T
 
-    return matrix(visible), matrix(visible | clearance)
+class _Wall:
+    """Implicit wall graph. Only predecessors need to retain the chosen leg type."""
+
+    def __init__(self, mesh, face, core, height, air):
+        n, self.nodes, spans, self.loops, self.lengths, _, initial, _ = mesh
+        self.z = np.r_[initial[:, 2], spans[n:, 0, 2]]
+        self.s = np.r_[initial[:, 3], spans[n:, :, 3].mean(axis=1)]
+        self.half = abs(spans[:, 0, 3] - spans[:, 1, 3]) / 2
+        self.half[:n] = 0
+        self.exposed = ~sh.contains_properly(core, self.nodes)
+        self.face, self.core, self.height, self.air = face, core, height, air
+        self.n = n
+
+    def legs(self, i, j):
+        dz = abs(self.z[i] - self.z[j])
+        flat = (dz == 0) & ((self.z[i] == 0) | (self.z[i] == self.height))
+        through = ~flat & self.exposed[i] & self.exposed[j] & self.air
+        straight = np.full(dz.shape, inf)
+        use = flat | through
+        if use.any():
+            rays = sh.shortest_line(self.nodes[i[use]], self.nodes[j[use]])
+            length = sh.length(rays)
+            if self.air:
+                ok = flat[use].copy()
+                ok[~ok] = sh.disjoint(self.core, rays[~ok])
+            else:
+                ok = (length == 0) | sh.covers(self.face, rays)
+            straight[use] = np.where(ok, np.hypot(length, dz[use]), inf)
+        same = (self.loops[i] == self.loops[j]) & (self.loops[i] >= 0)
+        perimeter = self.lengths[self.loops[i]]
+        gap = abs(self.s[i] - self.s[j]) % perimeter
+        along = np.maximum(0, np.minimum(gap, perimeter - gap) - self.half[i] - self.half[j])
+        arc = np.where(same, np.hypot(along, dz), inf)
+        return np.minimum(arc, straight), arc < straight
+
+    def attach(self, ids):
+        """Start on any segment of this contact. Relax each unsettled wall node once per row."""
+        dist = np.full(self.n, inf)
+        prev = np.full(self.n, -1)
+        wall = np.zeros(self.n, bool)
+        for j in _batches(np.arange(self.n)):
+            width = _BATCH // len(j)
+            for start in range(0, len(ids), width):
+                segments = ids[start : start + width]
+                costs, arcs = self.legs(np.repeat(segments, len(j)), np.tile(j, len(segments)))
+                k = costs.reshape(-1, len(j)).argmin(axis=0)
+                selected = k * len(j) + np.arange(len(j))
+                better = costs[selected] < dist[j]
+                dest = j[better]
+                dist[dest] = costs[selected[better]]
+                prev[dest] = segments[k[better]]
+                wall[dest] = arcs[selected[better]]
+
+        pending = np.ones(self.n, bool)
+        for _ in range(self.n):
+            scores = np.where(pending, dist, inf)
+            i = scores.argmin()
+            if scores[i] == inf:
+                break
+            pending[i] = False
+            for j in _batches(np.flatnonzero(pending & (dist > dist[i]))):
+                costs, arcs = self.legs(np.full_like(j, i), j)
+                better = dist[i] + costs < dist[j]
+                dest = j[better]
+                dist[dest] = dist[i] + costs[better]
+                prev[dest], wall[dest] = i, arcs[better]
+        return dist, prev, wall
 
 
 def _tighten(path, mesh, wall, air, face, core, height):
@@ -242,7 +465,7 @@ def _tighten(path, mesh, wall, air, face, core, height):
     starts, ends = spans[path, 0].tolist(), spans[path, 1].tolist()
     points = starts.copy()
     points[1:-1] = initial[path[1:-1]].tolist()
-    arcs = [lengths[loops[i]] if wall[i, j] else 0 for i, j in pairwise(path)]
+    arcs = [lengths[loops[i]] if flag else 0 for i, flag in zip(path, wall)]
     levels = [p[2] for p in points]
     flat = [a == b and a in (0, height) for a, b in pairwise(levels)]
 
@@ -308,107 +531,184 @@ def _tighten(path, mesh, wall, air, face, core, height):
     return total
 
 
-def _bounds(contacts, solid, surface, air):
-    """A path between elevations must reach a wall. Its projection must
-    also cross every separating section of the substrate."""
-    shapes = np.array([g for _, _, g in contacts])
-    z = np.array([z for _, z, _ in contacts])
-    xy = sh.distance(shapes[:, None], shapes.copy())
-    if not air:
-        boxes = sh.bounds(shapes)
-        for ring in sh.get_rings(sh.get_parts(surface)):
-            for axis, mid in enumerate(ring.centroid.coords[0]):
-                across = (boxes[:, axis + 2, None] < mid) & (boxes[:, axis] > mid)
-                if across.any():
-                    bounds = surface.bounds
-                    section = sh.LineString([(y, mid) if axis else (mid, y) for y in bounds[1 - axis :: 2]])
-                    gaps = sh.distance(shapes[:, None], sh.get_parts(section.intersection(surface)))
-                    via = (gaps[:, None, :] + gaps[None, :, :]).min(axis=2, initial=inf)
-                    xy = np.where(across | across.T, np.maximum(xy, via), xy)
-    access = sh.distance(shapes, solid.boundary)
-    legs = access[:, None] + access
-    return legs + np.hypot(np.maximum(0, xy - legs), z[:, None] - z)
-
-
-def _solve(mesh, metric, air, face, core, height, count, bounds):
-    """Attach each part independently. Paths through floating conductors cost zero inside them."""
+def _solve(mesh, face, core, height, air, best):
+    """Shortest paths from the two contacts meet at a wall sample or directly."""
     n, _, spans, loops, _, parts, _, _ = mesh
-    costs, wall = metric
-    m = len(parts)
-    weights = np.full((n + m, n + m), inf)
-    weights[:n, :n] = costs[:n, :n]
-    anchors = []
-    for k, (_, ids) in enumerate(parts):
-        closest = ids[costs[ids, :n].argmin(axis=0)]
-        anchors.append(closest)
-        weights[n + k, :n] = costs[closest, np.arange(n)]
-    distances, prev = _shortest(weights, np.arange(n, n + m), return_predecessors=True)
+    (_, left), (_, right) = parts
+    graph = _Wall(mesh, face, core, height, air)
+    # Same-face routes are handled in leg(). Keep all contacts for attachment below.
+    direct_left = left[graph.exposed[left]]
+    direct_right = right[graph.exposed[right]]
+    pairs = len(direct_left) * len(direct_right)
+    for start in range(0, pairs, _BATCH):
+        k = np.arange(start, min(start + _BATCH, pairs))
+        i, j = np.divmod(k, len(direct_right))
+        costs, _ = graph.legs(direct_left[i], direct_right[j])
+        best = min(best, costs.min())
 
-    def trace(k, v):
-        path = [v]
-        while prev[k, v] < n:
-            v = prev[k, v]
+    def trace(prev, flags, v):
+        path, arcs = [v], []
+        while v < n:
+            arcs.append(flags[v])
+            v = prev[v]
             path.append(v)
-        return [anchors[k][v], *reversed(path)]
+        return path, arcs
 
-    result = np.full((count, count), inf)
-    for a, b in sorted(combinations(range(m), 2), key=lambda pair: bounds[pair]):
-        i, left = parts[a]
-        j, right = parts[b]
-        if i == j:
+    if not n:
+        return best
+    a, pa, wa = graph.attach(left)
+    b, pb, wb = graph.attach(right)
+    via = a + b
+    best = min(best, via.min())
+    seen = set()
+    for v in np.argsort(via):
+        if not np.isfinite(via[v]):
+            break
+        p, x = trace(pa, wa, v)
+        q, y = trace(pb, wb, v)
+        path = p[::-1] + q[1:]
+        if len(set(path)) != len(path):
             continue
-        direct = costs[np.ix_(left, right)].min()
-        via = distances[a, :n] + distances[b, :n]
-        best = min(result[i, j], direct, via.min())
-        if bounds[a, b] + GRID / 10 < best and np.isfinite(via.min()):
-            seen = set()
-            seen_edges = set()
-            order = np.argsort(via)
-            # Deduplicate by (ring, segment) homotopy class and cover every boundary segment.
-            for v in order:
-                if not np.isfinite(via[v]):
-                    break
-                edge_key = (int(loops[v]), tuple(spans[v].ravel()))
-                if len(seen) >= 16 and edge_key in seen_edges:
-                    continue
-                path = trace(a, v) + trace(b, v)[-2::-1]
-                if len(set(path)) != len(path):
-                    continue
-                sig = tuple(k for k, _ in groupby((int(loops[u]), tuple(spans[u].ravel())) for u in path[1:-1]))
-                if sig in seen:
-                    continue
-                seen.add(sig)
-                seen_edges.add(edge_key)
-                best = min(best, _tighten(path, mesh, wall, air, face, core, height))
-        result[i, j] = result[j, i] = best
-    return result
+        flags = x[::-1] + y
+        sig = tuple((int(loops[u]), tuple(spans[u].ravel())) for u in path), tuple(flags)
+        if sig not in seen:
+            seen.add(sig)
+            best = min(best, _tighten(path, mesh, flags, air, face, core, height))
+    return best
+
+
+def _bounds(left, right, dz, solid, surface, air, best):
+    """Stream one row at a time. A change in elevation requires access to the wall.
+
+    A surface path must also cross every separating section. Its projected
+    length is at least the sum of the two distances to the same component.
+    """
+    tree = sh.STRtree(right)
+    boundary = solid.boundary
+    for a in left:
+        right = tree.geometries
+        if best < inf:
+            ids = tree.query(a, predicate="dwithin", distance=best)
+            if not len(ids):
+                continue
+            right = right[ids]
+        xy = sh.distance(a, right)
+        improves = np.hypot(xy, dz) < best
+        right = right[improves]
+        if not len(right):
+            continue
+        xy = xy[improves]
+        legs = a.distance(boundary) + sh.distance(right, boundary)
+        boxes = sh.bounds(right)
+        bounds = legs + np.hypot(np.maximum(0, xy - legs), dz)
+        if not air and (bounds < best).any():
+            for ring in sh.get_rings(sh.get_parts(surface)):
+                for axis, mid in enumerate(ring.centroid.coords[0]):
+                    across = ((a.bounds[axis + 2] < mid) & (boxes[:, axis] > mid)) | (
+                        (a.bounds[axis] > mid) & (boxes[:, axis + 2] < mid)
+                    )
+                    ids = np.flatnonzero(across & (bounds < best))
+                    if len(ids):
+                        section = sh.LineString(
+                            [(y, mid) if axis else (mid, y) for y in surface.bounds[1 - axis :: 2]]
+                        )
+                        via = np.full(len(ids), inf)
+                        for part in sh.get_parts(section.intersection(surface)):
+                            via = np.minimum(via, a.distance(part) + sh.distance(right[ids], part))
+                        xy[ids] = np.maximum(xy[ids], via)
+                        bounds[ids] = legs[ids] + np.hypot(np.maximum(0, xy[ids] - legs[ids]), dz)
+        for k in np.argsort(bounds):
+            if bounds[k] >= best:
+                break
+            yield bounds[k], a, right[k]
 
 
 def _routes(solid, surface, contacts, height, count):
+    groups = [defaultdict(list) for _ in range(count)]
+    for owner, level, shape in contacts:
+        groups[owner][level].extend(_atoms(shape))
+    groups = [{z: np.asarray(parts) for z, parts in group.items()} for group in groups if group]
+    trees = [{z: sh.STRtree(parts) for z, parts in group.items()} for group in groups]
+    levels = {z for group in groups for z in group}
     face = surface.buffer(GRID, join_style="mitre")
     core = solid.buffer(-GRID, join_style="mitre")
     sh.prepare(face)
     sh.prepare(core)
-    if len({z for _, z, _ in contacts}) == 1 and contacts[0][1] in (0, height):
-        ids = sorted({k for k, _, _ in contacts})
-        shapes = [sh.union_all([g for k, _, g in contacts if k == i]) for i in ids]
-        count = len(shapes)
-        graph = _plane(surface, shapes)
-        air = sh.distance(np.asarray(shapes)[:, None], shapes)
-        creep = _shortest(graph, 0)[1]
-        graph[2:count] = inf  # Remove floating bridges for comparison.
-        direct = _shortest(graph, 0)[1]
-        clearance = _shortest(air, 0)[1]
-        return clearance, creep, creep < direct or clearance < air[0, 1]
-    mesh = _mesh(solid, contacts, height)
-    surface_cost, air_cost = _matrices(mesh, face, core, height)
 
-    args = face, core, height, count
-    creep = _solve(mesh, surface_cost, False, *args, _bounds(contacts, solid, surface, False))
-    air = _solve(mesh, air_cost, True, *args, _bounds(contacts, solid, surface, True))
-    air = np.minimum(creep, air)
-    c, a = _shortest(creep, 0)[1], _shortest(air, 0)[1]
-    return a, c, c < creep[0, 1] or a < air[0, 1]
+    # Retain source and destination queries across the two metrics.
+    terminal_ray = lru_cache(maxsize=8 * len(groups))(_nearest)
+    other_ray = lru_cache(maxsize=512)(_nearest)
+
+    def nearest(i, j, z, w):
+        if i > j:
+            i, j, z, w = j, i, w, z
+        lookup = terminal_ray if i < 2 else other_ray
+        return lookup(trees[i][z], trees[j][w])
+
+    def lower(i, j):
+        return min(hypot(nearest(i, j, z, w).length, z - w) for z, w in product(groups[i], groups[j]))
+
+    def wrap(i, j, z, w, a, b, air, best):
+        if best == inf and {z, w} == {0, height}:
+            # A feasible vertical drop at a corner gives a first upper bound.
+            for ring in sh.get_rings(sh.get_parts(solid)):
+                corners = sh.points(sh.get_coordinates(ring))
+                x, y = sh.shortest_line(a, corners), sh.shortest_line(b, corners)
+                dx, dy = sh.length(x), sh.length(y)
+                ok = (
+                    np.ones(len(x), bool)
+                    if air
+                    else ((sh.covers(face, x) | (dx == 0)) & (sh.covers(face, y) | (dy == 0)))
+                )
+                best = min(best, (dx[ok] + dy[ok] + height).min(initial=inf))
+                u, v = dx.argmin(), dy.argmin()
+                if (not dx[u] or face.covers(x[u])) and (not dy[v] or face.covers(y[v])):
+                    gap = abs(ring.project(corners[u]) - ring.project(corners[v]))
+                    arc = min(gap, ring.length - gap)
+                    best = min(best, dx[u] + dy[v] + hypot(arc, height))
+        mesh = _mesh(solid, [(i, z, a), (j, w, b)], height, levels, best)
+        return _solve(mesh, face, core, height, air, best)
+
+    def leg(i, j, budget, air):
+        best = budget
+        # A same-face path projects onto the face without increasing length.
+        # Air can cross any void. Surface travel must detour around credited slots.
+        for z in sorted(groups[i].keys() & groups[j].keys() & {0, height}):
+            ray = nearest(i, j, z, z)
+            if ray.length >= best:
+                continue
+            if air or not ray.length or face.covers(ray):
+                best = ray.length
+            else:
+                best = min(best, _detour(surface, trees[i][z], trees[j][z], best))
+        for z, w in product(groups[i], groups[j]):
+            if z == w and z in (0, height):
+                continue
+            if hypot(nearest(i, j, z, w).length, z - w) >= best:
+                continue
+
+            def candidates():
+                return _bounds(groups[i][z], groups[j][w], z - w, solid, surface, air, best)
+
+            first = min(candidates(), key=lambda entry: entry[0], default=None)
+            if first is None:
+                continue
+            _, a, b = first
+            best = wrap(i, j, z, w, a, b, air, best)
+            for bound, a, b in candidates():
+                if bound < best and (a is not first[1] or b is not first[2]):
+                    best = wrap(i, j, z, w, a, b, air, best)
+        return best if best < budget else inf
+
+    def surface_leg(i, j, budget):
+        return leg(i, j, budget, False)
+
+    def air_leg(i, j, budget):
+        return leg(i, j, budget, True)
+
+    creep, surface_bridge = _network(len(groups), lower, surface_leg)
+    clearance, air_bridge = _network(len(groups), lower, air_leg)
+    return min(clearance, creep), creep, surface_bridge or air_bridge
 
 
 def _measure(spec, domains, stack, copper, floating, geometry):
@@ -447,8 +747,7 @@ def _measure(spec, domains, stack, copper, floating, geometry):
     bridged = False
     if {0, 1} <= {i for i, _, _ in contacts}:
         air, creep, bridged = _routes(solid, surface, contacts, height, count)
-    banks = [{lid: sh.union_all(parts) for lid, parts in bank.items()} for bank in metal]
-    dti = _dti(banks, layers, outer, solid, shortcuts, plated)
+    dti = _dti(metal, layers, outer, solid, shortcuts, plated)
     violations = []
     for name, value, limit in (
         ("air_clearance", air, spec.min_clearance_nm),
@@ -501,7 +800,9 @@ def _validate_barriers(mapping, domains):
     covered = set()
     for spec in mapping.galvanic_barriers:
         if spec.domain_a_id == spec.domain_b_id:
-            raise AssumptionViolation(HypothesisId.H08, f"Barrier {spec.barrier_id} requires distinct domains")
+            raise AssumptionViolation(
+                HypothesisId.H08, f"Barrier {spec.barrier_id} requires distinct domains"
+            )
         endpoints = {spec.domain_a_id, spec.domain_b_id}
         if not endpoints <= domains.keys():
             raise AssumptionViolation(HypothesisId.H08, f"Unknown domain on barrier {spec.barrier_id}")
@@ -523,6 +824,8 @@ def _validate_barriers(mapping, domains):
 
 def _substrate(outline, drills):
     rim = Polygon(coords(outline.outer_ring))
+    if rim.is_empty or not rim.is_valid:
+        raise AssumptionViolation(HypothesisId.H08, "Invalid insulation outline")
     cuts = [(s.slot_id, s.polygon, s.plated) for s in outline.milled_slots]
     milled_count = len(cuts)
     cuts.extend((d.drill_id, d.slot_outline, False) for d in drills if d.kind == "slot_npth")
@@ -595,6 +898,9 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
     if not stack:
         raise AssumptionViolation(HypothesisId.H08, "Barrier requires copper layers")
     copper = list(copper_polygons(view))
+    for lid, net, shape in copper:
+        if shape.is_empty or not shape.is_valid:
+            raise AssumptionViolation(HypothesisId.H08, f"Invalid copper on layer {lid}, net {net}")
     unassigned = defaultdict(list)
     for lid, net, shape in copper:
         if net == 0:
@@ -605,7 +911,10 @@ def check_insulation(board: BoardIR, canonical: CanonicalBoard) -> InsulationFac
             and c.body_outline
             and not any(p.net_id for p in c.pads)
         ):
-            unassigned[stack[-1 if c.side == "top" else 0].layer_id].append(Polygon(coords(c.body_outline)))
+            body = Polygon(coords(c.body_outline)) if len(c.body_outline) >= 3 else Polygon()
+            if body.is_empty or not body.is_valid:
+                raise AssumptionViolation(HypothesisId.H08, f"Invalid floating body outline for {c.refdes}")
+            unassigned[stack[-1 if c.side == "top" else 0].layer_id].append(body)
     groups = defaultdict(list)
     for lid, part, root in floating_parts(board, canonical.topology, unassigned):
         groups[root].append((lid, part))
