@@ -218,7 +218,11 @@ def _rails(board, field_model):
             require(
                 e.skip_reason != SkipReason.NONE, f"{rail.rail_id}: missing skip reason", HypothesisId.H07
             )
-            cases.append(OperatingPointResult(case_id=rail.rail_id, verdict=verdict, notes=e.notes))
+            cases.append(
+                OperatingPointResult(
+                    case_id=rail.rail_id, verdict=verdict, skip_reason=e.skip_reason, notes=e.notes
+                )
+            )
             continue
         nodes = {"source": source}
         drop = None
@@ -339,15 +343,25 @@ def _has_physical_spice_stimulus(component, voltages) -> bool:
     return len({voltages[n] for n in nets if n in voltages}) >= 2
 
 
-def _spice(component, part, model, voltages, binary):
+def _spice(component, part, model, voltages, binary, auxiliary=False):
     lines, prefix, pins = _closure(model)
-    instances, tie_bulk = _bindings(component, part, model, prefix, pins)
-    ports = [port for instance in instances for port in instance if port is not None]
-    nets = [net for _, net in ports]
-    require(
-        0 not in nets and _has_physical_spice_stimulus(component, voltages),
-        "Missing DC stimulus for SPICE model",
-    )
+    try:
+        instances, tie_bulk = _bindings(component, part, model, prefix, pins)
+        ports = [port for instance in instances for port in instance if port is not None]
+        nets = [net for _, net in ports]
+        require(
+            0 not in nets and _has_physical_spice_stimulus(component, voltages),
+            "Missing DC stimulus for SPICE model",
+        )
+    except AssumptionViolation as exc:
+        if not auxiliary or exc.hypothesis_id != HypothesisId.H02:
+            raise
+        return OperatingPointResult(
+            case_id=circuit_case_id(component),
+            verdict=Verdict.INCONCLUSIVE,
+            skip_reason=SkipReason.CIRCUIT_BINDING_UNAVAILABLE,
+            notes=[exc.message],
+        )
     probes = []
     for n in sorted(set(nets)):
         if n in voltages:
@@ -488,6 +502,7 @@ def _ibis(c, s, up, load, note, binary):
 
 
 def _spice_case(c, part, voltages, binary, auxiliary):
+    require(verified(part, c.part_id), f"{c.refdes}: unverified circuit bundle")
     if auxiliary and not _has_physical_spice_stimulus(c, voltages):
         return OperatingPointResult(
             case_id=circuit_case_id(c),
@@ -495,28 +510,17 @@ def _spice_case(c, part, voltages, binary, auxiliary):
             skip_reason=SkipReason.NOT_APPLICABLE_UNSTIMULATED,
             notes=["Unstimulated auxiliary SPICE candidate"],
         )
-    try:
-        require(verified(part, c.part_id), f"{c.refdes}: unverified circuit bundle")
-        eligible = [m for m in part.spice_models if m.verdict == Verdict.VERIFIED]
-        require(len(eligible) == 1, "Expected exactly one verified SPICE model")
-        model = eligible[0]
-        require(
-            model.qualification_status == "pass_behavioral"
-            and model.security_scan_passed
-            and not model.security_flags
-            and _qualified_version(model.ngspice_version.strip()),
-            f"{c.refdes}: behavioral SPICE qualification required",
-        )
-        return _spice(c, part, model, voltages, binary)
-    except AssumptionViolation as exc:
-        if not auxiliary or exc.hypothesis_id != HypothesisId.H02:
-            raise
-        return OperatingPointResult(
-            case_id=circuit_case_id(c),
-            verdict=Verdict.INCONCLUSIVE,
-            skip_reason=SkipReason.CIRCUIT_BINDING_UNAVAILABLE,
-            notes=[exc.message],
-        )
+    eligible = [m for m in part.spice_models if m.verdict == Verdict.VERIFIED]
+    require(len(eligible) == 1, "Expected exactly one verified SPICE model")
+    model = eligible[0]
+    require(
+        model.qualification_status == "pass_behavioral"
+        and model.security_scan_passed
+        and not model.security_flags
+        and _qualified_version(model.ngspice_version.strip()),
+        f"{c.refdes}: behavioral SPICE qualification required",
+    )
+    return _spice(c, part, model, voltages, binary, auxiliary)
 
 
 def evaluate_operating_points(

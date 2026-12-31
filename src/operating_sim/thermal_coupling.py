@@ -3,12 +3,14 @@
 import json
 import math
 from collections import defaultdict
+from decimal import Decimal
 
 from shapely import Polygon
 
 from common_primitives.pads import (
     courtyard_fallback_ids,
     has_trusted_package_body,
+    outer_copper_layer_ids,
     pad_shapely_nm,
     resolve_thermal_pads,
 )
@@ -39,7 +41,7 @@ def _ratings(c, part, heat_pads):
         if explicit is not None:
             if catalog is not None:
                 _check(
-                    round(catalog * 1000) == explicit,
+                    round(Decimal(str(catalog)) * 1000) == explicit,
                     f"{c.refdes}: explicit {name} conflicts with verified datasheet",
                 )
             return explicit / 1000
@@ -61,12 +63,14 @@ def _ratings(c, part, heat_pads):
     limit = rating("tj_max_k", c.tj_max_mk)
     if jb is not None:
         _check(0 < jb < math.inf, f"{c.refdes}: invalid JB")
-    if heat_pads or bot is not None:
+    if bot is not None:
+        _check(0 < bot < math.inf, f"{c.refdes}: invalid JC_bot")
+    if heat_pads:
         _check(
             jb is not None and c.thermal_model_kind != "pad_surface_only",
             f"{c.refdes}: verified JB required",
         )
-        _check(bot and math.isfinite(bot) and bot > 0, f"{c.refdes}: verified JC_bot required")
+        _check(bot is not None, f"{c.refdes}: verified JC_bot required")
     return bot, jb, top, limit
 
 
@@ -74,8 +78,7 @@ def _contact(canonical, component, pads):
     """Require positive same-net copper area on an outer face per pad after drilling."""
     if not pads:
         return False
-    ordered = sorted(canonical.stackup.layers, key=lambda ly: (ly.z_bottom_nm, ly.layer_id))
-    outer_lids = {ly.layer_id for ly in (ordered[0], ordered[-1]) if ly.kind == "copper"}
+    outer_lids = set(outer_copper_layer_ids(canonical))
     fab = canonical.exact_fab_view
     if not fab.post_drill_copper and not fab.pre_drill_copper:
         # Topology-only legacy fields have no polygon view. Use the per-pad
@@ -230,6 +233,7 @@ def evaluate_thermal_coupling(
     results, violations = [], []
     temps, powers = {}, {}
     residual = 0.0
+    fixed_power_stable = True
     ceiling = board_ceiling_k(board)
 
     def runaway(reason, **context):
@@ -271,7 +275,10 @@ def evaluate_thermal_coupling(
                     if surface else "Unrated component pad temperature ceiling exceeded"
                 )
                 runaway(reason, refdes=ref, pad_k=pad, limit_k=ceiling)
-            powers[ref] = prev
+            powers[ref] = nominal
+            if nominal != prev:
+                powers[ref] = (1 - damping_alpha) * prev + damping_alpha * nominal
+                fixed_power_stable &= math.isclose(prev, nominal, rel_tol=ENERGY_LIMIT, abs_tol=1e-12)
             if unrated_out is not None:
                 # Only explicit surface models publish the pad sample as their measurement.
                 unrated_out[c.component_id] = pad if surface else None
@@ -374,7 +381,7 @@ def evaluate_thermal_coupling(
         spatial_joule_heat_map=_joule(field_model)
         if contract is None or contract.couple_dc_joule_heat
         else [],
-        converged=residual <= tol_k and energy <= ENERGY_LIMIT and not violations,
+        converged=fixed_power_stable and residual <= tol_k and energy <= ENERGY_LIMIT and not violations,
         thermal_runaway_detected=bool(violations),
     )
     return results, state, violations

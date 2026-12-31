@@ -1155,6 +1155,7 @@ def test_h07_skip_reasons_no_phantom_values():
     )
     result = simulate_operating_point(b, c, f)
     case = result.operating_points[0]
+    assert case.skip_reason == dc_reason
     assert case.verdict == Verdict.SKIPPED and not case.node_voltages_v
     assert not case.device_powers_w and not case.device_currents_a
     skipped = [m for m in result.metrics if m.verdict == Verdict.SKIPPED]
@@ -1987,10 +1988,13 @@ def test_stimulated_binding_containment_and_explicit_scope(tmp_path, monkeypatch
     path.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
     parts = spice(path, pin_binding_verified=False)
     b, c, f = fixture(device(thermal_model_kind="pad_surface_only"), dc=True)
+    f = change(f, fidelity_mode=FidelityMode.FULL_3D)
     result = simulate_operating_point(b, c, f, parts=parts)
     case = result.operating_points[-1]
     assert result.overall_verdict == case.verdict == Verdict.INCONCLUSIVE
     metric = next(m for m in result.metrics if m.key == "spice:U1")
+    assert metric.fidelity_mode == FidelityMode.FULL_3D
+    assert metric.executed_fidelity_mode == FidelityMode.TWO_D_ONLY
     assert metric.skip_reason == case.skip_reason == SkipReason.CIRCUIT_BINDING_UNAVAILABLE
     assert metric.value is metric.error_bounds is None and metric.notes == case.notes
     selected = change(b, contract=change(b.contract, spice_component_ids=[1]))
@@ -2007,3 +2011,27 @@ def test_stimulated_binding_containment_and_explicit_scope(tmp_path, monkeypatch
     result = simulate_operating_point(excluded, c, f, parts=parts)
     assert result.final_coupled_state.device_power_map_w == {"U1": 1}
     assert [case.case_id for case in result.operating_points] == ["pos", "neg"]
+
+
+@pytest.mark.parametrize("mode", [None, "pad_surface_only"])
+def test_generic_bottom_rating_without_exposed_pad(mode):
+    data = fixture(device(thermal_model_kind=mode, r_theta_jb_mk_per_w=None))
+    parts = bundle(datasheets=[sheet(r_theta_jc_bot_k_per_w=30.0, r_theta_jb_k_per_w=None)])
+    devices, state, _ = evaluate_thermal_coupling(*data, parts=parts)
+    assert not devices and state.device_power_map_w == {"U1": 1}
+    _, updated, _ = evaluate_thermal_coupling(
+        *data, parts=parts, prior_state=state, spice_powers_w={"U1": 2.0}, damping_alpha=0.6
+    )
+    assert updated.device_power_map_w["U1"] == pytest.approx(1.6)
+    assert not updated.converged
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_auxiliary_spice_security_fails_loudly(tmp_path, tamper):
+    path = tmp_path / "part.lib"
+    path.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
+    parts = spice(path, security_scan_passed=tamper)
+    if tamper:
+        path.write_text(path.read_text().replace("100", "200"))
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        simulate_operating_point(*fixture(device(), dc=True), parts=parts)

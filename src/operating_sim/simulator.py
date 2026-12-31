@@ -18,8 +18,6 @@ NUMERIC_ONLY_NOTE: str = NUMERIC_ONLY
 def _executed_mode(extraction) -> FidelityMode:
     if extraction is None:
         return FidelityMode.TWO_D_ONLY
-    if isinstance(extraction, FieldModel):
-        return extraction.fidelity_mode
     return extraction.executed_fidelity_mode or extraction.fidelity_mode
 
 
@@ -261,7 +259,7 @@ def simulate_operating_point(
                     method,
                     tier=tier,
                     skip_reason=reason,
-                    extraction=rail or field_model,
+                    extraction=rail,
                 )
                 continue
             for node, v in case.node_voltages_v.items():
