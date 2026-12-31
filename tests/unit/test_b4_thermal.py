@@ -848,6 +848,46 @@ def test_sheet_bin_empty_bore_piece_and_mixed_metal():
         th._sheet_weights(d, cells, 0, 0.5, 0.5, np.ones(4, bool))
 
 
+def test_empty_copper_layer_on_mixed_cropped_outline():
+    b, c = case(cold(), single=True, pads=(), power=0)
+    ring = [pt(0, 0), pt(10, 0), pt(10, 10), pt(4, 10), pt(4, 5), pt(0, 5)]
+    b.outline.outer_ring[:] = ring
+    c.exact_fab_view.outline.outer_ring[:] = ring
+    c.exact_fab_view.post_drill_copper.clear()
+    c.solver_views.dc_view.copper_sheets.clear()
+    d = th._domain(b, c, crop_box=roi(4))
+    assert isinstance(d.outline, sh.GeometryCollection)
+    assert d.layers[-1].metal.is_empty
+
+
+def test_sheet_bin_mixed_outline_and_empty_local_copper():
+    circle = sh.Point(2, 2).buffer(1, quad_segs=256)
+    remote = cb.IntPolygonNm(exterior=[pt(x, y) for x, y in circle.exterior.coords[:-1]])
+    b, c = case(cold(), single=True, pads=(), power=0, copper=[remote])
+    ring = [pt(0, 0), pt(10, 0), pt(10, 4.5), pt(4.625, 4.5), pt(4.625, 10), pt(0, 10)]
+    b.outline.outer_ring[:] = ring
+    c.exact_fab_view.outline.outer_ring[:] = ring
+    heat_map = [heat(4.5, 4.5, layer=2)]
+    d = th._domain(b, c, spatial_joule_heat_map=heat_map)
+    metal = d.layers[-1].metal
+    assert sh.get_num_coordinates(metal) >= 1000
+    local = th._nearby(metal, (4, 4, 5, 5))
+    assert isinstance(local, sh.GeometryCollection) and local.is_empty
+    # The notch bisects a fine cell and leaves a line along its lower edge.
+    cell = sh.box(4.5, 4.5, 4.75, 4.75).intersection(d.outline)
+    assert {part.geom_type for part in cell.geoms} == {"Polygon", "LineString"}
+
+    result = th.extract_thermal_2d(b, c, spatial_joule_heat_map=heat_map)
+    assert result.energy_balance_residual <= 1e-6
+    source = th._network(d).source
+    # Twelve full squares and two half squares share the 10 mW bin.
+    np.testing.assert_allclose(np.sort(source[source > 0]), np.array([1, 1] + [2] * 12) * 0.01 / 26)
+
+    with pytest.raises(AssumptionViolation, match="no solid") as exc:
+        th.extract_thermal_2d(b, c, spatial_joule_heat_map=[heat(6.5, 6.5, layer=2)])
+    assert exc.value.hypothesis_id == th.HypothesisId.H11
+
+
 def test_sheet_bin_overlays_exclude_remote_copper_and_bores(monkeypatch):
     # L4-116 / L5-131: count the vertices reaching GEOS instead of timing a host.
     d = th._domain(*case(cold()))
@@ -1306,7 +1346,7 @@ def test_dense_via_projections_preserve_heat_contacts_and_grid_cap(monkeypatch):
     assert m.source.sum() == pytest.approx(0.01)
     assert m.surface.sum() == pytest.approx(1)
     result = th.extract_thermal_2d(*inputs, spatial_joule_heat_map=heat_map)
-    assert any("Via rim projections" in note for note in result.notes)
+    assert any("Via rim projections (fine)" in note for note in result.notes)
     assert result.energy_balance_residual <= 1e-6
     monkeypatch.setattr(th, "_MAX_GRID_CELLS", 10)
     with pytest.raises(CandidateViolation, match="Thermal grid"):

@@ -289,7 +289,9 @@ def _domain(
             depth *= fab.copper_thickness_scale_ppm / 1e6
             metal = sh.union_all(
                 [_poly(p) for r in sheets if r.layer_id == spec.layer_id for p in r.polygons]
-            ).intersection(outline)
+            )
+            if not metal.is_empty:
+                metal = metal.intersection(outline)
         conductor = spec.kind == "copper"
         layers.append(
             Layer(
@@ -629,7 +631,10 @@ def _grid(d, fine, notes=None):
         original = n
         x, y, n = axes(clearance)
         if notes is not None:
-            notes.append(f"Via rim projections spaced at {clearance:g} mm: {original} to {n} grid cells.")
+            level = "fine" if fine else "coarse"
+            notes.append(
+                f"Via rim projections ({level}) spaced at {clearance:g} mm: {original} to {n} grid cells."
+            )
     if n > _MAX_GRID_CELLS:
         raise CandidateViolation(CandidateViolationCode.CV_COMPLEXITY, f"Thermal grid {n} cells")
     return x, y, territory
@@ -689,7 +694,13 @@ def _sheet_weights(d, tree, z, x, y, solid):
     keep = solid_area > 0
     idx, pieces = idx[keep], pieces[keep]
     metal = _nearby(d.layers[z].metal, box.bounds)
-    areas = solid_area[keep] if metal.covers(box) else sh.area(sh.intersection(pieces, metal))
+    # Conversely, clipping remote copper can leave an empty collection
+    # opposite a mixed polygon/line cell at an outline notch.
+    areas = (
+        solid_area[keep]
+        if metal.is_empty or metal.covers(box)
+        else sh.area(sh.intersection(pieces, metal))
+    )
     if not np.any(areas > 0):
         areas = solid_area[keep]
     pos = areas > 0
