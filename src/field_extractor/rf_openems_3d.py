@@ -304,14 +304,18 @@ def _wall_point(via, ring, tracks):
     """Reuse a strip row/column if it crosses the plating, never the bore."""
     x, y = via.center.x_nm, via.center.y_nm
     radius = (via.drill_diameter_nm - via.plating_thickness_nm) / 2
+    candidates = []
     for axis, center in enumerate((y, x)):
         lines = tracks[1 - axis]
-        nearest = min(lines, key=lambda v: (abs(v - center), v), default=center)
-        for row in (nearest, center):
-            for side in (-1, 1):
-                point = (x + side * radius, row) if axis == 0 else (row, y + side * radius)
-                if ring.contains(sh.Point(point)):
-                    return point
+        if lines:
+            nearest = min(lines, key=lambda v: (abs(v - center), v))
+            candidates.append((abs(nearest - center), axis, nearest))
+    rows = [(axis, row) for _, axis, row in sorted(candidates)]
+    for axis, row in [*rows, (0, y), (1, x)]:
+        for side in (-1, 1):
+            point = (x + side * radius, row) if axis == 0 else (row, y + side * radius)
+            if ring.contains(sh.Point(point)):
+                return point
     return ring.representative_point().coords[0]
 
 
@@ -408,7 +412,9 @@ def _refine_copper(scene, axis, anchors):
             if not hit.is_empty:
                 distance = origin.distance(hit)
                 if launch.width * 3 / 16 <= distance < launch.width / 4:
-                    anchors.add(lo[axis] + side * 2.1 * distance)
+                    target = lo[axis] + side * 2.1 * distance
+                    if all(abs(target - x) >= 3 * launch.width / 8 * 0.75 for x in anchors):
+                        anchors.add(target)
     # Insert both sides together. A lone extra line can split an edge cell
     # and put the transverse E midpoint inside the conductor.
     for inside, outside, pitch in _artwork_lines(scene, axis):
@@ -441,6 +447,7 @@ def _grid(scene, scale):
                     abs(v - x) >= 0.3 * maximum for x in anchors[i]
                 ):
                     anchors[i].add(v)
+        subdivisions = {}
         for (d, lo, hi), launch in zip(gaps, scene.launches):
             width = launch.width if launch else None
             if d == 2 and i == 2:
@@ -450,7 +457,7 @@ def _grid(scene, scale):
                     if lo[2] <= start and stop <= hi[2]:
                         n = max(3, math.ceil((stop - start) / width))
                         _budget(n * 32**2)
-                        anchors[i].update(np.linspace(start, stop, n + 1))
+                        subdivisions[start, stop] = max(n, subdivisions.get((start, stop), 0))
             elif d != i:
                 pitch = min(
                     maximum * 0.5,
@@ -463,6 +470,8 @@ def _grid(scene, scale):
                 for v in (lo[i] - pitch, lo[i] + pitch):
                     if all(abs(v - x) >= pitch * 0.75 for x in anchors[i]):
                         anchors[i].add(v)
+        for (start, stop), n in subdivisions.items():
+            anchors[2].update(np.linspace(start, stop, n + 1))
         step = max([maximum * scale] + [b - a for a, b in spans if b - a <= maximum])
         axis = _axis(anchors[i], step, wave / 4)
         widths = np.diff(axis)
