@@ -1,5 +1,5 @@
 {
-  "combined_total_bytes": 1953584093,
+  "combined_total_bytes": 1953584636,
   "combined_total_files": 4929,
   "entries": [
     {
@@ -14003,24 +14003,24 @@
       "source_origin": "oem_direct:XTR111AIDGQR_official.pdf"
     },
     {
-      "bucket": "raw_models_oem_pdfs",
+      "bucket": "raw_models_datasheets",
       "bytes": 3707,
-      "notes": "",
-      "provenance_tier": "explicit_hold",
+      "notes": "Official OEM PDF download URL and SHA-256 index",
+      "provenance_tier": "vendor_verified",
       "relpath": "raw_models/oem_fetched_pdfs/datasheet_source_index.json",
-      "rights_tag": "community_unverified_license",
+      "rights_tag": "internal_metadata",
       "sha256": "4aca7f67cc3e143f113cb3adabd415bdf818894e9384ec8676231177fbe210dc",
-      "source_kind": "unofficial_community",
-      "source_origin": "pcb-data:raw_models/oem_fetched_pdfs/datasheet_source_index.json"
+      "source_kind": "internal_authored",
+      "source_origin": "internal:oem_datasheet_source_index"
     },
     {
       "bucket": "raw_models_datasheets",
-      "bytes": 259027,
-      "notes": "SHA-256 visual extraction sidecar for 25 official OEM PDFs",
+      "bytes": 259141,
+      "notes": "SHA-256 visual extraction sidecar for 38 official OEM PDFs",
       "provenance_tier": "datasheet_extracted",
       "relpath": "raw_models/oem_fetched_pdfs/visual_metadata.json",
       "rights_tag": "internal_metadata",
-      "sha256": "f7aadccd90d49705faba56b516e00d38b6044135c45cbc3571cc5de8ffca9de0",
+      "sha256": "3364176bc6d2950c761ef3f54d219e299d66b12cb12f8ab63c0ed21f740cd261",
       "source_kind": "official_oem",
       "source_origin": "visual_reader:oem_fetched_pdfs"
     },
@@ -33213,12 +33213,12 @@
     },
     {
       "bucket": "raw_models_datasheets",
-      "bytes": 4371544,
+      "bytes": 4371973,
       "notes": "SHA-256 visual extraction sidecar covering 100% of ULGP PDFs (0 pdftotext)",
       "provenance_tier": "datasheet_extracted",
       "relpath": "raw_models/ulgp_assets/visual_metadata.json",
       "rights_tag": "internal_metadata",
-      "sha256": "c82cde0c4faaede33809cdcc6e82bce181e6e621f5d68a85c7016c61230deba4",
+      "sha256": "d1458f6ee8efbcd410e8a26fd5c4e4ad7d593a4e4a8cc5b495b353a8ec55d31f",
       "source_kind": "unofficial_community",
       "source_origin": "visual_reader:ulgp_assets"
     },
@@ -61596,8 +61596,8 @@
       "files": 5
     },
     "raw_models_datasheets": {
-      "bytes": 1510625203,
-      "files": 1039
+      "bytes": 1510629453,
+      "files": 1040
     },
     "raw_models_ibis": {
       "bytes": 3063994,
@@ -61610,10 +61610,6 @@
     "raw_models_metadata": {
       "bytes": 6109465,
       "files": 2
-    },
-    "raw_models_oem_pdfs": {
-      "bytes": 3707,
-      "files": 1
     },
     "raw_models_spice": {
       "bytes": 159527,
@@ -61628,6 +61624,6 @@
       "files": 10
     }
   },
-  "total_bytes": 1884282790,
+  "total_bytes": 1884283333,
   "total_files": 2366
 }

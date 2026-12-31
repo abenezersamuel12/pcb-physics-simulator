@@ -32,6 +32,9 @@ from preflight_library.parts_query_cli import main
 
 DATA = Path(os.environ.get("PCB_DATA_DIR", Path(sys.prefix).parent / "pcb-data"))
 RAW = DATA / "raw_models"
+MANIFEST = Path(__file__).resolve().parents[2] / "pcb-data/manifest.json"
+if not MANIFEST.is_file():
+    MANIFEST = DATA / "manifest.json"
 PINNED_SPICE = bool(
     shutil.which("ngspice")
     and re.search(rb"ngspice-44\.2\s", subprocess.check_output(["ngspice", "--version"]))
@@ -48,7 +51,14 @@ def catalog(tmp_path_factory):
     for control in ("libv2_diode_tl431bqdbztg4_sot_23", "datasheet_1N4148W_SOD123_Diodes_clean"):
         assert metadata[control]["preserve_as_negative_control"] is True
         assert "terminal_roles" not in metadata[control]
-    manifest = build_verified_parts_library(DATA, out_dir=out, parts_metadata=metadata)
+    # Linked worktrees share raw files but seal their own version of the inventory.
+    inputs = DATA
+    if MANIFEST != DATA / "manifest.json":
+        inputs = tmp_path_factory.mktemp("catalog_inputs")
+        (inputs / "manifest.json").symlink_to(MANIFEST)
+        for folder in ("raw_models", "boards"):
+            (inputs / folder).symlink_to((DATA / folder).resolve(), target_is_directory=True)
+    manifest = build_verified_parts_library(inputs, out_dir=out, parts_metadata=metadata)
     assert manifest == load_catalog(out)
     assert manifest.total_parts == manifest.verified_parts + manifest.failed_parts + manifest.inconclusive_parts
     assert len({e.part_id for e in manifest.entries}) == manifest.total_parts
@@ -1586,7 +1596,7 @@ def test_ordering_identity_and_murata_fixture(bundles, tmp_path):
     }.items():
         assert parts[mpn].package_name == package
     assert parts["AO3400A"].spice_models[0].subckt_name == "AO3400"
-    manifest = json.loads((DATA / "manifest.json").read_bytes()) if (DATA / "manifest.json").exists() else {}
+    manifest = json.loads(MANIFEST.read_bytes()) if MANIFEST.exists() else {}
     registered = {item["relpath"] for item in manifest.get("entries", [])}
     if any(
         manifest.get("schema_version") != "pcb-data-manifest.v1"
@@ -3018,13 +3028,14 @@ def test_series_pair_requires_both_units(tmp_path):
     assert not qualify_spice(path, package_pin_map=pins).pin_bindings
 
 
-def test_pinout_evidence_requires_verified_pdf(tmp_path):
+@pytest.mark.parametrize("filename", ["probe.lib", "probe.pdf"])
+def test_pinout_evidence_requires_verified_pdf(tmp_path, filename):
     raw = tmp_path / "raw_models"
     raw.mkdir()
-    (raw / "probe.lib").write_text(".model probe D\n")
+    (raw / filename).write_bytes(b".model probe D\n" if filename.endswith(".lib") else b"%PDF-1.4\n")
     citation = dict(source_path="raw_models/missing.pdf", sha256="0" * 64, locator="page 1")
     with pytest.raises(ValueError, match="Unverified pinout evidence"):
-        build_verified_parts_library(tmp_path, parts_metadata={"spice_probe": {"pinout_evidence": [citation]}})
+        build_verified_parts_library(tmp_path, parts_metadata={filename: {"pinout_evidence": [citation]}})
 
 
 def test_live_unit_coverage(bundles):

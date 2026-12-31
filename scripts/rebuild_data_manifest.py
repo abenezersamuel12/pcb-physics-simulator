@@ -107,7 +107,18 @@ def rebuild(data_dir: Path, out: Path) -> dict:
 
     # Only explicitly indexed, content-matched PDFs receive official provenance.
     index = data_dir / "raw_models/oem_fetched_pdfs/datasheet_source_index.json"
+    previous.setdefault("raw_models/oem_fetched_pdfs/visual_metadata.json", {})["notes"] = (
+        "SHA-256 visual extraction sidecar for 38 official OEM PDFs"
+    )
     if index.is_file():
+        previous[index.relative_to(data_dir).as_posix()] = dict(
+            bucket="raw_models_datasheets",
+            provenance_tier="vendor_verified",
+            rights_tag="internal_metadata",
+            source_kind="internal_authored",
+            source_origin="internal:oem_datasheet_source_index",
+            notes="Official OEM PDF download URL and SHA-256 index",
+        )
         seen = set()
         for row in json.loads(index.read_bytes()):
             filename = row["filename"]

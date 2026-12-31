@@ -846,7 +846,7 @@ def _merge(key, peers, quarantine, empty_sources):
     )
 
 
-def _unified(inputs, quarantine):
+def _unified(inputs, quarantine, metadata_rows=()):
     empty_sources = {}
     inputs = sorted(inputs, key=lambda item: item[3]["relpath"])
     _match_companions(inputs)
@@ -871,12 +871,13 @@ def _unified(inputs, quarantine):
         for spec in sheet.datasheets
         if spec.verdict == Verdict.VERIFIED
     }
-    by_order = {}
-    for kind, _, path, row in pending:
+    for row in metadata_rows:
         for citation in row.get("pinout_evidence", []):
             source = citation["source_path"]
             if source.endswith(".pdf") and (source, citation["sha256"]) not in verified_pdfs:
                 raise ValueError(f"Unverified pinout evidence: {source}")
+    by_order = {}
+    for kind, _, path, row in pending:
         if row.get("preserve_as_negative_control"):
             if row.get("terminal_roles"):
                 raise ValueError("Protected negative controls cannot override terminal_roles")
@@ -951,7 +952,7 @@ def build_verified_parts_library(
             raise InfraViolation(InfraViolationCode.IV_ACCOUNTING, f"Invalid part_id {part_id}")
         inputs.append((kind, field, path, row))
     quarantine = []
-    for b in _unified(inputs, quarantine):
+    for b in _unified(inputs, quarantine, metadata.values()):
         if not re.fullmatch(r"[\w.+-]+", b.part_id) or b.part_id.casefold() in bundles:
             raise InfraViolation(
                 InfraViolationCode.IV_ACCOUNTING, f"Invalid or duplicate part_id {b.part_id}"
