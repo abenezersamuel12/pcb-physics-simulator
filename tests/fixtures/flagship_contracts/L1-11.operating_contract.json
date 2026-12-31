@@ -1,0 +1,312 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 185000,
+      "evidence": {
+        "rationale": "ME1117A33K3G TO-252 linear LDO dropping 5.0 V to 3.3 V at ~100 mA system load plus ~3 mA quiescent current (~185 mW).",
+        "reference": "L1-11 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 165000,
+      "evidence": {
+        "rationale": "STM32F103C8T6 active at 72 MHz (~50 mA @ 3.3 V -> ~165 mW).",
+        "reference": "L1-11 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 100000,
+      "load_terminals": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "rail_id": "+3.3V",
+      "return_load_terminals": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        7
+      ],
+      "return_terminals": [
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 11
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "eca2d40f643d3732636c9947a45b9f9b701228f8e4bd26d0805dd8eb37089ef6",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "ME1117A33K3G linear LDO regulator stepping +5V down to +3.3V with common GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "STM32F103C8T6 3.3 V ARM Cortex-M3 microcontroller referenced to common GND.",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "USB Type-C 5 V UFP power entry connector sharing common GND with the MCU and headers.",
+        "refdes": "TYPE-C1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Low-voltage 5 V / 3.3 V STM32F103C8T6 USB-C board with no HV or isolation barrier; slot is mechanical mounting/shield anchor cutout (e.g. TYPE-C-31-M-28B shell/board mounting).",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Low-voltage 5 V / 3.3 V STM32F103C8T6 USB-C board with no HV or isolation barrier; slot is mechanical mounting/shield anchor cutout.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "Low-voltage 5 V / 3.3 V STM32F103C8T6 USB-C board with no HV or isolation barrier; slot is mechanical mounting/shield anchor cutout.",
+        "slot_id": 3
+      }
+    ],
+    "summary_rationale": "5 V USB-C / 3.3 V MCU SELV development board with common GND and zero galvanic isolation; all three milled slots (1, 2, 3) are mechanical mounting/connector shell cutouts."
+  },
+  "notes": [
+    "USB Type-C CC1/CC2 5.1 kOhm pulldowns R10/R11 configure legacy 5 V UFP power sink (no USB-PD high-voltage negotiation).",
+    "All 3 milled slots in packet.json are mechanical mounting/USB-C shell slots, not creepage isolation slots.",
+    "Primary regulated +3.3V system power rail from ME1117A33K3G LDO U1 to STM32F103C8T6 MCU U3 (plus test LEDs and expansion headers) with GND return (net 1)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L1-11-STM32F103C8T6 Minimum System Board.zip",
+    "archive_sha256": "672fb2af714979eea239d09b2f252460756d42d3bf03402e0dffae99d48a5460",
+    "pcb_ordinal": 1,
+    "project_member": "L1-11-STM32F103C8T6 Minimum System Board/Native_Project/L1-11-STM32F103C8T6 Minimum System Board.epro2",
+    "scenario_id": "L1-11-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "USB Type-C receptacle TYPE-C1 (TYPE-C-31-M-28B) with 5.1 kOhm Rd pulldowns R10/R11 on USB_CC1/USB_CC2 requests standard 5 V USB VBUS (+5V), feeding ME1117A33K3G 3.3 V LDO U1 annotated '+5V to 3.3V LDO'.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+5V",
+      "GND"
+    ],
+    "input_refdes": [
+      "TYPE-C1"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 3,
+      "logical_pin_group_id": 53,
+      "name": "U1.2 +3.3V source",
+      "net_id": 11,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 1,
+      "name": "U3.1 +3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 9,
+      "name": "U3.9 +3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 24,
+      "name": "U3.24 +3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 36,
+      "name": "U3.36 +3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 48,
+      "name": "U3.48 +3.3V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 3,
+      "logical_pin_group_id": 55,
+      "name": "U1.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 8,
+      "name": "U3.8 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 8
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 23,
+      "name": "U3.23 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 9
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 35,
+      "name": "U3.35 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 10
+    },
+    {
+      "component_id": 1,
+      "logical_pin_group_id": 47,
+      "name": "U3.47 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 11
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      3,
+      1
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "primary_selv",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

@@ -1,0 +1,215 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 100000,
+      "evidence": {
+        "rationale": "1 uH SLW4018S1R0NST power inductor on 3.3 V / 1.5 A channel carrying ~1.5-2.0 A RMS inductor current.",
+        "reference": "L1-5 schematic and BOM, L1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L2 unique verified catalog match via 1uH.",
+        "reference": "L1-5-TPS63100 Dual-Output Buck-Boost Power Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L2"
+    },
+    {
+      "dissipation_uw": 450000,
+      "evidence": {
+        "rationale": "TPS631000DRLR (SOT-583-8) delivering 3.3 V @ 1.5 A (4.95 W) at ~90% efficiency (~550 mW total channel loss, ~450 mW in IC).",
+        "reference": "L1-5 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_b52a4064a8c2cbb4c9dd97f366b398dedcb490ffc9d564245f297536a19b426b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 230000,
+      "evidence": {
+        "rationale": "TPS631000DRLR (SOT-583-8) delivering 5.0 V @ 0.5 A (2.5 W) at ~90% efficiency (~280 mW total channel loss, ~230 mW in IC).",
+        "reference": "L1-5 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_b52a4064a8c2cbb4c9dd97f366b398dedcb490ffc9d564245f297536a19b426b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1500000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "3.3V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 4,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 2
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "12d5f95cc4e4bbce0f21567d4e369a285b21cfa8fdff9daf3ff45770b3d88099",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "TPS631000DRLR non-isolated synchronous buck-boost converter generating 3.3 V referenced to common GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS631000DRLR non-isolated synchronous buck-boost converter generating +5 V referenced to common GND.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Low-voltage SELV dual buck-boost power board (<= 5.5 V DC) sharing a single common GND plane with zero milled slots and no galvanic isolation."
+  },
+  "notes": [
+    "Feedback dividers verified from schematic: U1 R1=511k/R2=91k gives 0.5*(1+511/91)=3.31 V; U2 R5=91k/R6=10.1k gives 0.5*(1+91/10.1)=5.00 V.",
+    "Connector P3 has part/BOM name '3.3V Output' (copy-paste artifact) but electrically connects to net 3 (+5V) and is annotated '5V / 0.5A Output' on the schematic.",
+    "Highest-current regulated output rail explicitly annotated '3.3V / 1.5A Output' on Schematic_01.png (FB divider R1=511k / R2=91k -> 3.31 V), directly routed from U1 to output connector P1 on net 2 (3.3V) and net 4 (GND)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L1-5-TPS63100 Dual-Output Buck-Boost Power Board.zip",
+    "archive_sha256": "11fec645dd9d1c4edf82c69c4bd1db1ee154bc4201165d5a6c962caf5871d901",
+    "pcb_ordinal": 1,
+    "project_member": "L1-5-TPS63100 Dual-Output Buck-Boost Power Board/Native_Project/L1-5-TPS63100 Dual-Output Buck-Boost Power Board.epro2",
+    "scenario_id": "L1-5-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Two 2-pin XH input headers P2 and P4 feed common VCC and GND into dual TPS631000DRLR buck-boost converters (1.6-5.5 V operating Vin) annotated '3.3V / 1.5A Output' (U1->P1) and '5V / 0.5A Output' (U2->P3).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VCC",
+      "GND"
+    ],
+    "input_refdes": [
+      "P2",
+      "P4"
+    ],
+    "max_source_voltage_mv": 5500
+  },
+  "terminals": [
+    {
+      "component_id": 30,
+      "logical_pin_group_id": 65,
+      "name": "U1.1 3.3V source",
+      "net_id": 2,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 13,
+      "logical_pin_group_id": 31,
+      "name": "P1.1 3.3V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 30,
+      "logical_pin_group_id": 71,
+      "name": "U1.7 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 13,
+      "logical_pin_group_id": 32,
+      "name": "P1.2 GND return",
+      "net_id": 4,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      30,
+      2,
+      15
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "primary_selv",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

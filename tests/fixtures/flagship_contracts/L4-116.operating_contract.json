@@ -1,0 +1,428 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D1 unique verified catalog match via SS310.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f83a234fc3a645c2fe6d495d363a8b1bef79562769c813a72ca58e70f6b98927",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "MBRD20100CT freewheeling Schottky diode (parallel with D4) carrying ~58% buck off-time current (~2.5 A avg each, Vf~0.6 V => ~1.5 W).",
+        "reference": "L4-116 schematic and BOM, D3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "smc_mbrd20100ct_to252_41dace1be899",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "MBRD20100CT parallel freewheeling Schottky diode (~1.5 W).",
+        "reference": "L4-116 schematic and BOM, D4",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "smc_mbrd20100ct_to252_41dace1be899",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D5 unique verified catalog match via C260400, SK54.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_bd012c71ad1032cd4d0ab0f3720f185415c924fbf4e527d172268fe6911ab124",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D6 unique verified catalog match via C260400, SK54.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_bd012c71ad1032cd4d0ab0f3720f185415c924fbf4e527d172268fe6911ab124",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H1 unique verified catalog match via C2718488.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_45f67ca61a53de8c5bdf0a0a25caaf1daf18f0540af96c784c22ae726d8f0daa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H2 unique verified catalog match via C27438.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_45f67ca61a53de8c5bdf0a0a25caaf1daf18f0540af96c784c22ae726d8f0daa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L1 unique verified catalog match via C2894722, SMMS0650-101M.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_c9e7d9aa1b85e0bd90cf071024e7093607a5ed9d025f8cfa8cb679ce7fe1d489",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 1000000,
+      "evidence": {
+        "rationale": "PFC-SE2822-101M 75 uH main buck output power inductor copper DCR + core loss at 5 A (~1.0 W).",
+        "reference": "L4-116 schematic and BOM, L2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L2"
+    },
+    {
+      "dissipation_uw": 2500000,
+      "evidence": {
+        "rationale": "IGOT60R070D1 600 V 70 mOhm CoolGaN HEMT high-side buck switch conduction + switching loss (~2.5 W at 5 A / 60 V->25 V).",
+        "reference": "L4-116 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q2 unique verified catalog match via C3031415, DMZ1521E.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac2f1f3b96abb94c4909cbace90bcad3f2fa1f3eae783349089fe8e76e8b6c04",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U1 unique verified catalog match via C469390, CC6904SO-20A.",
+        "reference": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_e4d00d63021b00549bdf64b0e2f6ef97f6c8f3f098748b3aaffba31cd2e33093",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "LM5010AMHX/NOPB 60 V->18 V auxiliary buck regulator (~0.4 W).",
+        "reference": "L4-116 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 200000,
+      "evidence": {
+        "rationale": "SiLM5350MDDCM-DG GaN gate driver IC dynamic switching dissipation (~0.2 W).",
+        "reference": "L4-116 schematic and BOM, U4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 5000000,
+      "load_terminals": [
+        3
+      ],
+      "rail_id": "OUT_25V",
+      "return_load_terminals": [
+        5,
+        6,
+        7
+      ],
+      "return_net_id": 2,
+      "return_source_terminals": [
+        4
+      ],
+      "return_terminals": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1,
+        2
+      ],
+      "source_voltage_mv": 25000,
+      "supply_net_id": 11
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "0f81229fc08d5a75e33c7fc2e01a211aeddb34f32e5795513b9fdfbe33e4260b",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "SiLM5350MDDCM-DG is internally an isolated gate driver package, but Schematic_01.png and the netlist tie BOTH its primary ground (GND1) and secondary return (VEE2) to the exact same common GND net (net 2), and supply VCC2 from non-isolated U2 (+18V/GND); therefore U4 does NOT implement galvanic isolation on this PCB.",
+        "refdes": "U4",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "CC6904SO-20A Hall-effect current sensor measures output current ($1N66 to +25V) while its +3.3V/GND logic output shares the exact same common GND net (net 2) as CN1 and CN2; no galvanic barrier exists.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "LM5010AMHX/NOPB non-isolated step-down buck converter from VCC/GND to +18V/GND.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "IGOT60R070D1 600 V CoolGaN high-side buck switch on common-GND power stage (Drain=VCC, Source=$1N26, Kelvin source=SK).",
+        "refdes": "Q1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Graph connectivity and visual inspection of Schematic_01.png confirm all 30 nets form ONE single common-GND domain group (net 2) even with U4 and U1 removed: U4 ties GND1 and VEE2 together to GND, U2 is a non-isolated buck from VCC/GND to +18V/GND, resistive dividers R5/R6 and R16/R17 directly couple VCC and +25V to MCU header H2, and CN1/CN2/H1/H2 share GND. Rated VCC = 60 V DC per schematic annotation with zero milled slots and zero active galvanic barriers."
+  },
+  "notes": [
+    "Design defects identified during visual schematic review: (1) U4 (SiLM5350MDDCM-DG) has both GND1 and VEE2 tied to common GND (net 2) instead of floating VEE2 on Q1 Kelvin source SK with an isolated driver supply, eliminating galvanic isolation and impairing high-side drive of Q1 when switch node $1N26 rises above +18V; (2) D5 across CN1 (VCC/GND) is an SK54 (40 V Schottky), which is under-rated for the schematic-labeled 60 V VCC input; (3) U2 schematic box caption says 'Auxiliary Supply, 60 V to +5 V' whereas R2=22k / R3=3.6k sets Vout = 2.5*(1+22/3.6) = 17.78 V (+18V rail).",
+    "U2 internal bootstrap pin BST ($1N13, net 6) sits ~7 V above SW ($1N14, net 5) during switching; domain BUS_60V_GAN captures the 60 V continuous DC source envelope while LM5010A supports up to 75 V input and 100 V input capacitors/diodes provide margin.",
+    "Input/output voltage sensing: ADC1 uses R5=1M/R6=20k (51:1 ratio) on VCC; ADC3 uses R16=100k/R17=10k (11:1 ratio) on +25V; ADC2 reads U1 Hall current sensor output via R18=10R.",
+    "Regulated +25V GaN buck output delivered from inductor L2 through Hall current sensor U1 (CC6904SO-20A) to XT30 output connector CN2 (25 V at 5 A = 125 W nominal; both U1 and CN2 share net 11 +25V and net 2 GND)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L4-116-GaN High-Voltage Narrow-Pulse Generator Board.zip",
+    "archive_sha256": "8bdbbf980ee4e3694c2e0e3b7b09e5d649edbf1b8052d350413ebd670e977002",
+    "pcb_ordinal": 1,
+    "project_member": "L4-116-GaN High-Voltage Narrow-Pulse Generator Board/Native_Project/L4-116-GaN High-Voltage Narrow-Pulse Generator Board.epro2",
+    "scenario_id": "L4-116-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Power enters via XT30 connector CN1 (VCC/GND). Schematic box explicitly labels the auxiliary buck U2 (LM5010AMHX/NOPB, 75 V max operating input) 'Auxiliary Supply, 60 V to +5 V' (actual R2=22k/R3=3.6k feedback regulates +18V). Input bulk caps C1/C2/C11 (PA100V100M10x12) and C3/C4 (GRM31CC72A475KE11L) and freewheeling diodes D3/D4 (MBRD20100CT) and D1 (SS310) are 100 V rated, bounding rated DC bus VCC at 60 V (60000 mV, upper ES1/SELV DC boundary).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VCC",
+      "GND"
+    ],
+    "input_refdes": [
+      "CN1"
+    ],
+    "max_source_voltage_mv": 60000
+  },
+  "terminals": [
+    {
+      "component_id": 60,
+      "logical_pin_group_id": 171,
+      "name": "U1.3 +25V source",
+      "net_id": 11,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 60,
+      "logical_pin_group_id": 172,
+      "name": "U1.4 +25V source",
+      "net_id": 11,
+      "role": "source",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 23,
+      "logical_pin_group_id": 48,
+      "name": "CN2.2 +25V load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 60,
+      "logical_pin_group_id": 176,
+      "name": "U1.5 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 23,
+      "logical_pin_group_id": 47,
+      "name": "CN2.1 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 23,
+      "logical_pin_group_id": 49,
+      "name": "CN2.3 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 23,
+      "logical_pin_group_id": 50,
+      "name": "CN2.4 GND return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 7
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      34,
+      26,
+      27,
+      33,
+      55,
+      56
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          2
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 60000,
+        "min_voltage_mv": 0,
+        "name": "BUS_60V_GAN",
+        "net_ids": [
+          1,
+          5,
+          6,
+          9,
+          10,
+          12,
+          17,
+          18,
+          19,
+          22,
+          23,
+          24,
+          25
+        ],
+        "nominal_voltage_mv": 60000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 25000,
+        "min_voltage_mv": 0,
+        "name": "OUT_25V",
+        "net_ids": [
+          11,
+          15
+        ],
+        "nominal_voltage_mv": 25000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 18000,
+        "min_voltage_mv": 0,
+        "name": "AUX_18V_GATE",
+        "net_ids": [
+          3,
+          4,
+          7,
+          13,
+          26,
+          27,
+          28
+        ],
+        "nominal_voltage_mv": 18000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "LOGIC_3V3",
+        "net_ids": [
+          8,
+          14,
+          16,
+          20,
+          21,
+          29,
+          30
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

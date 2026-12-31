@@ -1,0 +1,586 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D10 unique verified catalog match via BZT52C16, C727007.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_dcab7bb045f172286dc473033c531b8df3974fc3c8ce1605a948cd021b15869d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D10"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "B340A freewheeling Schottky diode for U19 (VCC_12_2) buck stage.",
+        "reference": "L2-50 schematic and BOM, D11",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D11"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "B340A freewheeling Schottky diode for U21 (VCC_12_4) buck stage.",
+        "reference": "L2-50 schematic and BOM, D15",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D15"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D4 unique verified catalog match via LED0.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "B340A freewheeling Schottky diode for U20 (VCC_12_1) buck stage.",
+        "reference": "L2-50 schematic and BOM, D9",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT2 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT3 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT4 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT5 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT6 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "DCOUT7 unique verified catalog match via KF/WJ/DG 30x connecter.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d88d1c0cf380aac9c05bc7b9f4de84a368ba6fefcd0d4797db3d2d6f128604b9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "DCOUT7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L5 unique verified catalog match via C22367870, FCH1350-270M.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7e252b6338f4795c118917d9e0433dfa69ff49c85c9fc17bc6b9604a9db0d579",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L6 unique verified catalog match via C22367870, FCH1350-270M.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7e252b6338f4795c118917d9e0433dfa69ff49c85c9fc17bc6b9604a9db0d579",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L8 unique verified catalog match via C22367870, FCH1350-270M.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7e252b6338f4795c118917d9e0433dfa69ff49c85c9fc17bc6b9604a9db0d579",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED4 unique verified catalog match via C98927, SP420361N.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a6e0002c92060f46a8d7301e6b796749ad6964cad1ce7fef571c1c2a85c1b9e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "ON/OFF1 unique verified catalog match via SW-SPDT.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a596d32b2510ac6a6a7460bde16a5a9d76866e5e10f33f2d6220de37880602b5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "ON/OFF1"
+    },
+    {
+      "dissipation_uw": 1000000,
+      "evidence": {
+        "rationale": "HY19P03D main battery high-side P-MOSFET switch conduction loss carrying aggregate board input current.",
+        "reference": "L2-50 schematic and BOM, Q3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q3"
+    },
+    {
+      "dissipation_uw": 1700000,
+      "evidence": {
+        "rationale": "SPX29302T5-L/TR TO-263-5 5V-to-3.3V linear LDO dissipating (5.0V - 3.3V) * 1.0 A = 1.7 W.",
+        "reference": "L2-50 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "TPS5430DDAR 24V-to-12V 3A buck converter (Radar 2) ~1.5 W loss at ~1.5-2 A load.",
+        "reference": "L2-50 schematic and BOM, U19",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U19"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U2 unique verified catalog match via C7464914, DC-S010A-D025-20A.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1ddae00c7e112294446c7725d5047f29089be8b6d4c9106f84a59cdf15aeb489",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "TPS5430DDAR 24V-to-12V 3A buck converter (STM32 Board 1) ~1.5 W loss at ~1.5-2 A load.",
+        "reference": "L2-50 schematic and BOM, U20",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U20"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "TPS5430DDAR 24V-to-12V 3A buck converter (VCC_12_4 / upstream 5V feeder) ~1.5 W loss.",
+        "reference": "L2-50 schematic and BOM, U21",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U21"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U25 unique verified catalog match via C5349939, XL-TD2012SURC.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7178508a5499c983ff8dd7a967dd438272396f9169efec78c3c68d8aa6cad15e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U25"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U26 unique verified catalog match via C5349939, XL-TD2012SURC.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7178508a5499c983ff8dd7a967dd438272396f9169efec78c3c68d8aa6cad15e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U26"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U27 unique verified catalog match via C5349939, XL-TD2012SURC.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7178508a5499c983ff8dd7a967dd438272396f9169efec78c3c68d8aa6cad15e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U27"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U28 unique verified catalog match via C5349939, XL-TD2012SURC.",
+        "reference": "L2-50-Multi-Rail Robot Power Management Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7178508a5499c983ff8dd7a967dd438272396f9169efec78c3c68d8aa6cad15e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U28"
+    },
+    {
+      "dissipation_uw": 1200000,
+      "evidence": {
+        "rationale": "TPS5430DDAR 12V-to-5V 3A buck converter (VCC5V / Camera & 3.3V LDO feeder) ~1.2 W loss.",
+        "reference": "L2-50 schematic and BOM, U29",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U29"
+    },
+    {
+      "dissipation_uw": 2000000,
+      "evidence": {
+        "rationale": "TPS56637RPAR 24V-to-12V 6A synchronous buck converter (Lift 3 rail) ~2.0 W loss at 3-4 A load.",
+        "reference": "L2-50 schematic and BOM, U6",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_18edaff6769b0d5c3d0cdef66df1232538cd357bbaac214df138969f9b0d6745",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "3.3V_ESP32",
+      "return_load_terminals": [
+        5
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3,
+        4
+      ],
+      "return_terminals": [
+        3,
+        4,
+        5
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 17
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "bce4044f2ccec543d32a468cc7b58cee3f29dfa9ce0d1dca6c306ac12aaec578",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "DC-S010A-D025-20A 20A SELV battery power jack.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "HY19P03D -30V P-MOSFET high-side battery power switch.",
+        "refdes": "Q3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS56637RPAR non-isolated 28V/6A synchronous buck regulator generating 12V rail VCC_12_3 (Lift 3).",
+        "refdes": "U6",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS5430DDAR non-isolated 36V/3A buck regulator generating 12V rail VCC_12_2 (Radar 2).",
+        "refdes": "U19",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS5430DDAR non-isolated 36V/3A buck regulator generating 12V rail VCC_12_1 (STM32 Board 1).",
+        "refdes": "U20",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS5430DDAR non-isolated 36V/3A buck regulator generating 12V rail VCC_12_4 (12V output & 5V buck feeder).",
+        "refdes": "U21",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TPS5430DDAR non-isolated buck regulator stepping VCC_12_4 down to 5V rail VCC5V (Camera & 3.3V LDO feeder).",
+        "refdes": "U29",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SPX29302T5-L/TR non-isolated 3A LDO stepping VCC5V down to 3.3V rail (ESP32).",
+        "refdes": "U1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "SELV 24V (6S LiPo <=25.2V) common-ground multi-rail robot power management board using non-isolated DC-DC bucks and a linear LDO; no AC mains entry, no milled slots, and no galvanic isolation barriers."
+  },
+  "notes": [
+    "Battery input is bounded to <=25.2V (24V nominal / 6S LiPo) by U6 (TPS56637 max 28V), Q3 (HY19P03D -30V), D10 (16V Vgs clamp), and 35V electrolytics C8/C9.",
+    "Feedback dividers confirm exact rail targets: VCC_12_1/2/4 = 1.221*(1+10k/1.13k)=12.03V, VCC_12_3 = 0.6*(1+191k/10k)=12.06V, VCC5V = 1.221*(1+6.8k/2.2k)=5.00V, 3.3V = 1.24*(1+3.3k/2.0k)=3.29V.",
+    "VBAT_24V_BUS max_voltage_mv=32000 and VCC_12V_RAILS max_voltage_mv=18000 account for buck bootstrap capacitors (C19, C28, C38, C10, C3) riding ~5-6V above VIN, remaining well inside the 60V SELV envelope.",
+    "SPX29302T5-L/TR 3A LDO U1 drives regulated 3.3V (net 17) and GND (net 1) across 36.9 mm to ESP32 output terminal block DCOUT3 at 1000 mA nominal load (tightest IR-drop sensitivity among all robot rails)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-50-Multi-Rail Robot Power Management Board.zip",
+    "archive_sha256": "fae1589aca12c203c6d9bfdcf3455cfb24868021ae68c231960253e0f7144f39",
+    "pcb_ordinal": 1,
+    "project_member": "L2-50-Multi-Rail Robot Power Management Board/Native_Project/L2-50-Multi-Rail Robot Power Management Board.epro2",
+    "scenario_id": "L2-50-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "U2 (DC-S010A-D025-20A 20A DC barrel jack under Battery Power Connector) feeds VIN/GND through high-side 30V P-MOSFET Q3 (HY19P03D with 16V gate Zener D10 BZT52C16) to VBAT (24V nominal / 6S LiPo <=25.2V, 35V input caps C8/C9), powering four 12V bucks (U20, U19, U21 TPS5430DDAR; U6 TPS56637RPAR max 28V), a cascaded 12V-to-5V buck (U29 TPS5430DDAR), and a 5V-to-3.3V LDO (U1 SPX29302T5-L/TR).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VIN",
+      "GND"
+    ],
+    "input_refdes": [
+      "U2"
+    ],
+    "max_source_voltage_mv": 25200
+  },
+  "terminals": [
+    {
+      "component_id": 65,
+      "logical_pin_group_id": 173,
+      "name": "U1.4 3.3V source",
+      "net_id": 17,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 30,
+      "logical_pin_group_id": 62,
+      "name": "DCOUT3.1 3.3V load",
+      "net_id": 17,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 65,
+      "logical_pin_group_id": 171,
+      "name": "U1.6 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 65,
+      "logical_pin_group_id": 175,
+      "name": "U1.3 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 30,
+      "logical_pin_group_id": 63,
+      "name": "DCOUT3.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 5
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      91,
+      65,
+      51,
+      52,
+      63,
+      72,
+      15,
+      16,
+      18,
+      59
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_REF",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 32000,
+        "min_voltage_mv": 0,
+        "name": "VBAT_24V_BUS",
+        "net_ids": [
+          2,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          27,
+          28,
+          29,
+          30,
+          33,
+          34
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 18000,
+        "min_voltage_mv": 0,
+        "name": "VCC_12V_RAILS",
+        "net_ids": [
+          3,
+          4,
+          5,
+          6,
+          13,
+          14,
+          15,
+          18,
+          19,
+          24,
+          25,
+          26,
+          31,
+          32,
+          35
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "VCC_5V_RAIL",
+        "net_ids": [
+          16,
+          20,
+          23
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "VCC_3V3_RAIL",
+        "net_ids": [
+          17,
+          21,
+          22
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

@@ -1015,3 +1015,131 @@ def test_stub_short_unattributed_primitive(tmp_path, stub_artwork):
     (tmp_path / "fixture-B_Cu.gbr").unlink()
     with pytest.raises(ValueError, match="Unattributed Gerber X2 copper primitive fixture-B_Cu.gbr#0"):
         _stub_artwork(tmp_path, board, layers["F.Cu"], layers["In1.Cu"])
+
+
+@pytest.mark.parametrize("label", ["AC/DC", "AC-DC", "AC_DC", "ACDC", "ac dc"])
+def test_isolation_tokens_still_reject_selv(label):
+    board = synthetic(part=f"Module ({label})")
+    with pytest.raises(ValueError, match="safety U1: .*imported part"):
+        compile_operating_contract(board, contract(board))
+    board = synthetic()
+    with pytest.raises(ValueError, match="safety U1: .*BOM row"):
+        compile_operating_contract(board, contract(board), bom_rows=[{"Designator": "U1", "Name": label}])
+
+
+@pytest.mark.parametrize("fragment", ["fdaacdc", "acdc09", "0acdcf"])
+def test_embedded_hex_is_not_an_isolation_token(fragment):
+    part_id = "datasheet_" + (
+        fragment.ljust(64, "a") if fragment.startswith("acdc") else fragment.rjust(64, "a")
+    )
+    board = synthetic(part=part_id)
+    compile_operating_contract(board, contract(board), bom_rows=[{"Designator": "U1", "Name": part_id}])
+
+
+FLAGSHIPS = Path(__file__).resolve().parents[1] / "fixtures" / "flagship_contracts"
+
+
+def flagship_json(path):
+    def reject(value):
+        pytest.fail(f"Non-integer number {value} in {path.name}")
+
+    raw = path.read_bytes()
+    value = json.loads(raw, parse_float=reject, parse_constant=reject)
+    assert raw == (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+    assert str(Path("/", "Users")) + "/" not in raw.decode()
+    return value
+
+
+def test_flagship_contract_integrity():
+    index = flagship_json(FLAGSHIPS / "index.json")
+    rows = index["boards"]
+    assert len(rows) == len({row["board_key"] for row in rows}) == 30
+    assert len({row["scenario_id"] for row in rows}) == 30
+    assert {p.name for p in FLAGSHIPS.glob("*.json")} == {
+        "index.json",
+        *(f"{row['board_key']}.operating_contract.json" for row in rows),
+    }
+    for row in rows:
+        key = row["board_key"]
+        path = FLAGSHIPS / f"{key}.operating_contract.json"
+        assert row["contract_relpath"] == path.relative_to(FLAGSHIPS.parents[2]).as_posix()
+        assert sha256(path.read_bytes()).hexdigest() == row["contract_sha256"]
+        case = oc.OperatingContract.model_validate(flagship_json(path))
+        assert case.status == "sealed"
+        assert case.source_ref.archive_relpath == row["archive_relpath"]
+        assert case.source_ref.scenario_id == row["scenario_id"]
+        assert case.voltage_regime == row["voltage_regime"]
+        assert case.imported_board_ir_sha256 == row["imported_board_ir_sha256"]
+        assert case.catalog_manifest_sha256 == index["catalog_manifest_sha256"]
+        assert len(bytes.fromhex(row["compiled_board_ir_sha256"])) == 32
+        assert case.thermal_boundary.ambient_temp_mk == 298_150
+        assert case.thermal_boundary.enclosure is None
+        assert case.thermal_contract.monitored_component_ids
+        assert len(case.dc_rails) == 1
+        assert case.galvanic_barriers == case.voltage_domains.galvanic_barriers
+        covered = {i for b in case.galvanic_barriers for i in (b.domain_a_id, b.domain_b_id)}
+        for d in case.voltage_domains.domains:
+            if max(abs(d.min_voltage_mv), abs(d.max_voltage_mv)) > 60_000:
+                assert d.is_mains_or_hv
+            if d.is_mains_or_hv:
+                assert d.domain_id in covered
+        if key in {"L2-21", "L2-41"}:
+            assert len(case.galvanic_barriers) == 2
+            for b in case.galvanic_barriers:
+                assert (b.min_clearance_nm, b.min_creepage_nm, b.min_dti_nm, b.working_voltage_peak_mv) == (
+                    4_000_000,
+                    5_000_000,
+                    400_000,
+                    340_000,
+                )
+        if key in {"L1-13", "L2-21", "L2-41", "L3-59"}:
+            assert case.voltage_regime == "BARRIER_RATED"
+            assert case.galvanic_barriers
+            assert all(b.standard == "IEC-62368-1" for b in case.galvanic_barriers)
+
+
+@pytest.mark.skipif(not PROJECTS.is_dir() or not CATALOG.is_dir(), reason="Requires PCB corpus and catalog")
+@pytest.mark.parametrize("key", ["L1-13", "L2-21", "L3-59", "L3-73", "L4-120", "L6-150", "L6-151"])
+def test_flagship_replay(key):
+    rows = flagship_json(FLAGSHIPS / "index.json")["boards"]
+    (row,) = [r for r in rows if r["board_key"] == key]
+    case = oc.OperatingContract.model_validate(flagship_json(FLAGSHIPS / f"{key}.operating_contract.json"))
+    source = case.source_ref
+    path = DATA / source.archive_relpath
+    packet = prepare_preflight_packet(
+        path, project_member=source.project_member, pcb_ordinal=source.pcb_ordinal
+    )
+    assert packet["archive_sha256"] == source.archive_sha256
+    assert packet["imported_board_ir_sha256"] == case.imported_board_ir_sha256
+    (board,) = [b for b in import_easyeda_project_to_board_irs(path) if b.board_id == packet["board_id"]]
+    bom = packet["bom_rows"]
+    compiled, receipt = compile_operating_contract(board, case, catalog_dir=CATALOG, bom_rows=bom)
+    assert digest(compiled) == receipt.compiled_board_ir_sha256 == row["compiled_board_ir_sha256"]
+    links = board.contract.expected_net_pins
+    assert receipt.preserved_expected_links == len(links)
+    assert compiled.contract.expected_net_pins[: len(links)] == links
+    assert sorted(n for d in case.voltage_domains.domains for n in d.net_ids) == sorted(
+        n.net_id for n in board.nets
+    )
+    if key in {"L4-120", "L6-150"}:
+        (port,) = compiled.contract.pdn_ports
+        ref, power, ground = ("C15", "+1V2", "GND") if key == "L4-120" else ("C19", "VCC24V", "PGND")
+        names = {n.net_id: n.name for n in board.nets}
+        terminals = {t.terminal_group_id: t for t in case.terminals}
+        for tid, net in [(port.pos_terminal, power), (port.neg_terminal, ground)]:
+            terminal = terminals[tid]
+            assert terminal.component_id == component(board, ref).component_id
+            assert names[terminal.net_id] == net
+    if key == "L2-21":
+        # Disguise the board as a fan supply, even accounting for all eight holes as mechanical.
+        mapping = ir.VoltageDomainMap(
+            voltage_regime="SELV_NO_BARRIER",
+            domains=[domain(1, "SELV_12V", [n.net_id for n in board.nets], 12000)],
+        )
+        false = contract(
+            board, source=path, ref="P1", inputs=["+12V", "GND"], mapping=mapping, catalog=CATALOG
+        )
+        errors = violations(board, false, catalog_dir=CATALOG, bom_rows=bom)
+        assert {"340V", "U13"} <= {e.target for e in errors if e.study == "safety"}
+        with pytest.raises(ValueError, match="safety 340V"):
+            compile_operating_contract(board, false, catalog_dir=CATALOG, bom_rows=bom)

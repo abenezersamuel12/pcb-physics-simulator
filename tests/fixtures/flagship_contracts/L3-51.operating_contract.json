@@ -1,0 +1,395 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 250000,
+      "evidence": {
+        "rationale": "Series-switched SCR (SOT-23) conducting external 220 VAC lamp current (~200 mA RMS for ~40 W load at ~1.2 V forward drop).",
+        "reference": "L3-51 schematic and BOM, Q1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 360000,
+      "evidence": {
+        "rationale": "120 kOhm 0805 dropper resistor drops ~208 Vrms from rectified 220 VAC mains to ~12 V control rail (208^2 / 120k = 360 mW; exceeds typical 125 mW 0805 rating).",
+        "reference": "L3-51 schematic and BOM, R1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R1"
+    },
+    {
+      "dissipation_uw": 90000,
+      "evidence": {
+        "rationale": "Bridge rectifier diode conducting half-cycle lamp load current (~90 mA avg at ~0.95 V forward drop).",
+        "reference": "L3-51 schematic and BOM, VD1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "libv2_diode_1n4001_do_41",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VD1"
+    },
+    {
+      "dissipation_uw": 90000,
+      "evidence": {
+        "rationale": "Bridge rectifier diode conducting half-cycle lamp load current (~90 mA avg at ~0.95 V forward drop).",
+        "reference": "L3-51 schematic and BOM, VD2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "libv2_diode_1n4001_do_41",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VD2"
+    },
+    {
+      "dissipation_uw": 90000,
+      "evidence": {
+        "rationale": "Bridge rectifier diode conducting half-cycle lamp load current (~90 mA avg at ~0.95 V forward drop).",
+        "reference": "L3-51 schematic and BOM, VD3",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "libv2_diode_1n4001_do_41",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VD3"
+    },
+    {
+      "dissipation_uw": 90000,
+      "evidence": {
+        "rationale": "Bridge rectifier diode conducting half-cycle lamp load current (~90 mA avg at ~0.95 V forward drop).",
+        "reference": "L3-51 schematic and BOM, VD4",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "libv2_diode_1n4001_do_41",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VD4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "VD5 unique verified catalog match via 1N4001.",
+        "reference": "L3-51-220 V Sound- and Light-Activated Switch/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_1n4001_do_41",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VD5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "VT1 unique verified catalog match via 9014.",
+        "reference": "L3-51-220 V Sound- and Light-Activated Switch/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a5a623190c62d434ee35acb91faf8bac5e8c57cf9034ecfc7f4cf381be8c7d83",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VT1"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 2000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "PRIMARY_VDD_12V",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 12000,
+      "supply_net_id": 4
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 1500000,
+      "min_creepage_nm": 2500000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 3,
+      "domain_b_id": 4,
+      "min_clearance_nm": 1500000,
+      "min_creepage_nm": 2500000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    },
+    {
+      "barrier_id": 3,
+      "domain_a_id": 3,
+      "domain_b_id": 5,
+      "min_clearance_nm": 1500000,
+      "min_creepage_nm": 2500000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 340000
+    }
+  ],
+  "imported_board_ir_sha256": "a5608cd20c6a9a7406129109a5c44daa8b639433a8ba7c0cd9410a42f29c0e4d",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "Bridge rectifier leg from 220 VAC input net $1N14 to rectified HV bus $1N11 (BOM specifies 1N4001; see voltage-rating caveat in notes).",
+        "refdes": "VD1",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "Bridge rectifier leg from rectified negative reference GND to 220 VAC input net $1N15.",
+        "refdes": "VD2",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "Bridge rectifier leg from 220 VAC input net $1N15 to rectified HV bus $1N11.",
+        "refdes": "VD3",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "Bridge rectifier leg from rectified negative reference GND to 220 VAC input net $1N14.",
+        "refdes": "VD4",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "Direct-on-mains SCR phase switch shorting rectified HV bus $1N11 to mains-referenced GND; provides no galvanic isolation.",
+        "refdes": "Q1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "120 kOhm resistive dropper stepping rectified 311-340 Vpk bus ($1N11) down to non-isolated ~12 V CD4011 supply ($1N7).",
+        "refdes": "R1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "2-pin 5.08 mm 220 VAC mains series-switch entry connector.",
+        "refdes": "J1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Non-isolated 220 VAC mains series-switch topology with zero milled slots. No galvanic isolation exists between mains input (J1, VD1-VD4) and the CD4011 control circuit (all circuitry floats at live mains potential). Rated BARRIER_RATED with IEC-62368-1 OVC II PD 2 functional/basic clearance and creepage barriers between opposing 220 VAC mains input legs ($1N15 vs $1N14) and between the rectified 340 Vpk HV bus ($1N11) and rectified GND / ~12 V control nets."
+  },
+  "notes": [
+    "Non-isolated live-mains switch: all circuitry including U1 (CD4011), U2 (microphone), and RG1 (LDR) is mains-referenced and must reside inside a double-insulated enclosure.",
+    "Design/BOM safety defects observed on Schematic_01.png and BOM: VD1-VD5 are specified as 1N4001 (50 V VRRM) instead of 1N4007 (1000 V), Q1 is an SOT-23 SCR with sub-millimeter lead spacing across 311-340 Vpk rectified mains, and R1 is a single 0805 120 kOhm resistor dissipating ~360 mW across >300 Vpk.",
+    "C2 (10 uF reservoir capacitor on net $1N7/GND) supplies the R1 (120 kOhm) / R8 (10 kOhm) non-isolated resistive dropper rail (~12 V DC average above rectified GND) to U1 (CD4011 quad NAND IC) and mic/LDR bias networks (~1.5-2 mA total)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L3-51-220 V Sound- and Light-Activated Switch.zip",
+    "archive_sha256": "b34649c0fce1dfefdf996dd76389ec54127317aa288817bb97f50fcf5c7b6d53",
+    "pcb_ordinal": 1,
+    "project_member": "L3-51-220 V Sound- and Light-Activated Switch/Native_Project/L3-51-220 V Sound- and Light-Activated Switch.epro2",
+    "scenario_id": "L3-51-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Visual inspection of Schematic_01.png ('220 V Sound- and Light-Activated Switch') confirms J1 (part '220V', 5.08 mm 2-pin terminal CZ-5.08-L-Z-2P) receives 220 VAC mains (240 Vrms / 340 Vpk at +10% line tolerance) on nets $1N15 and $1N14 directly into full-wave bridge rectifier VD1-VD4 feeding SCR Q1 and resistive dropper R1 (120 kOhm).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "$1N15",
+      "$1N14"
+    ],
+    "input_refdes": [
+      "J1"
+    ],
+    "max_source_voltage_mv": 340000
+  },
+  "terminals": [
+    {
+      "component_id": 20,
+      "logical_pin_group_id": 52,
+      "name": "C2.1 $1N7 source",
+      "net_id": 4,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 32,
+      "name": "U1.14 $1N7 load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 20,
+      "logical_pin_group_id": 53,
+      "name": "C2.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 14,
+      "logical_pin_group_id": 34,
+      "name": "U1.7 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      9,
+      22,
+      13,
+      10,
+      12,
+      11
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 340000,
+        "min_voltage_mv": -340000,
+        "name": "MAINS_AC_A",
+        "net_ids": [
+          6
+        ],
+        "nominal_voltage_mv": 220000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 340000,
+        "min_voltage_mv": -340000,
+        "name": "MAINS_AC_B",
+        "net_ids": [
+          7
+        ],
+        "nominal_voltage_mv": 220000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 340000,
+        "min_voltage_mv": 0,
+        "name": "HV_RECTIFIED_BUS",
+        "net_ids": [
+          8
+        ],
+        "nominal_voltage_mv": 220000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "PRIMARY_RECTIFIED_GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 18000,
+        "min_voltage_mv": 0,
+        "name": "PRIMARY_LV_CONTROL",
+        "net_ids": [
+          2,
+          3,
+          4,
+          5,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "nominal_voltage_mv": 12000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 1500000,
+        "min_creepage_nm": 2500000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 3,
+        "domain_b_id": 4,
+        "min_clearance_nm": 1500000,
+        "min_creepage_nm": 2500000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      },
+      {
+        "barrier_id": 3,
+        "domain_a_id": 3,
+        "domain_b_id": 5,
+        "min_clearance_nm": 1500000,
+        "min_creepage_nm": 2500000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 340000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

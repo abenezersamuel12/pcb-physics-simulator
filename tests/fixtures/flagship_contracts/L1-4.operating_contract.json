@@ -1,0 +1,347 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN1 unique verified catalog match via C248901, XHB-2AW.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_271a1c23b0ab753867ca0128670a339153afddac73ff6d10f5e7c7383f367fb8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN2 unique verified catalog match via C248901, XHB-2AW.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_271a1c23b0ab753867ca0128670a339153afddac73ff6d10f5e7c7383f367fb8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H1 unique verified catalog match via C2937625, PZ254V-11-03P.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H2 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H3 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H4 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H5 unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C51933293, GL0603UG01.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7df495a891e76fee334e0812f5d8d36d925a19f2f2c3f6a5457e17d1a0150498",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via C51933292, GL0603UR01.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_be1cdeb03896f39fede58700990fcd67972d4a337c68f617963500a86440d4f6",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 87000,
+      "evidence": {
+        "rationale": "24.3 kOhm 0603 PGOOD LED1 current-limiting resistor dropping ~46 V from the 48 V output rail (~87 mW continuous when output is good).",
+        "reference": "L1-4 schematic and BOM, R9",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "R9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "SW1 unique verified catalog match via C99418, DSWB04LHGET.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b4d486cb55f86ca00883aadd1a7d340794dcf81079b4c62eb6550534dd08410e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "SW1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U1 unique verified catalog match via C22395542, MM3Z51.",
+        "reference": "L1-4-TPS16530 High-Side Power Protection Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3fc3946e86a317487173204a178325698f9b3eee4b529ef343595bfd6592e32d",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "TPS16530PWPR integrated FET (31 mOhm typ, ~40 mOhm hot) carrying 3 A nominal load (~360 mW I2R + ~40 mW bias; up to ~850 mW at 4.5 A ILIM).",
+        "reference": "L1-4 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 3000000,
+      "load_terminals": [
+        4
+      ],
+      "rail_id": "$1N58",
+      "return_load_terminals": [
+        7
+      ],
+      "return_net_id": 3,
+      "return_source_terminals": [
+        5,
+        6
+      ],
+      "return_terminals": [
+        5,
+        6,
+        7
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1,
+        2,
+        3
+      ],
+      "source_voltage_mv": 48000,
+      "supply_net_id": 22
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "66b961de97fdd2903a3bd4b289661b888b56db7c9d25a36fd6bd808dbd985aef",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "TPS16530PWPR is a non-isolating high-side series eFuse MOSFET sharing common GND (net 3) between input CN2 and output CN1.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "MM3Z51 is a 51 V input clamping Zener diode referenced to common GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Single non-isolated 48 V DC SELV power protection board (<= 60 V DC) with common GND across CN2, U2, and CN1, zero milled slots, and no galvanic isolation components."
+  },
+  "notes": [
+    "UVLO divider R5=825k / R6=23.7k sets ~43 V rising threshold matching the TI TPS1653EVM 48 V nominal bus configuration; U1 (MM3Z51) clamps input at 51 V.",
+    "Design margin flag: output Schottky flyback diode D2 (SS34) is rated 40 V Vrrm, which is under-rated for a 48 V nominal output bus.",
+    "Current limit is DIP-switch selectable via SW1: R1=4k (4.5 A), R2=6k (3.0 A), R3=8k (2.25 A), R4=10k (1.8 A).",
+    "Protected 48 V high-side output rail from eFuse U2 OUT pins (18-20) to output connector CN1 (XHB-2AW, 3 A rated; ILIM DIP switch SW1 selects 1.8-4.5 A via R1-R4)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L1-4-TPS16530 High-Side Power Protection Board.zip",
+    "archive_sha256": "e98fb6d592054bd14134abbc78d2845557e90d06cd7da9d8cda56b89bb34787c",
+    "pcb_ordinal": 1,
+    "project_member": "L1-4-TPS16530 High-Side Power Protection Board/Native_Project/L1-4-TPS16530 High-Side Power Protection Board.epro2",
+    "scenario_id": "L1-4-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "2-pin input connector CN2 (XHB-2AW) feeds TPS16530PWPR eFuse U2 (4.5-58 V, 4.5 A) with 51 V input clamping Zener U1 (MM3Z51), 100 V C1 (1 uF), and TI 48 V EVM UVLO divider R5=825k/R6=23.7k (~43 V turn-on).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "$1N40",
+      "GND"
+    ],
+    "input_refdes": [
+      "CN2"
+    ],
+    "max_source_voltage_mv": 48000
+  },
+  "terminals": [
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 75,
+      "name": "U2.18 $1N58 source",
+      "net_id": 22,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 76,
+      "name": "U2.19 $1N58 source",
+      "net_id": 22,
+      "role": "source",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 77,
+      "name": "U2.20 $1N58 source",
+      "net_id": 22,
+      "role": "source",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 9,
+      "name": "CN1.1 $1N58 load",
+      "net_id": 22,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 67,
+      "name": "U2.21 GND return",
+      "net_id": 3,
+      "role": "return",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 79,
+      "name": "U2.9 GND return",
+      "net_id": 3,
+      "role": "return",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 5,
+      "logical_pin_group_id": 10,
+      "name": "CN1.2 GND return",
+      "net_id": 3,
+      "role": "return",
+      "terminal_group_id": 7
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      34,
+      21
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 51000,
+        "min_voltage_mv": 0,
+        "name": "primary_selv",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22
+        ],
+        "nominal_voltage_mv": 48000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

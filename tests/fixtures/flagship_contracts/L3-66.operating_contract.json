@@ -1,0 +1,462 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D3 unique verified catalog match via C698722, ES1J.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "IR1 unique verified catalog match via C5129, IR204-A-L.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7df495a891e76fee334e0812f5d8d36d925a19f2f2c3f6a5457e17d1a0150498",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "IR1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C729292, LC191JGCT-5A.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_efa418fb3d72af562c661eae52a88f174101aba8f0f47ebc04efe86678c33bc7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "MOT+ unique verified catalog match via 5017.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f97db1ae0997cfaaceaaba1c1b1643c855df06b11272c3a9dbe733c2bb0488a2",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "MOT+"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "MOT- unique verified catalog match via 5017.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f97db1ae0997cfaaceaaba1c1b1643c855df06b11272c3a9dbe733c2bb0488a2",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "MOT-"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q1 unique verified catalog match via C17300, MMBT8050D(J3Y).",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ca77526be25dd77bac1f24daa7f8e000fc37b4d18d4e9594b2c7926f58103aed",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q2 unique verified catalog match via C17300, MMBT8050D(J3Y).",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ca77526be25dd77bac1f24daa7f8e000fc37b4d18d4e9594b2c7926f58103aed",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U1 unique verified catalog match via C2759992, XB3306D.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f8b8d47e9d704cba837b0592266917a0dba2c798e2ee3a5a6c41410ff2ccb950",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 792000,
+      "evidence": {
+        "rationale": "ESP32-S3 QFN-56 active Wi-Fi/BLE processing and RF TX (~240 mA at 3.3 V).",
+        "reference": "L3-66 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_a7b1d4497f3305d032dea1199512a76387e454643f58784ffa285c7d579586a0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 225000,
+      "evidence": {
+        "rationale": "ME6211C33R5G SOT-353 LDO dropping 4.2 V full battery to 3.3 V at 250 mA (0.9 V * 0.25 A = 225 mW).",
+        "reference": "L3-66 schematic and BOM, U4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 156000,
+      "evidence": {
+        "rationale": "TC4056A linear Li-ion charger dissipating (5.0 V - 3.7 V) * 120 mA = 156 mW with 10 kOhm PROG resistor R3.",
+        "reference": "L3-66 schematic and BOM, U6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB1 unique verified catalog match via C404969, MICROXNJ, MicroXNJ.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_97f29fd1e650d829d0c8bd9d9fadf60a2cc217d7e58f12190c1c26fbd05b369a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "X2 unique verified catalog match via C555614, S2240000101050JY.",
+        "reference": "L3-66-ESP32 Smart Wand Control Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_cb400db1bd71f60a39e2802a795a7ad9a8bcbb979ac0a9e6d8ab0c44a5c48889",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "X2"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 250000,
+      "load_terminals": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "rail_id": "3V3",
+      "return_load_terminals": [
+        10
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        9
+      ],
+      "return_terminals": [
+        9,
+        10
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 3300,
+      "supply_net_id": 3
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "80d95877d7305da097e79ee674dc89375261c5db9966c6c0fb8e6f435e5078b3",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "5 V SELV Micro-USB power and data entry on common GND.",
+        "refdes": "USB1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "TC4056A linear 1S Li-ion charger stepping USB_5V to BAT_3.7V (4.2 V max) on common GND.",
+        "refdes": "U6",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "ME6211C33R5G 3.3 V LDO regulating BAT_3.7V to 3V3 on common GND.",
+        "refdes": "U4",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "XB3306D single-cell Li-ion protection IC between battery negative ($1N83) and GND.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "ES1J fast-recovery diode used strictly as a 3.7 V vibration motor flyback diode across MOT+/MOT- (600 V catalog part rating is incidental, not HV operation).",
+        "refdes": "D3",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "Strictly 5 V USB / 4.2 V 1S Li-ion SELV handheld wand controller (6-layer FR-4) with zero milled slots and zero galvanic isolation boundaries."
+  },
+  "notes": [
+    "Orphan/unconnected nets 8 (INTER, uppercase duplicate of net 43 'inter'), 44 (S$8559), 45 (S$20654), and 46 (S$20635) have zero component pads in packet.json and are included in SELV_3V3_SIGNALS.",
+    "Design quirk noted in vibration motor stage: R16 in series with Q2 collector is populated as 470 kOhm (0603WAF470KT5E) in BOM/schematic, which will severely starve motor drive current (likely intended as 4.7 Ohm or 47 Ohm).",
+    "U4 (ME6211C33R5G 3.3 V LDO, pads on 3V3 net 3 and GND net 1) supplies U2 (ESP32-S3 QFN-56), U7 (GD25Q32 SPI flash), U3 (MPU6050 IMU), and U5 (HS0038B3VM IR receiver) at ~250 mA continuous active load."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L3-66-ESP32 Smart Wand Control Board.zip",
+    "archive_sha256": "144d076a655a782e1517626886c24f6880bdec2e4abfe4380d037538a0cd1bd8",
+    "pcb_ordinal": 1,
+    "project_member": "L3-66-ESP32 Smart Wand Control Board/Native_Project/L3-66-ESP32 Smart Wand Control Board.epro2",
+    "scenario_id": "L3-66-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Visual inspection of Schematic_01.png ('ESP32 Smart Wand Control Board') confirms 5 V Micro-USB entry at USB1 (net USB_5V -> TC4056A linear charger U6) and 1S 3.7 V / 4.2 V Li-ion battery entry at CN1 (JXT-MX1.25-2PZZ, net BAT_3.7V protected by XB3306D U1), regulated to 3V3 by ME6211C33R5G LDO U4.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "USB_5V",
+      "BAT_3.7V",
+      "GND"
+    ],
+    "input_refdes": [
+      "USB1",
+      "CN1"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 59,
+      "logical_pin_group_id": 200,
+      "name": "U4.5 3V3 source",
+      "net_id": 3,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 115,
+      "name": "U2.2 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 116,
+      "name": "U2.3 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 133,
+      "name": "U2.20 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 142,
+      "name": "U2.29 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 159,
+      "name": "U2.46 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 168,
+      "name": "U2.55 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 169,
+      "name": "U2.56 3V3 load",
+      "net_id": 3,
+      "role": "load",
+      "terminal_group_id": 8
+    },
+    {
+      "component_id": 59,
+      "logical_pin_group_id": 197,
+      "name": "U4.2 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 9
+    },
+    {
+      "component_id": 57,
+      "logical_pin_group_id": 170,
+      "name": "U2.57 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 10
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      57,
+      59,
+      61
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "USB_5V",
+        "net_ids": [
+          12,
+          30,
+          35,
+          36,
+          41
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 4200,
+        "min_voltage_mv": 0,
+        "name": "BAT_3V7",
+        "net_ids": [
+          2,
+          24,
+          25,
+          28,
+          29,
+          32,
+          34,
+          37
+        ],
+        "nominal_voltage_mv": 3700,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "RAIL_3V3",
+        "net_ids": [
+          3,
+          23
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3600,
+        "min_voltage_mv": 0,
+        "name": "SELV_3V3_SIGNALS",
+        "net_ids": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          26,
+          27,
+          31,
+          33,
+          38,
+          39,
+          40,
+          42,
+          43,
+          44,
+          45,
+          46
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

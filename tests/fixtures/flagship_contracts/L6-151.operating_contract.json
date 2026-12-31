@@ -1,0 +1,1530 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 9000000,
+      "evidence": {
+        "rationale": "D25XB80 800V 25A mains bridge rectifier carrying ~5A rms AC input (~1.8V dual diode drop = ~9.0 W, heatsink-mounted).",
+        "reference": "L6-151 schematic and BOM, BR1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BR1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN2 unique verified catalog match via PZ254V-11-05P.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via MBR0520.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_mbr0520_sod123",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D21 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D21"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D24 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D24"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D26 unique verified catalog match via SS26-E3/52T.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_general_semiconductor_ss26-e3_52t_smb_do-214aa__c2c3124717af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D26"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D27 unique verified catalog match via SS26-E3/52T.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_general_semiconductor_ss26-e3_52t_smb_do-214aa__c2c3124717af",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D27"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D28 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D28"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D29 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D29"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D3 unique verified catalog match via MBR0520.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_mbr0520_sod123",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D30 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D30"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D33 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D33"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D34 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D34"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D36 unique verified catalog match via ES1J.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f7ae455e74a1329d6445a4f9cb084eb515ce001b535f5a95e1fc6f9ff2b84ebe",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D36"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D4 unique verified catalog match via BST143A053U, C151979.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f98dae3be57a7aa2590eaf319f61886cbd870f7db4c9452dad03cff3bdcb786a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D7 unique verified catalog match via MBR0520.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_diode_mbr0520_sod123",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "FL10 unique verified catalog match via 3.9UH.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "FL10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "FL11 unique verified catalog match via 3.9UH.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "FL11"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "FL8 unique verified catalog match via 3.9UH.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "FL8"
+    },
+    {
+      "dissipation_uw": 20000000,
+      "evidence": {
+        "rationale": "SD20M60AC 600V 20A 3-phase IGBT inverter module dissipating ~20 W total conduction + switching loss at ~1.5 kW motor load (heatsink-mounted).",
+        "reference": "L6-151 schematic and BOM, IPM1",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_c0f07d3e7844dbdc2eff8422657d381ca6912adfd3c27c6bbbb4e10772b9ce5b",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "IPM1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L8 unique verified catalog match via 3.9UH.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L9 unique verified catalog match via 3.9UH.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1212d5ee6d11c19c7fd4d0bf03b33f153485509a0820e540ba6502b5ccef99b7",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "PC16 unique verified catalog match via C2944026, LTV-314NW-TA1.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_e89ade514f32e844dabe3365448cc79c961a84048d2e8327a3cb905921664f8e",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "PC16"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "PC3 unique verified catalog match via C123201, LTV-M601.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac79dee98b802b72ed110ca9dafc6ef9cad658c7802e4afb79d4a3ca89b4a418",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "PC3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "PC6 unique verified catalog match via C123201, LTV-M601.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ac79dee98b802b72ed110ca9dafc6ef9cad658c7802e4afb79d4a3ca89b4a418",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "PC6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q1 unique verified catalog match via BC846BM,315, C549460.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1e194b10486068f90b7021dadd7312e211cf75e55b652733a23fefa6870a6d59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q2 unique verified catalog match via BC846BM,315, C549460.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1e194b10486068f90b7021dadd7312e211cf75e55b652733a23fefa6870a6d59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q3 unique verified catalog match via BC846BM,315, C549460.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1e194b10486068f90b7021dadd7312e211cf75e55b652733a23fefa6870a6d59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q4 unique verified catalog match via BC846BM,315, C549460.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_1e194b10486068f90b7021dadd7312e211cf75e55b652733a23fefa6870a6d59",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q5 unique verified catalog match via C163251, MMBT4403.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "formosa_ms_mmbt4403_sot23_ba070c5ed6e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q5"
+    },
+    {
+      "dissipation_uw": 1500000,
+      "evidence": {
+        "rationale": "MOT16N65HF 650V 16A primary flyback SMPS switching MOSFET driving multi-output auxiliary transformer T7 (~1.5 W).",
+        "reference": "L6-151 schematic and BOM, Q6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q6"
+    },
+    {
+      "dissipation_uw": 3000000,
+      "evidence": {
+        "rationale": "XNF15N60T 600V 15A regenerative brake chopper IGBT (~3.0 W average under intermittent dynamic braking).",
+        "reference": "L6-151 schematic and BOM, Q7",
+        "source_kind": "engineering_analysis"
+      },
+      "part_id": "datasheet_23b5c3f77cd3bf497aac53ab71819b6a6ee7177a80fcd5b41cbdcf5ef2f9e794",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q8 unique verified catalog match via C163251, MMBT4403.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "formosa_ms_mmbt4403_sot23_ba070c5ed6e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q8"
+    },
+    {
+      "dissipation_uw": 500000,
+      "evidence": {
+        "rationale": "0.02 ohm phase current-sense shunt carrying ~5A rms phase current (5^2 * 0.02 = 0.50 W).",
+        "reference": "L6-151 schematic and BOM, RC1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RC1"
+    },
+    {
+      "dissipation_uw": 500000,
+      "evidence": {
+        "rationale": "0.02 ohm phase current-sense shunt carrying ~5A rms phase current (5^2 * 0.02 = 0.50 W).",
+        "reference": "L6-151 schematic and BOM, RC3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RC3"
+    },
+    {
+      "dissipation_uw": 375000,
+      "evidence": {
+        "rationale": "0.015 ohm DC-link current-sense shunt carrying ~5A DC return (5^2 * 0.015 = 0.375 W).",
+        "reference": "L6-151 schematic and BOM, RC6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RC6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "T3 unique verified catalog match via C163251, MMBT4403.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "formosa_ms_mmbt4403_sot23_ba070c5ed6e5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "T3"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "MP1653HGTF-Z 5V-to-3.3V synchronous buck converter supplying MCU/FPGA (~1A load = ~0.40 W loss).",
+        "reference": "L6-151 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U17 unique verified catalog match via SN74LVC14ADR.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_ic_active_sn74lvc14adr_sop14",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U17"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U22 unique verified catalog match via C2844924, TP6841S6-A.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a31ecef83be4e8eab07be523cfb263a0252f96bf789c14401134212072788a74",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U22"
+    },
+    {
+      "dissipation_uw": 800000,
+      "evidence": {
+        "rationale": "MIMXRT1051CVJ5B 600 MHz ARM Cortex-M7 crossover MCU running servo control loop (~0.80 W).",
+        "reference": "L6-151 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U30 unique verified catalog match via SN74LVC1G14DCKR.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_ic_active_sn74lvc1g14dckr_sot_23_5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U30"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "PGC2KG-6ILPG100 100-LQFP FPGA handling PWM/encoder/AMC1305 sinc-filter processing (~0.60 W).",
+        "reference": "L6-151 schematic and BOM, U6",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U9 unique verified catalog match via SN74LVC14ADR.",
+        "reference": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "libv2_ic_active_sn74lvc14adr_sop14",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U9"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 5000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "HV2",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 7,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 311000,
+      "supply_net_id": 11
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 6000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 1,
+      "domain_b_id": 3,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 6000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    },
+    {
+      "barrier_id": 3,
+      "domain_a_id": 1,
+      "domain_b_id": 4,
+      "min_clearance_nm": 2000000,
+      "min_creepage_nm": 3000000,
+      "min_dti_nm": 200000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    },
+    {
+      "barrier_id": 4,
+      "domain_a_id": 2,
+      "domain_b_id": 3,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1000000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 30000
+    },
+    {
+      "barrier_id": 5,
+      "domain_a_id": 5,
+      "domain_b_id": 2,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 6000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    },
+    {
+      "barrier_id": 6,
+      "domain_a_id": 5,
+      "domain_b_id": 3,
+      "min_clearance_nm": 4000000,
+      "min_creepage_nm": 6000000,
+      "min_dti_nm": 400000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    },
+    {
+      "barrier_id": 7,
+      "domain_a_id": 5,
+      "domain_b_id": 4,
+      "min_clearance_nm": 2000000,
+      "min_creepage_nm": 3000000,
+      "min_dti_nm": 200000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 400000
+    }
+  ],
+  "imported_board_ir_sha256": "27e37482521c6bddf2864054d7de601738fadba0430a0269df562da9081f5125",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "D25XB80 800V 25A single-phase mains bridge rectifier converting AC 1/AC 2 to HV1/GNDA.",
+        "refdes": "BR1",
+        "role": "mains_bridge"
+      },
+      {
+        "rationale": "ECS2WBZ471MLA350040V 470uF 450V aluminum electrolytic main HV DC-bus capacitor across HV2/GNDA.",
+        "refdes": "CD1",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "ECS2WBZ471MLA350040V 470uF 450V aluminum electrolytic main HV DC-bus capacitor across HV2/GNDA.",
+        "refdes": "CD2",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "Multi-winding flyback isolation transformer (17.45 mm primary-to-secondary pad spacing over milled slot 19) isolating HV Primary (HV2/GNDA/VIN/VDD2) from SELV Secondary (5V/GND) and isolated 24V I/O (24V1/COM1).",
+        "refdes": "T7",
+        "role": "transformer"
+      },
+      {
+        "rationale": "NSI8260W0-DSWR 6-channel wide-body reinforced digital isolator (5 kVrms, 10.66 mm pad spacing) isolating secondary MCU/FPGA PWM outputs (VCC/GND) from primary IPM1 gate inputs (VDD2/GNDA).",
+        "refdes": "U21",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "AMC1305F25DWR reinforced isolated delta-sigma modulator (7 kVpk, 10.66 mm pad spacing over slot 22) isolating HV phase-U current shunt RC1 from SELV 3.3V/GND.",
+        "refdes": "U23",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "AMC1305F25DWR reinforced isolated delta-sigma modulator (7 kVpk, 10.66 mm pad spacing over slot 22) isolating HV phase-W current shunt RC3 from SELV 3.3V/GND.",
+        "refdes": "U24",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C 5 kVrms optocoupler (9.53 mm pad spacing) isolating secondary control (VCC) from HV primary relay control (GNDA).",
+        "refdes": "PC13",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C 5 kVrms optocoupler (9.53 mm pad spacing over slot 19) providing isolated flyback SMPS feedback from secondary TL431 (U20, 5V) to primary UCC28610 (U19).",
+        "refdes": "PC14",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C 5 kVrms optocoupler (9.53 mm pad spacing) isolating secondary control (VCC) from HV primary fault/sensing circuit.",
+        "refdes": "PC15",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-314NW-TA1 5 kVrms gate-drive optocoupler (9.12 mm pad spacing over slot 20) isolating secondary control (VCC) from HV primary brake IGBT Q7 gate drive (VIN/GNDA).",
+        "refdes": "PC16",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C 5 kVrms optocoupler (9.53 mm pad spacing) isolating HV primary overcurrent/IPM fault sensing (GNDA) from secondary control (VCC).",
+        "refdes": "PC17",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "PC817C 5 kVrms optocoupler (9.53 mm pad spacing) isolating HV primary DC-bus voltage/fault sensing from secondary GND.",
+        "refdes": "PC18",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC1",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC2",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-M601 high-speed optocoupler isolating industrial pulse input on CN3 from SELV VCC/GND.",
+        "refdes": "PC3",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC4",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC5",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-M601 high-speed optocoupler isolating industrial pulse input on CN3 from SELV VCC/GND.",
+        "refdes": "PC6",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC7",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV-214-G optocoupler isolating 24V industrial digital input on CN3 (V1) from SELV FPGA U6 / GND.",
+        "refdes": "PC8",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV217TP1B-V-G optocoupler isolating SELV 3.3V output control from open-collector 24V output Q1 on CN3.",
+        "refdes": "PC9",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV217TP1B-V-G optocoupler isolating SELV 3.3V output control from open-collector 24V output Q2 on CN3.",
+        "refdes": "PC10",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV217TP1B-V-G optocoupler isolating SELV 3.3V output control from open-collector 24V output Q3 on CN3.",
+        "refdes": "PC11",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "LTV217TP1B-V-G optocoupler isolating SELV 3.3V output control from open-collector 24V output Q4 on CN3.",
+        "refdes": "PC12",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "70Y10206 safety Y-capacitor (10.00 mm pad spacing) bridging HV primary GNDA and SELV secondary GND for EMI suppression across the reinforced barrier.",
+        "refdes": "CY3",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "70Y10206 safety Y-capacitor (10.00 mm pad spacing) coupling HV1 to chassis earth pad H2 ($1N326).",
+        "refdes": "CY1",
+        "role": "bulk_hv_cap"
+      },
+      {
+        "rationale": "70Y10206 safety Y-capacitor (10.00 mm pad spacing) coupling GNDA to chassis earth pad H2 ($1N326).",
+        "refdes": "CY2",
+        "role": "bulk_hv_cap"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "19.03x2.46 mm rectangular cutout at top-left board edge across NC debug header CN4 (75.5 mm from HV nets); mechanical connector/bezel slot.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "4.90x0.88 mm edge cutout adjacent to J1 (UX-144S-ACP5) metal shell ($1N225) in SELV region (88.4 mm from HV); mechanical connector shroud/mounting slot.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.88x2.92 mm edge cutout adjacent to J1 shell ($1N225) in SELV region (91.1 mm from HV); mechanical connector shroud/mounting slot.",
+        "slot_id": 3
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "10.86x2.69 mm cutout surrounding J1 shell ($1N225) in SELV region (82.5 mm from HV); mechanical connector body/shield cutout.",
+        "slot_id": 4
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.20x7.97 mm cutout adjacent to right-angle RJ45 jack J3 housing/shield ($1N225) in SELV region (75.8 mm from HV); mechanical connector slot.",
+        "slot_id": 5
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.51x12.42 mm cutout along right-angle RJ45 jacks J3/J4 housing/shield ($1N225) in SELV region (59.5 mm from HV); mechanical connector slot.",
+        "slot_id": 6
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "10.22x7.28 mm cutout surrounding right-angle RJ45 jack J4 housing/shield ($1N225) in SELV region (48.6 mm from HV); mechanical connector slot.",
+        "slot_id": 7
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.88x7.58 mm thin cutout along left board perimeter in SELV logic zone (39.3 mm from HV); mechanical enclosure/board-edge guide slot.",
+        "slot_id": 8
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "7.54x25.68 mm perimeter cutout wrapping mounting hole H4 and chassis-shield capacitors CY4/CY5 ($1N225) adjacent to 24V1/COM1 cap CD5; mechanical chassis/mounting relief.",
+        "slot_id": 9
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "2.95x2.96 mm circular unplated mounting hole (fill=0.78) at left board edge next to H4; mechanical chassis fastener hole.",
+        "slot_id": 10
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "3.72x10.16 mm milled slot under flyback transformer T7 primary separating high-voltage primary drain/snubber ($1N268, D25, ~600 Vpk) from GNDA and auxiliary winding (D28, $1N281).",
+        "slot_id": 11
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "3.71x9.22 mm HV milled slot separating rectified DC bus HV2 / D23 ($1N271, 311-400 VDC) from brake chopper IGBT Q7 (XNF15N60T) gate/emitter area (GNDA, $1N323).",
+        "slot_id": 12
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "3.45x6.37 mm HV milled slot directly between brake chopper IGBT Q7 (XNF15N60T, 600 V) switched collector ($1N337) and gate/emitter drive ($1N323, GNDA).",
+        "slot_id": 13
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.24x7.73 mm vertical HV creepage slot between adjacent 600 V high-side floating bootstrap/phase pins ($1N375/$1N376 vs $1N377/$1N379) of 3-phase inverter IPM1 (SD20M60AC).",
+        "slot_id": 14
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.04x7.63 mm vertical HV creepage slot between adjacent 600 V high-side floating bootstrap/phase pins ($1N375/$1N377 vs $1N378/$1N379) of IPM1 (SD20M60AC).",
+        "slot_id": 15
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.02x7.75 mm vertical HV creepage slot between adjacent 600 V floating phase/bootstrap pins ($1N378/$1N379 vs $1N380/$1N382) of IPM1 (SD20M60AC).",
+        "slot_id": 16
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.31x7.61 mm vertical HV creepage slot between adjacent 600 V floating phase/bootstrap pins ($1N378/$1N380 vs $1N381/$1N382) of IPM1 (SD20M60AC).",
+        "slot_id": 17
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.54x7.40 mm vertical HV creepage slot between 600 V floating phase pins ($1N381/$1N382) and low-side control/fault pins ($1N383/$1N387, GNDA, VIN) of IPM1 (SD20M60AC).",
+        "slot_id": 18
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "29.43x8.92 mm primary-to-secondary reinforced isolation trench directly underneath flyback transformer T7 and feedback optocoupler PC14 separating HV Primary (GNDA/HV2/VDD2) from SELV Secondary (GND/5V/VCC).",
+        "slot_id": 19
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "6.02x1.04 mm horizontal reinforced isolation slot directly underneath gate-drive optocoupler PC16 (LTV-314NW-TA1) and adjacent to CY3/PC17/U21 separating HV Primary (VIN/GNDA) from SELV Secondary (VCC/GND).",
+        "slot_id": 20
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "3.06x3.06 mm circular unplated mounting hole (fill=0.78) at bottom-right board corner next to chassis pad H2 ($1N326); mechanical mounting hole.",
+        "slot_id": 21
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.78x17.94 mm vertical reinforced isolation trench directly underneath isolated delta-sigma current-sense modulators U23 and U24 (AMC1305F25DWR) separating SELV Secondary (GND/3.3V) from HV phase-shunt circuits.",
+        "slot_id": 22
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "1.04x4.17 mm vertical HV creepage slot underneath inrush-bypass relay K5 (HF3FF/005-1HTF) separating GNDA coil side from HV1 mains-rectified DC bus contact.",
+        "slot_id": 23
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "1.04x4.08 mm vertical HV creepage slot underneath inrush-bypass relay K5 (HF3FF/005-1HTF) separating HV1 contact from relay coil drive net ($1N336 / RLY1).",
+        "slot_id": 24
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "8.05x22.88 mm reinforced mains-to-SELV isolation trench at top-right separating SELV Secondary (GND/VCC, C114-C117, J2) on the left from 220-240 VAC mains entry (CN6 AC 1/AC 2/PE, CX1, RV1) on the right.",
+        "slot_id": 25
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "2.22x1.04 mm connector alignment/tab slot underneath 6-pin side-entry connector J2 in SELV zone (9.3 mm from HV).",
+        "slot_id": 26
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "11.27x4.35 mm connector body/shield mounting cutout between J2 and CN3 PE shield pins along top edge in SELV/24V I/O zone (12.8 mm from HV).",
+        "slot_id": 27
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.88x5.89 mm connector mechanical tab cutout at right mounting ear of 52-pin I/O connector CN3 (25.4 mm from HV).",
+        "slot_id": 28
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "3.03x8.96 mm vertical HV creepage slot between high-voltage power terminal CN6 pins (braking resistor $1N337/RB1 vs 3-phase motor phase output CN6-4 and GNDA).",
+        "slot_id": 29
+      },
+      {
+        "kind": "creepage_slot",
+        "rationale": "2.32x10.37 mm vertical HV creepage slot between high-voltage power terminal CN6/RB1 pins (rectified HV1/$1N468 vs switched brake collector $1N337).",
+        "slot_id": 30
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "6.41x0.88 mm connector mechanical slot along left end of 52-pin I/O connector CN3 adjacent to SELV/24V open-collector outputs Q1-Q4 (64.3 mm from HV).",
+        "slot_id": 31
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "2.48x6.26 mm connector mounting ear cutout at left end of CN3 in SELV/24V I/O zone (69.0 mm from HV).",
+        "slot_id": 32
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "2.43x6.10 mm connector mounting ear cutout at left end of CN3 in SELV/24V I/O zone (63.8 mm from HV).",
+        "slot_id": 33
+      }
+    ],
+    "summary_rationale": "Industrial 220-240 VAC mains-fed 3-phase inverter / servo drive with reinforced galvanic isolation (minimum 7.24 mm non-barrier pad clearance, 9.12-17.45 mm across barrier devices T7, U21, U23, U24, PC13-PC18, CY3) separating 97 HV mains/DC-bus/IPM nets from 253 SELV control nets (i.MX RT1051 + FPGA), 42 opto-isolated 24V I/O nets (PC1-PC12 + T7 24V1 winding), and 3 PE/chassis earth nets. Of the 33 milled slots, 16 (slots 11-20, 22-25, 29-30) are HV creepage/isolation slots and 17 (slots 1-10, 21, 26-28, 31-33) are mechanical mounting holes or SELV connector/chassis cutouts."
+  },
+  "notes": [
+    "Verified 100% graph-theoretic galvanic partition of all 395 nets across 4 domains (97 HV Primary, 253 SELV Control Secondary, 42 Isolated 24V I/O, 3 PE/Chassis Earth) with 7.24 mm minimum non-barrier pad clearance between HV Primary and SELV Secondary.",
+    "All 33 milled slots were individually classified from PCB geometry: 16 HV creepage/isolation slots (11-20, 22-25, 29-30) and 17 mechanical mounting holes / SELV connector cutouts (1-10, 21, 26-28, 31-33).",
+    "Unused zero-copper schematic labels AA (138), BB (139), CC (140) and SELV connector pin J2-2 (137) are grouped cleanly in SELV_CONTROL_SECONDARY.",
+    "4-layer FR-4 stackup already has er_ppm=4800000 and tan_delta_ppm=20000 populated on all 3 dielectric layers (2, 4, 6).",
+    "Subdivide the 97 primary nets for local DC stress. U19/Q6 source and gate drive, D26/D27 and bias ($1N272, $1N276, $1N279, $1N274) share the GNDA-referenced auxiliary circuit. Model 0 to 25 V DC based on Z1 ZMM18V and CD6 25 V, excluding switching transients. This envelope is assumed, not measured. Preserve all primary isolation requirements including the 400 V peak barriers.",
+    "Main rectified high-voltage DC bus HV2/GNDA (~311 VDC nominal from 220 VAC mains via BR1/K5) sourced from 470uF 450V bulk capacitor CD1 (on HV2/GNDA) into 600V 20A 3-phase inverter module IPM1 (SD20M60AC on HV2/GNDA) at ~5A DC (~1.5 kW continuous drive load)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board.zip",
+    "archive_sha256": "c35e0437863aebd0544381f3d80c9851cd22e337306f3eebf85416738e071283",
+    "pcb_ordinal": 1,
+    "project_member": "L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board/Native_Project/L6-151-Full-Bridge DC-DC Converter and Three-Phase Inverter Board.epro2",
+    "scenario_id": "L6-151-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Power terminal CN6 receives single-phase 220-240 VAC mains on AC 1 / AC 2 (with X-cap CX1 220nF, 620V MOV RV1 10D621K, and PE) into 800V 25A bridge rectifier BR1 (D25XB80), producing rectified DC bus HV1/HV2 (~311-340 VDC nominal, up to 373-400 VDC peak with braking overshoot; buffered by 450V bulk electrolytics CD1/CD2 ECS2WBZ471MLA350040V and 630V film cap CF1) referenced to GNDA. HV2/GNDA drives 600V 20A 3-phase inverter IPM1 (SD20M60AC), 600V brake IGBT Q7 (XNF15N60T), and 650V flyback SMPS Q6 (MOT16N65HF) + T7.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "AC 1",
+      "AC 2",
+      "HV1",
+      "HV2",
+      "GNDA",
+      "PE"
+    ],
+    "input_refdes": [
+      "CN6",
+      "BR1",
+      "CX1",
+      "RV1"
+    ],
+    "max_source_voltage_mv": 400000
+  },
+  "terminals": [
+    {
+      "component_id": 20,
+      "logical_pin_group_id": 75,
+      "name": "CD1.1 HV2 source",
+      "net_id": 11,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 10,
+      "logical_pin_group_id": 37,
+      "name": "IPM1.27 HV2 load",
+      "net_id": 11,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 20,
+      "logical_pin_group_id": 74,
+      "name": "CD1.2 GNDA return",
+      "net_id": 7,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 10,
+      "logical_pin_group_id": 12,
+      "name": "IPM1.2 GNDA return",
+      "net_id": 7,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      10,
+      842,
+      345,
+      57,
+      726,
+      724,
+      344,
+      698,
+      725,
+      700
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 400000,
+        "min_voltage_mv": -340000,
+        "name": "HV_MAINS_AND_DC_BUS",
+        "net_ids": [
+          6,
+          7,
+          9,
+          10,
+          11,
+          13,
+          15,
+          16,
+          17,
+          18,
+          142,
+          189,
+          192,
+          193,
+          194,
+          200,
+          201,
+          206,
+          207,
+          208,
+          209,
+          210,
+          211,
+          212,
+          213,
+          214,
+          215,
+          216,
+          217,
+          219,
+          220,
+          221,
+          222,
+          223,
+          227,
+          228,
+          229,
+          230,
+          232,
+          234,
+          235,
+          238,
+          239,
+          240,
+          243,
+          244,
+          245,
+          246,
+          256,
+          257,
+          273,
+          276,
+          278,
+          280,
+          281,
+          282,
+          283,
+          284,
+          285,
+          291,
+          292,
+          293,
+          294,
+          295,
+          296,
+          297,
+          298,
+          304,
+          312,
+          313,
+          314,
+          315,
+          316,
+          318,
+          319,
+          358,
+          359,
+          360,
+          361,
+          362,
+          364,
+          365,
+          366,
+          368,
+          369,
+          371,
+          373,
+          375,
+          377,
+          379,
+          381,
+          382,
+          383
+        ],
+        "nominal_voltage_mv": 311000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "SELV_CONTROL_SECONDARY",
+        "net_ids": [
+          1,
+          2,
+          3,
+          4,
+          12,
+          20,
+          21,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99,
+          100,
+          101,
+          102,
+          103,
+          104,
+          105,
+          106,
+          107,
+          108,
+          109,
+          110,
+          111,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          137,
+          138,
+          139,
+          140,
+          141,
+          143,
+          144,
+          145,
+          146,
+          148,
+          149,
+          150,
+          151,
+          152,
+          153,
+          154,
+          155,
+          156,
+          157,
+          158,
+          159,
+          164,
+          169,
+          176,
+          177,
+          178,
+          179,
+          180,
+          181,
+          182,
+          183,
+          184,
+          185,
+          186,
+          187,
+          188,
+          190,
+          191,
+          198,
+          199,
+          202,
+          203,
+          204,
+          205,
+          218,
+          224,
+          225,
+          226,
+          231,
+          233,
+          236,
+          237,
+          241,
+          242,
+          247,
+          248,
+          249,
+          250,
+          251,
+          252,
+          253,
+          254,
+          255,
+          260,
+          261,
+          262,
+          263,
+          264,
+          265,
+          266,
+          267,
+          268,
+          269,
+          270,
+          271,
+          272,
+          274,
+          279,
+          286,
+          299,
+          300,
+          301,
+          302,
+          303,
+          305,
+          306,
+          307,
+          308,
+          309,
+          310,
+          311,
+          317,
+          320,
+          321,
+          322,
+          323,
+          324,
+          325,
+          326,
+          327,
+          328,
+          329,
+          330,
+          331,
+          332,
+          333,
+          334,
+          335,
+          336,
+          337,
+          338,
+          339,
+          340,
+          341,
+          342,
+          343,
+          344,
+          345,
+          346,
+          347,
+          348,
+          349,
+          350,
+          351,
+          352,
+          353,
+          354,
+          355,
+          356,
+          357,
+          363,
+          367,
+          370,
+          372,
+          374,
+          376,
+          378,
+          380,
+          384,
+          385,
+          386,
+          387,
+          388,
+          389,
+          390,
+          391,
+          392,
+          393,
+          394,
+          395
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 24000,
+        "min_voltage_mv": 0,
+        "name": "ISOLATED_24V_IO",
+        "net_ids": [
+          5,
+          8,
+          19,
+          22,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          134,
+          135,
+          136,
+          147,
+          160,
+          161,
+          162,
+          163,
+          165,
+          166,
+          167,
+          168,
+          170,
+          171,
+          172,
+          173,
+          174,
+          175,
+          275,
+          287,
+          288,
+          289,
+          290
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "PE_CHASSIS_EARTH",
+        "net_ids": [
+          14,
+          258,
+          259
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": true,
+        "max_voltage_mv": 25000,
+        "min_voltage_mv": 0,
+        "name": "PRIMARY_U19_DRIVE",
+        "net_ids": [
+          195,
+          196,
+          197,
+          277
+        ],
+        "nominal_voltage_mv": 18000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 6000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 1,
+        "domain_b_id": 3,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 6000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      },
+      {
+        "barrier_id": 3,
+        "domain_a_id": 1,
+        "domain_b_id": 4,
+        "min_clearance_nm": 2000000,
+        "min_creepage_nm": 3000000,
+        "min_dti_nm": 200000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      },
+      {
+        "barrier_id": 4,
+        "domain_a_id": 2,
+        "domain_b_id": 3,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1000000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 30000
+      },
+      {
+        "barrier_id": 5,
+        "domain_a_id": 5,
+        "domain_b_id": 2,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 6000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      },
+      {
+        "barrier_id": 6,
+        "domain_a_id": 5,
+        "domain_b_id": 3,
+        "min_clearance_nm": 4000000,
+        "min_creepage_nm": 6000000,
+        "min_dti_nm": 400000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      },
+      {
+        "barrier_id": 7,
+        "domain_a_id": 5,
+        "domain_b_id": 4,
+        "min_clearance_nm": 2000000,
+        "min_creepage_nm": 3000000,
+        "min_dti_nm": 200000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 400000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}

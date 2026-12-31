@@ -1,0 +1,290 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 350000,
+      "evidence": {
+        "rationale": "SSL345BF Schottky buck freewheeling diode conducting during off-time of CN3791 buck stage.",
+        "reference": "L2-36 schematic and BOM, D1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "SSL345BF Schottky reverse-blocking diode in series with solar charging current (~0.4V drop at ~1A).",
+        "reference": "L2-36 schematic and BOM, D3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 300000,
+      "evidence": {
+        "rationale": "SI4435DY SOP-8 P-MOSFET buck switch conduction and switching losses during solar charging.",
+        "reference": "L2-36 schematic and BOM, Q2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 200000,
+      "evidence": {
+        "rationale": "ZD8028IB5TR SOT-23-5 3.18V buck converter losses at ~500 mA load (~90% efficiency).",
+        "reference": "L2-36 schematic and BOM, U2",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U3 unique verified catalog match via C2759992, XB3306D.",
+        "reference": "No036_INC_036/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f8b8d47e9d704cba837b0592266917a0dba2c798e2ee3a5a6c41410ff2ccb950",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 100000,
+      "evidence": {
+        "rationale": "CN3791 SSOP-10 MPPT charger controller quiescent and gate-drive losses.",
+        "reference": "L2-36 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        2
+      ],
+      "rail_id": "PV_VIN",
+      "return_load_terminals": [
+        4
+      ],
+      "return_net_id": 3,
+      "return_source_terminals": [
+        3
+      ],
+      "return_terminals": [
+        3,
+        4
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 6000,
+      "supply_net_id": 4
+    }
+  ],
+  "dielectric_overrides": [],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "f12684718e18247f4e7dc1556ac99efe0f18cc9d965b5c60a4143074e3055afb",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "CN3791 non-isolated MPPT step-down single-cell Li-Ion solar battery charger IC.",
+        "refdes": "U5",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SI4435DY P-MOSFET high-side buck switch for CN3791 charger.",
+        "refdes": "Q2",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "XB3306D single-cell Li-Ion battery protection IC switching GND to B_GND.",
+        "refdes": "U3",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "ZD8028IB5TR non-isolated synchronous buck regulator stepping 3.7V Li-Ion battery down to ~3.18V output.",
+        "refdes": "U2",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [],
+    "summary_rationale": "SELV low-voltage photovoltaic battery charger (<=9V Voc) and single-cell 3.7V/4.2V Li-Ion to 3V power board with no mains entry, no milled slots, and no galvanic isolation barriers."
+  },
+  "notes": [
+    "Schematic explicitly notes VMPPT = 1.205*(1 + R7/R8) = 5.724 V (R7=75k, R8=20k), corresponding to a 6V nominal / <=9V Voc solar panel array wired via series pads SUN+1..SUN-5.",
+    "ZD8028IB5TR output feedback divider R3=43k, R4=10k regulates OUT+ ($1N14, net 9) to 0.6*(1+43/10) = 3.18 V (~3V nominal).",
+    "External power switch bridges pads SW_OUT (bat+, net 8) and SW_IN ($1N23, net 18) to enable the 3V regulator from the Li-Ion cell.",
+    "PV input decoupling capacitor C16 (adjacent to single-pad entry SUN+/SUN-) feeds VIN (net 4) and GND (net 3) to CN3791 MPPT charger IC U5 over a 9.5 mm path at 1000 mA nominal solar charging input."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L2-36-Photovoltaic Charger and 3 V Power Board.zip",
+    "archive_sha256": "d3c118c1f28a9dd8cdf7eb45df6e74779bb05810dc5f3f354b358d37c2085d09",
+    "pcb_ordinal": 1,
+    "project_member": "No036_INC_036/Native_Project/No036_INC_036.epro2",
+    "scenario_id": "L2-36-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Solar PV entry pads SUN+/SUN- drive VIN/GND into CN3791 MPPT 1S Li-Ion charger U5 configured by R7=75k/R8=20k to VMPPT=1.205*(1+75/20)=5.724 V (6V nominal PV panel, <=9V Voc); BAT+/BAT- connect a 3.7V/4.2V 1S Li-Ion cell protected by XB3306D (U3) feeding ZD8028IB5TR 3.18V buck U2 (R3=43k/R4=10k).",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "VIN",
+      "GND",
+      "bat+"
+    ],
+    "input_refdes": [
+      "SUN+",
+      "SUN-",
+      "BAT+",
+      "BAT-"
+    ],
+    "max_source_voltage_mv": 9000
+  },
+  "terminals": [
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 70,
+      "name": "C16.1 VIN source",
+      "net_id": 4,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 24,
+      "logical_pin_group_id": 43,
+      "name": "U5.9 VIN load",
+      "net_id": 4,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 34,
+      "logical_pin_group_id": 69,
+      "name": "C16.2 GND return",
+      "net_id": 3,
+      "role": "return",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 24,
+      "logical_pin_group_id": 38,
+      "name": "U5.2 GND return",
+      "net_id": 3,
+      "role": "return",
+      "terminal_group_id": 4
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      39,
+      38,
+      20,
+      30,
+      24
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND_REF",
+        "net_ids": [
+          2,
+          3
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 9000,
+        "min_voltage_mv": 0,
+        "name": "PV_INPUT_6V",
+        "net_ids": [
+          4,
+          5,
+          7,
+          10,
+          11,
+          12,
+          13,
+          15,
+          16,
+          17,
+          19,
+          20
+        ],
+        "nominal_voltage_mv": 6000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 4200,
+        "min_voltage_mv": 0,
+        "name": "VBAT_LIION_3V7",
+        "net_ids": [
+          8,
+          14,
+          18
+        ],
+        "nominal_voltage_mv": 3700,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "VOUT_3V",
+        "net_ids": [
+          1,
+          6,
+          9
+        ],
+        "nominal_voltage_mv": 3180,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

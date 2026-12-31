@@ -1,0 +1,1029 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "AD_IN unique verified catalog match via C2937625, PZ254V-11-03P.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "AD_IN"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "BT1 unique verified catalog match via BS-12-B3AA003.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ebcfe941a50bf6fe4d7a6bb0d1528eec33317fa0cb46546c6d63e41c1c733357",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "BT1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C13 unique verified catalog match via GRM1555C1H221JA01D.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "coll_cap_2.200e-10_0402",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C13"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C17 unique verified catalog match via GRM1555C1H221JA01D.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "coll_cap_2.200e-10_0402",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C17"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "C4 unique verified catalog match via GRM1555C1H221JA01D.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "coll_cap_2.200e-10_0402",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "C4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "GND unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "GND"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "H1 unique verified catalog match via X6521WV-2x20H-C60D30.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_30d228adeb7ebbbd606d5019d93b739a1e7c06c42e6b06d1184d9d0357d225f8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "H1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "KEY0 unique verified catalog match via GT-TC060A-H025-L1S.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_245397a28616b0e67307bb1c9001ecb472f237c95966507a241f2833e1a343f1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "KEY0"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "KEY1 unique verified catalog match via GT-TC060A-H025-L1S.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_245397a28616b0e67307bb1c9001ecb472f237c95966507a241f2833e1a343f1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "KEY1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "KEY2 unique verified catalog match via GT-TC060A-H025-L1S.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_245397a28616b0e67307bb1c9001ecb472f237c95966507a241f2833e1a343f1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "KEY2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "KEY3 unique verified catalog match via GT-TC060A-H025-L1S.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_245397a28616b0e67307bb1c9001ecb472f237c95966507a241f2833e1a343f1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "KEY3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L1 unique verified catalog match via FNR3015S2R2MT.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2b54616aea81a0dd495442a9af0d489ced1a55ede07b0fc7a560e2fbdccb8aa5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L2 unique verified catalog match via FNR3015S2R2MT.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2b54616aea81a0dd495442a9af0d489ced1a55ede07b0fc7a560e2fbdccb8aa5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L3 unique verified catalog match via FNR3015S2R2MT.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_2b54616aea81a0dd495442a9af0d489ced1a55ede07b0fc7a560e2fbdccb8aa5",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED3 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED4 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED5 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED6 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED7 unique verified catalog match via SR440281N.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_573868b1f36559ea6707a08cf2d3ef018fba6a409f1839a75f2e21e7aecd8fc1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED8 unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "OLED unique verified catalog match via C2718488.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_45f67ca61a53de8c5bdf0a0a25caaf1daf18f0540af96c784c22ae726d8f0daa",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "OLED"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "PWR unique verified catalog match via C84263, NCD0603R1.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_3da25270eef29e835d044ed8e7560821f8c876f58901382b627b8dc6aea01cd8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "PWR"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q1 unique verified catalog match via S8050 J3Y(RANGE:200-350).",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_02c34a6b6f6840adc94fbea81a7c6a738cc9f4c417dbf4c717df58f5a3e13271",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q2 unique verified catalog match via S8050 J3Y(RANGE:200-350).",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_02c34a6b6f6840adc94fbea81a7c6a738cc9f4c417dbf4c717df58f5a3e13271",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q3 unique verified catalog match via S8050 J3Y(RANGE:200-350).",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_02c34a6b6f6840adc94fbea81a7c6a738cc9f4c417dbf4c717df58f5a3e13271",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "Q4 unique verified catalog match via S8050 J3Y(RANGE:200-350).",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_02c34a6b6f6840adc94fbea81a7c6a738cc9f4c417dbf4c717df58f5a3e13271",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "Q4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "RST unique verified catalog match via GT-TC060A-H025-L1S.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_245397a28616b0e67307bb1c9001ecb472f237c95966507a241f2833e1a343f1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "RST"
+    },
+    {
+      "dissipation_uw": 550000,
+      "evidence": {
+        "rationale": "EA3036 3-channel synchronous buck PMIC (~85% efficiency delivering ~3.0 W combined to +3V3/+2V5/+1V2 => ~0.55 W loss).",
+        "reference": "L4-120 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 400000,
+      "evidence": {
+        "rationale": "MT48LC16M16A2P-6A:G 256 Mbit 3.3 V SDR SDRAM active burst read/write dissipation (~120 mA at 3.3 V = ~0.40 W).",
+        "reference": "L4-120 schematic and BOM, U4",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 1200000,
+      "evidence": {
+        "rationale": "EP4CE10F17C8N Cyclone IV FPGA (10k LEs + PLLs + SDRAM/IO toggling at 50-100 MHz => ~1.2 W across +1V2/+2V5/+3V3 rails).",
+        "reference": "L4-120 schematic and BOM, U8",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U8"
+    },
+    {
+      "dissipation_uw": 340000,
+      "evidence": {
+        "rationale": "AMS1117-3.3 external peripheral LDO dropping 5 V to +3V3O (~200 mA peripheral/OLED/ADC load => ~0.34 W).",
+        "reference": "L4-120 schematic and BOM, U9",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "UART1 unique verified catalog match via C2937625, PZ254V-11-03P.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "UART1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB1 unique verified catalog match via C2765186, TYPE-C 16PIN 2MD(073).",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b0b09b567ba6ca1748573078e8030ed66d5802ecaeea1a3973ae8d6914bbe5ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "VBUS unique verified catalog match via C492401, PZ254V-11-02P.",
+        "reference": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d4cb67e0fd15267bd26f8e782f79b44bc2c8e05fd2ac63c5a88712860c9aacd0",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "VBUS"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 1000000,
+      "load_terminals": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "rail_id": "BUS_5V_MAIN",
+      "return_load_terminals": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
+      ],
+      "return_net_id": 1,
+      "return_source_terminals": [
+        10,
+        11,
+        12,
+        13
+      ],
+      "return_terminals": [
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1,
+        2
+      ],
+      "source_voltage_mv": 5000,
+      "supply_net_id": 2
+    }
+  ],
+  "dielectric_overrides": [
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 2,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 4,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 6,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    }
+  ],
+  "galvanic_barriers": [],
+  "imported_board_ir_sha256": "b6e6dc5665f25c9a1fb79c634492b3f2dd4e59e5b39ed68261ba4758ab3b1776",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "EA3036 3-channel synchronous buck PMIC stepping +5V to +3V3 (VDD-IO), +2V5 (VCCA/PLL/JTAG), and +1V2 (VDD-CORE) on a single shared GND plane.",
+        "refdes": "U1",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "AMS1117-3.3 linear LDO stepping +5V to +3V3O (external peripheral 3.3 V rail, optionally tied to +3V3 via 0R resistor NC) on shared GND.",
+        "refdes": "U9",
+        "role": "non_isolating"
+      },
+      {
+        "rationale": "SS34 40 V Schottky OR-ing/reverse-polarity diode on external 5 V VBUS header.",
+        "refdes": "D1",
+        "role": "non_isolating"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board with zero HV or isolated circuits; milled slot is a mechanical connector shield/mounting cutout (USB-C/card/retention tab), not an HV creepage slot.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board; mechanical connector shield/mounting cutout, not an HV creepage slot.",
+        "slot_id": 2
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board; mechanical connector shield/mounting cutout, not an HV creepage slot.",
+        "slot_id": 3
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board; mechanical connector shield/mounting cutout, not an HV creepage slot.",
+        "slot_id": 4
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board; mechanical connector shield/mounting cutout, not an HV creepage slot.",
+        "slot_id": 5
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "5 V-max SELV FPGA digital core board; mechanical connector shield/mounting cutout, not an HV creepage slot.",
+        "slot_id": 6
+      }
+    ],
+    "summary_rationale": "All 164 nets on this 4-layer Cyclone IV FPGA board operate on a single common GND at <= 5 V DC SELV (+5V, +3V3/+3V3O, +2V5, +1V2). All 6 milled slots are mechanical connector/mounting cutouts with zero galvanic barriers."
+  },
+  "notes": [
+    "PDN Port (3D Palace target): C15 (CL10A226MQ8NRNC, 22 uF 0603 MLCC) sits directly across +1V2 (net_id=5, VDD-CORE) and GND (net_id=1) at the output of U1 EA3036 CH3 inductor L3 (2.2 uH), decoupling EP4CE10F17C8N (U8) VCCINT core plane alongside C16 (10 uF) and C37-C43.",
+    "Actual rail architecture verified visually from Schematic_01.png (Sheet 6 of 7) & Schematic_06.png (Sheet 7 of 7): +5V input -> U1 (EA3036, Vfb=0.6 V) produces +3V3 (R2=68k/R3=15k -> 3.32 V VDD-IO), +2V5 (R4=160k/R5=51k -> 2.48 V VCCA/VCCD_PLL/JTAG), and +1V2 (R8=100k/R9=100k -> 1.20 V VDD-CORE); there is NO 1.8 V rail, and U4 (MT48LC16M16A2P-6A:G) is 3.3 V SDR SDRAM despite 'DDR' in the board title.",
+    "U9 (AMS1117-3.3) produces auxiliary +3V3O (net 98) for H1 expansion header, OLED, and PCF8591 (U10), optionally bridged to +3V3 via 0 ohm resistor NC; BT1 provides 3 V backup battery ($12N4721) to DS3231 RTC (U6).",
+    "USB-C Type-C entry USB1 (5V@3A) supplies +5V (net 2) / GND (net 1) directly to triple-buck PMIC U1 (EA3036), which generates all FPGA core/PLL/IO rails (+1V2, +2V5, +3V3); typical active board draw ~1.0 A at 5 V (~5 W).",
+    "Bare-board Palace port at C15 on +1V2/GND. No fitted capacitor impedance is assumed."
+  ],
+  "pdn_ports": [
+    {
+      "decap_component_ids": [],
+      "freq_points": 41,
+      "freq_start_hz": 1000000,
+      "freq_stop_hz": 1000000000,
+      "neg_terminal": 23,
+      "port_id": "C15",
+      "pos_terminal": 22,
+      "return_net_id": 1,
+      "supply_net_id": 5
+    }
+  ],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L4-120-High-Speed Parallel FPGA Core Board with DDR.zip",
+    "archive_sha256": "ab1f888040f296505acd29bb522dcb787f93b719b302aac236447d47d4a84475",
+    "pcb_ordinal": 1,
+    "project_member": "L4-120-High-Speed Parallel FPGA Core Board with DDR/Native_Project/L4-120-High-Speed Parallel FPGA Core Board with DDR.epro2",
+    "scenario_id": "L4-120-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Schematic_01.png (Sheet 6 of 7) explicitly labels USB1 (TYPE-C 16PIN 2MD(073) with 5.1k CC1/CC2 pull-downs R1/R7) 'TypeC 5V@3A' feeding +5V directly, alongside 2-pin external 5 V input header VBUS ($1N7616 through Schottky diode D1 SS34 to +5V) and GND header. Max source voltage is 5 V DC (5000 mV) SELV.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "+5V",
+      "$1N7616",
+      "GND"
+    ],
+    "input_refdes": [
+      "USB1",
+      "VBUS",
+      "GND"
+    ],
+    "max_source_voltage_mv": 5000
+  },
+  "terminals": [
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 760,
+      "name": "USB1.A4B9 +5V source",
+      "net_id": 2,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 769,
+      "name": "USB1.B4A9 +5V source",
+      "net_id": 2,
+      "role": "source",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 377,
+      "name": "U1.7 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 378,
+      "name": "U1.8 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 379,
+      "name": "U1.9 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 5
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 380,
+      "name": "U1.10 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 6
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 386,
+      "name": "U1.16 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 7
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 388,
+      "name": "U1.18 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 8
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 389,
+      "name": "U1.19 +5V load",
+      "net_id": 2,
+      "role": "load",
+      "terminal_group_id": 9
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 759,
+      "name": "USB1.A1B12 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 10
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 770,
+      "name": "USB1.B1A12 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 11
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 771,
+      "name": "USB1.13 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 12
+    },
+    {
+      "component_id": 161,
+      "logical_pin_group_id": 772,
+      "name": "USB1.14 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 13
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 371,
+      "name": "U1.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 14
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 374,
+      "name": "U1.4 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 15
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 375,
+      "name": "U1.5 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 16
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 382,
+      "name": "U1.12 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 17
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 383,
+      "name": "U1.13 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 18
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 385,
+      "name": "U1.15 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 19
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 387,
+      "name": "U1.17 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 20
+    },
+    {
+      "component_id": 151,
+      "logical_pin_group_id": 391,
+      "name": "U1.21 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 21
+    },
+    {
+      "component_id": 21,
+      "launch_layer_id": 1,
+      "logical_pin_group_id": 38,
+      "name": "C15.2 +1V2 source",
+      "net_id": 5,
+      "role": "source",
+      "terminal_group_id": 22
+    },
+    {
+      "component_id": 21,
+      "launch_layer_id": 1,
+      "logical_pin_group_id": 39,
+      "name": "C15.1 GND return",
+      "net_id": 1,
+      "role": "return",
+      "terminal_group_id": 23
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      157,
+      151,
+      153,
+      158
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "GND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5000,
+        "min_voltage_mv": 0,
+        "name": "BUS_5V",
+        "net_ids": [
+          2,
+          136,
+          137,
+          138,
+          139,
+          156,
+          157
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 3300,
+        "min_voltage_mv": 0,
+        "name": "VDD_3V3",
+        "net_ids": [
+          3,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99,
+          100,
+          101,
+          102,
+          103,
+          104,
+          105,
+          106,
+          107,
+          108,
+          109,
+          110,
+          111,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          151,
+          152,
+          153,
+          154,
+          155,
+          158,
+          159,
+          160,
+          161,
+          162,
+          163,
+          164
+        ],
+        "nominal_voltage_mv": 3300,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 2500,
+        "min_voltage_mv": 0,
+        "name": "VCCA_2V5",
+        "net_ids": [
+          4,
+          6,
+          7,
+          8,
+          9,
+          134
+        ],
+        "nominal_voltage_mv": 2500,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 5,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 1200,
+        "min_voltage_mv": 0,
+        "name": "VCCINT_1V2",
+        "net_ids": [
+          5,
+          135
+        ],
+        "nominal_voltage_mv": 1200,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [],
+    "voltage_regime": "SELV_NO_BARRIER"
+  },
+  "voltage_regime": "SELV_NO_BARRIER"
+}

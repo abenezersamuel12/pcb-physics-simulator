@@ -1,0 +1,850 @@
+{
+  "catalog_manifest_sha256": "3abee571fc45afd39a0c3e2dca9ac6e9a4f9d33da4ff652c42e5dac66ec12b3d",
+  "component_bindings": [
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN1 unique verified catalog match via C7467035, MX250-3.5-10P-A-GY01-Cu-A.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_c957c898c31eba38c519f27a4ec0f63fe09a7199ac516d0dacad2cf2202baf48",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN2 unique verified catalog match via C7467035, MX250-3.5-10P-A-GY01-Cu-A.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_c957c898c31eba38c519f27a4ec0f63fe09a7199ac516d0dacad2cf2202baf48",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "CN4 unique verified catalog match via C23390341, WF-1F100A8P.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_18bdc3a872f08f576662a416cd34dd0364b08aa73b3c1659d1e6283e8e65c76a",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "CN4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D1 unique verified catalog match via 1N4148WS, C2128.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D10 unique verified catalog match via 1N4148WS, C2128.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D2 unique verified catalog match via 1N4148WS, C2128.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D3 unique verified catalog match via 1N4148WS, C2128.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D4 unique verified catalog match via C2827688, PRTR5V0U2X.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f02e8e78a02c307f3f8937ac4325f98ba330f404e00dfb8c5b1bfbd6e25eb9b8",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D7 unique verified catalog match via 1N4148WS, C2128.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "vishay_1n4148_do35_022c0a8e8b52",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D8 unique verified catalog match via C95872, M7.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_ab203b9979af54e0a9bdd996c893841a2ca7de73eafdec1f0fd219738ef5c4ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D8"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "D9 unique verified catalog match via 1N5819WS, C191023.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_609a5bc2fcd5bbb36f47f802b11102f1e140eae519c74b067cb615b4d52d0a4f",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "D9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "F2 unique verified catalog match via C841189, JK-NSMD025-30V.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_f438e2e021aea5e67c309e81e18d2380d43fd7b5148bf9f8dc9ca741c81c58a9",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "F2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L10 unique verified catalog match via C97856, DLW21SN900SQ2L.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "murata_dlw21sn900sq2l_dlw21sn_2012_6a853c015475",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "L11 unique verified catalog match via C1002, GZ1608D601TF.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_d2629d1bfea09610503c679c9d4dbe917a296852172ceba00f3be87cdce9bd65",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "L11"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED1 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED1"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED10 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED2 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED2"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED3 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED4 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED4"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED5 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED6 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED6"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED7 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED7"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "LED8 unique verified catalog match via C2286, KT-0603R.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_a3bac1cc9c59cb306ad03512945cce12c87bb54252abc223b796e1d20d41d4a1",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "LED8"
+    },
+    {
+      "dissipation_uw": 500000,
+      "evidence": {
+        "rationale": "HPM561 LQFP-64 industrial MCU (footprint CY96F625ABPMC1) operating at 3.3V (~150 mA active DAQ/QEI/USB processing = ~0.50W).",
+        "reference": "L6-152 schematic and BOM, U1",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U1"
+    },
+    {
+      "dissipation_uw": 126000,
+      "evidence": {
+        "rationale": "ME6211C50M5G-N field-side LDO dropping 6.05V TPP_VOUT to +EX_5V at ~120 mA (~0.126W).",
+        "reference": "L6-152 schematic and BOM, U10",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U10"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U14 unique verified catalog match via C146330, TLP2745(TP,E.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_540b83921b3fc048604b147892500525972d25dc43cd1fc45005ba2911e538eb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U14"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U15 unique verified catalog match via C146330, TLP2745(TP,E.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_540b83921b3fc048604b147892500525972d25dc43cd1fc45005ba2911e538eb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U15"
+    },
+    {
+      "dissipation_uw": 350000,
+      "evidence": {
+        "rationale": "AM26C31IDR quad RS-422 differential line driver at 5V (+EX_5V) driving 4 terminated encoder output pairs (~0.35W).",
+        "reference": "L6-152 schematic and BOM, U17",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U17"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U2 unique verified catalog match via C146330, TLP2745(TP,E.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_540b83921b3fc048604b147892500525972d25dc43cd1fc45005ba2911e538eb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U2"
+    },
+    {
+      "dissipation_uw": 600000,
+      "evidence": {
+        "rationale": "TPP38002-T6TR TSOT-23-6 24V-to-6.05V fly-buck converter delivering ~2.5W across primary and isolated secondary windings at ~80% efficiency (~0.60W loss).",
+        "reference": "L6-152 schematic and BOM, U3",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U3"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U4 unique verified catalog match via C3273458, SRF0703-470M.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_7b20a48eb20c8af6b49db85f70682471fca4c224c80130febd6fa8b0ab0bac6f",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U4"
+    },
+    {
+      "dissipation_uw": 220000,
+      "evidence": {
+        "rationale": "ME6211C50M5G-N isolated secondary LDO dropping ~6V VOUTS to +5V at ~220 mA (~0.22W).",
+        "reference": "L6-152 schematic and BOM, U5",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U5"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "U6 unique verified catalog match via C146330, TLP2745(TP,E.",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_540b83921b3fc048604b147892500525972d25dc43cd1fc45005ba2911e538eb",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U6"
+    },
+    {
+      "dissipation_uw": 340000,
+      "evidence": {
+        "rationale": "ME6211A33M3G-N 5V-to-3.3V LDO dropping 1.7V at ~200 mA MCU/logic current (~0.34W).",
+        "reference": "L6-152 schematic and BOM, U9",
+        "source_kind": "engineering_analysis"
+      },
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "U9"
+    },
+    {
+      "dissipation_uw": 0,
+      "evidence": {
+        "rationale": "USB1 unique verified catalog match via C2765186, TYPE-C 16PIN 2MD(073).",
+        "reference": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Assembly/BOM_PCB_01_EN.csv",
+        "source_kind": "bom_csv"
+      },
+      "part_id": "datasheet_b0b09b567ba6ca1748573078e8030ed66d5802ecaeea1a3973ae8d6914bbe5ca",
+      "power_temp_coeff_ppm_per_k": 0,
+      "refdes": "USB1"
+    }
+  ],
+  "dc_rails": [
+    {
+      "load_current_ua": 150000,
+      "load_terminals": [
+        2,
+        3
+      ],
+      "rail_id": "VIN+",
+      "return_load_terminals": [
+        5
+      ],
+      "return_net_id": 2,
+      "return_source_terminals": [
+        4
+      ],
+      "return_terminals": [
+        4,
+        5
+      ],
+      "sense_pairs": [],
+      "source_terminals": [
+        1
+      ],
+      "source_voltage_mv": 24000,
+      "supply_net_id": 10
+    }
+  ],
+  "dielectric_overrides": [
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 2,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 4,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    },
+    {
+      "er_ppm": 4400000,
+      "evidence": {
+        "rationale": "JLC04161H-7628 modeling assumption for all dielectric layers. Uniform relative permittivity 4.4 and loss tangent 0.02, unverified for this fabrication.",
+        "reference": "https://jlcpcb.com/impedance",
+        "source_kind": "fab_stackup"
+      },
+      "layer_id": 6,
+      "material": "JLC04161H-7628",
+      "tan_delta_ppm": 20000
+    }
+  ],
+  "galvanic_barriers": [
+    {
+      "barrier_id": 1,
+      "domain_a_id": 1,
+      "domain_b_id": 2,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1000000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 30000
+    },
+    {
+      "barrier_id": 2,
+      "domain_a_id": 3,
+      "domain_b_id": 2,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 30000
+    },
+    {
+      "barrier_id": 3,
+      "domain_a_id": 1,
+      "domain_b_id": 4,
+      "min_clearance_nm": 500000,
+      "min_creepage_nm": 1200000,
+      "min_dti_nm": 100000,
+      "standard": "IEC-62368-1",
+      "working_voltage_peak_mv": 30000
+    }
+  ],
+  "imported_board_ir_sha256": "78d8975cd29736d30ddf83f3e3b3b7352530f0ea1473d3319ef3dffe7728fb56",
+  "isolation_boundary_review": {
+    "component_dispositions": [
+      {
+        "rationale": "TPP38002-T6TR 36V synchronous buck operating in isolated Fly-Buck topology with coupled inductor U4 generating isolated VOUTS/GND from 24V field rail VIN+/M.",
+        "refdes": "U3",
+        "role": "isolated_converter"
+      },
+      {
+        "rationale": "SRF0703-470M dual-winding 47uH coupled inductor acting as 1:1 fly-buck isolation transformer between primary field domain (TPP_VOUT/$1N655 on M) and secondary logic domain (VOUTS/$1N323 on GND).",
+        "refdes": "U4",
+        "role": "transformer"
+      },
+      {
+        "rationale": "TLP2745(TP,E SO6L high-speed optocoupler (5 kVrms, 9.20 mm across-package pad spacing) isolating differential encoder input channel INA1+/INA1- on CN1 from +5V/GND logic.",
+        "refdes": "U2",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "TLP2745(TP,E SO6L high-speed optocoupler (5 kVrms, 9.20 mm pad spacing) isolating differential encoder input channel INB1+/INB1- on CN1 from +5V/GND logic.",
+        "refdes": "U6",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "TLP2745(TP,E SO6L high-speed optocoupler (5 kVrms, 9.20 mm pad spacing) isolating differential encoder input channel INA0+/INA0- on CN1 from +5V/GND logic.",
+        "refdes": "U14",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "TLP2745(TP,E SO6L high-speed optocoupler (5 kVrms, 9.20 mm pad spacing) isolating differential encoder input channel INB0+/INB0- on CN1 from +5V/GND logic.",
+        "refdes": "U15",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "HCPL-0630-500E dual high-speed optocoupler (3.75 kVrms, 5.37 mm pad spacing) isolating MCU quadrature outputs (+3.3V/GND) from field RS-422 line driver U17 (+EX_5V/M).",
+        "refdes": "U7",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "HCPL-0630-500E dual high-speed optocoupler (3.75 kVrms, 5.37 mm pad spacing) isolating MCU quadrature outputs (+3.3V/GND) from field RS-422 line driver U17 (+EX_5V/M).",
+        "refdes": "U8",
+        "role": "optocoupler"
+      },
+      {
+        "rationale": "1206B103K102NT 10nF 1kV ceramic capacitor (annotated '1KV' on schematic, 3.19 mm pad spacing) bridging field return M to chassis shield PGND on CN2.",
+        "refdes": "C1",
+        "role": "bulk_hv_cap"
+      }
+    ],
+    "slot_dispositions": [
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70x0.70 mm unplated locating hole directly under USB Type-C receptacle USB1 (TYPE-C 16PIN 2MD(073)); mechanical connector alignment boss hole.",
+        "slot_id": 1
+      },
+      {
+        "kind": "mechanical_mounting",
+        "rationale": "0.70x0.70 mm unplated locating hole 5.78 mm from slot 1 directly under USB Type-C receptacle USB1 (TYPE-C 16PIN 2MD(073)); mechanical connector alignment boss hole.",
+        "slot_id": 2
+      }
+    ],
+    "summary_rationale": "Industrial 24V isolated quadrature-encoder / settlement DAQ board featuring 3-way functional/basic galvanic isolation via fly-buck transformer U4 (SRF0703-470M), 4x TLP2745 input optocouplers (U2, U6, U14, U15, 9.20 mm pad spacing), 2x HCPL-0630 output optocouplers (U7, U8, 5.37 mm pad spacing), and 1kV chassis cap C1 (M to PGND). Both milled slots (1, 2) are 0.70 mm mechanical locating bosses under USB1."
+  },
+  "notes": [
+    "R17 (0805 0-ohm resistor in BOM) connects VIN+ (24V field rail) directly to +5V (isolated logic rail); this must remain DNP during normal 24V isolated fly-buck operation (populating R17 at 24V would destroy the 5V logic rail and defeat the U4/U7/U8 galvanic barrier). Flagged as an explicit pre-flight BOM/assembly hazard.",
+    "All 3 missing-er_ppm dielectric layers (layer_id 2, 4, 6) are explicitly bound to JLCPCB JLC04161H-7628 4-layer stackup (er=4.4 prepreg, er=4.6 core, tan_delta=0.020).",
+    "Both milled slots (slot_id 1, 2) are 0.70x0.70 mm NPTH alignment bosses under USB1 (TYPE-C 16PIN 2MD(073)).",
+    "Primary 24V industrial DC input rail VIN+/M (entering via CN1 L+/M and 250mA 30V PTC fuse F2 into input bulk capacitor C13 on VIN+/M) powering isolated fly-buck converter U3 (TPP38002-T6TR on VIN+/M) at ~150 mA (~3.6W total system power)."
+  ],
+  "pdn_ports": [],
+  "rf_ports": [],
+  "schema_version": "operating_contract.v1",
+  "si_routes": [],
+  "source_ref": {
+    "archive_relpath": "boards/corpus_152_en/Projects/L6-152-Industrial Settlement Monitoring Data Acquisition Board.zip",
+    "archive_sha256": "c129730223a229a3284f175bed66d5631116ff45d4376f3b6f447ce70c825f1b",
+    "pcb_ordinal": 1,
+    "project_member": "L6-152-Industrial Settlement Monitoring Data Acquisition Board/Native_Project/L6-152-Industrial Settlement Monitoring Data Acquisition Board.epro2",
+    "scenario_id": "L6-152-nominal-open-air"
+  },
+  "status": "sealed",
+  "study_validations": [],
+  "supply_entry_evidence": {
+    "evidence": {
+      "rationale": "Field industrial DC power enters on 10-pin 3.5 mm terminal block CN1 pins L+/M through 30V 250mA PTC fuse F2 (JK-NSMD025-30V) and 30V bidirectional TVS D5 (SMAJ30CA) onto VIN+/M (nominal 24V, max 30V), driving 36V fly-buck converter U3 (TPP38002-T6TR) + coupled inductor/transformer U4 (SRF0703-470M, primary TPP_VOUT=6.0546V per schematic equation -> U10 +EX_5V on M; isolated secondary D9 -> VOUTS -> U5 +5V -> U9 +3.3V on GND). Secondary USB Type-C port USB1 also supplies 5V (USB_5V/GND) to the isolated logic side.",
+      "reference": "Schematic_01.png",
+      "source_kind": "schematic_png"
+    },
+    "input_nets": [
+      "L+",
+      "VIN+",
+      "M",
+      "USB_5V",
+      "GND"
+    ],
+    "input_refdes": [
+      "CN1",
+      "F2",
+      "D5",
+      "USB1"
+    ],
+    "max_source_voltage_mv": 30000
+  },
+  "terminals": [
+    {
+      "component_id": 10,
+      "logical_pin_group_id": 20,
+      "name": "C13.2 VIN+ source",
+      "net_id": 10,
+      "role": "source",
+      "terminal_group_id": 1
+    },
+    {
+      "component_id": 177,
+      "logical_pin_group_id": 467,
+      "name": "U3.3 VIN+ load",
+      "net_id": 10,
+      "role": "load",
+      "terminal_group_id": 2
+    },
+    {
+      "component_id": 177,
+      "logical_pin_group_id": 469,
+      "name": "U3.5 VIN+ load",
+      "net_id": 10,
+      "role": "load",
+      "terminal_group_id": 3
+    },
+    {
+      "component_id": 10,
+      "logical_pin_group_id": 19,
+      "name": "C13.1 M return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 4
+    },
+    {
+      "component_id": 177,
+      "logical_pin_group_id": 465,
+      "name": "U3.1 M return",
+      "net_id": 2,
+      "role": "return",
+      "terminal_group_id": 5
+    }
+  ],
+  "thermal_boundary": {
+    "air_velocity_mm_per_s": 0,
+    "ambient_temp_mk": 298150,
+    "bare_copper_bottom": false,
+    "bare_copper_top": false,
+    "board_orientation": "horizontal",
+    "bottom_convection_mode": "natural_churchill_chu",
+    "radiation_enabled": true,
+    "top_convection_mode": "natural_churchill_chu"
+  },
+  "thermal_contract": {
+    "couple_dc_joule_heat": true,
+    "max_board_temp_mk": 423150,
+    "monitored_component_ids": [
+      177,
+      175,
+      107,
+      182,
+      105,
+      183
+    ],
+    "study_id": "board_thermal"
+  },
+  "voltage_domains": {
+    "domains": [
+      {
+        "domain_id": 1,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 30000,
+        "min_voltage_mv": 0,
+        "name": "FIELD_24V_OUTPUT_ISO",
+        "net_ids": [
+          2,
+          10,
+          12,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          49,
+          51,
+          52,
+          55,
+          59,
+          64,
+          65,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          75,
+          96,
+          97,
+          109,
+          110,
+          111,
+          115,
+          116
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 2,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 5500,
+        "min_voltage_mv": 0,
+        "name": "LOGIC_SELV_5V",
+        "net_ids": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          11,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          50,
+          53,
+          54,
+          56,
+          57,
+          58,
+          60,
+          61,
+          62,
+          63,
+          66,
+          67,
+          74,
+          76,
+          77,
+          78,
+          79,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          91,
+          92,
+          98,
+          99,
+          100,
+          104,
+          105,
+          106,
+          107,
+          108,
+          112,
+          113,
+          114,
+          117,
+          118
+        ],
+        "nominal_voltage_mv": 5000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 3,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 24000,
+        "min_voltage_mv": 0,
+        "name": "FIELD_ENC_INPUTS_ISO",
+        "net_ids": [
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          80,
+          90,
+          93,
+          94,
+          95,
+          101,
+          102,
+          103
+        ],
+        "nominal_voltage_mv": 24000,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      },
+      {
+        "domain_id": 4,
+        "is_mains_or_hv": false,
+        "max_voltage_mv": 0,
+        "min_voltage_mv": 0,
+        "name": "CHASSIS_PGND",
+        "net_ids": [
+          1
+        ],
+        "nominal_voltage_mv": 0,
+        "overvoltage_category": 2,
+        "pollution_degree": 2
+      }
+    ],
+    "galvanic_barriers": [
+      {
+        "barrier_id": 1,
+        "domain_a_id": 1,
+        "domain_b_id": 2,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1000000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 30000
+      },
+      {
+        "barrier_id": 2,
+        "domain_a_id": 3,
+        "domain_b_id": 2,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 30000
+      },
+      {
+        "barrier_id": 3,
+        "domain_a_id": 1,
+        "domain_b_id": 4,
+        "min_clearance_nm": 500000,
+        "min_creepage_nm": 1200000,
+        "min_dti_nm": 100000,
+        "standard": "IEC-62368-1",
+        "working_voltage_peak_mv": 30000
+      }
+    ],
+    "voltage_regime": "BARRIER_RATED"
+  },
+  "voltage_regime": "BARRIER_RATED"
+}
