@@ -225,8 +225,9 @@ def _bias_correction(board, port, part, notes, *, network=None, nominal=None):
 def _branch(board, port, c, part, loop_h, path_h, notes):
     require(verified(part, c.part_id), f"{c.refdes}: verified decap model required")
     if part.touchstones:
-        require(len(part.touchstones) == 1, "Ambiguous Touchstone selection")
-        spec = part.touchstones[0]
+        eligible = [t for t in part.touchstones if t.verdict == Verdict.VERIFIED]
+        require(len(eligible) == 1, "Expected exactly one verified Touchstone model")
+        spec = eligible[0]
         correction = _bias_correction(board, port, part, notes, network=spec)
         try:
             measured, error, frequencies = _network(spec, port)

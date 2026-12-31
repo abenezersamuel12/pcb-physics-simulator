@@ -17,7 +17,7 @@ def require(condition, message, hypothesis=HypothesisId.H02):
 def verified(part, part_id):
     return (
         part is not None
-        and part.part_id == part_id
+        and (part.part_id == part_id or part_id in part.aliases)
         and part.overall_verdict == Verdict.VERIFIED
         and part.provenance_tier != ProvenanceTier.EXPLICIT_HOLD
     )

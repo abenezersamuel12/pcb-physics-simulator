@@ -240,13 +240,49 @@ def contact_pairs(groups):
     )
 
 
-def domain(board, pads, mode, reason, halo):
+def _pdn_window(board, pads, halo, port, reason):
+    """One pass from the specified lands. Never seed growth from a neighbour."""
+    components = {p.component_id for p in pads} | set(port.decap_component_ids)
+    bounds = _grow(_bounds([v for p in pads for v in p.polygon.exterior]), halo)
+    for comp in board.components:
+        if comp.component_id in port.decap_component_ids:
+            for pad in comp.pads:
+                bounds = _union(bounds, _pad_bounds(pad))
+    # Test every drill against the same immutable seed. A barrel cut by
+    # the final fringe is rejected by the mesh gate, never a new seed.
+    crop = bounds
+    for drill in board.drills:
+        extent = _drill_bounds(drill)
+        if _touch(bounds, extent):
+            crop = _union(crop, extent)
+    # Use the lower-left origin and CCW order of a GEOS envelope. OCC
+    # inherits ring order, which affects the Gmsh triangulation.
+    mask = sh.box(*crop).envelope.intersection(sh.box(*_bounds(board.outline.outer_ring)))
+    _require(mask.area > 0)
+    x, y, X, Y = map(int, mask.bounds)
+    return CropBoxNm(
+        min_x_nm=x,
+        min_y_nm=y,
+        max_x_nm=X,
+        max_y_nm=Y,
+        halo_nm=halo,
+        included_component_ids=sorted(components),
+        included_net_ids=sorted({port.supply_net_id, port.return_net_id}),
+        clipped_to_outline=True,
+        trigger_reason=reason,
+    ), mask
+
+
+def domain(board, pads, mode, reason, halo, *, pdn_port=None):
     full = mode == FidelityMode.FULL_3D
-    points = board.outline.outer_ring if full else [v for p in pads for v in p.polygon.exterior]
-    crop = compute_roi_crop_box(
-        board, target_points_nm=points, halo_nm=0 if full else halo, trigger_reason=reason
-    )
-    mask = sh.box(crop.min_x_nm, crop.min_y_nm, crop.max_x_nm, crop.max_y_nm)
+    if pdn_port is not None and not full:
+        crop, mask = _pdn_window(board, pads, halo, pdn_port, reason)
+    else:
+        points = board.outline.outer_ring if full else [v for p in pads for v in p.polygon.exterior]
+        crop = compute_roi_crop_box(
+            board, target_points_nm=points, halo_nm=0 if full else halo, trigger_reason=reason
+        )
+        mask = sh.box(crop.min_x_nm, crop.min_y_nm, crop.max_x_nm, crop.max_y_nm)
     outline = board.outline
 
     def ring(r):

@@ -55,26 +55,43 @@ def _axis(anchors, step, clearance):
     if len(knots) == 1:
         knots = [knots[0] - step, knots[0], knots[0] + step]
     spans = np.diff(knots)
-    counts = [max(1, math.ceil(d / step)) for d in spans]
+    # Taper within long spans. Propagating the smallest pitch uniformly to
+    # the next mandatory line can put hundreds of cells along a single trace.
+    widths = []
+    for length in spans:
+        n = math.ceil(length / step)
+        _budget(n * 32**2)
+        widths.append(np.full(n, length / n))
     while True:
         changed = False
-        for j in range(len(spans) - 1):
-            for u, v in ((j, j + 1), (j + 1, j)):
-                if spans[u] / counts[u] >= 1.299 * spans[v] / counts[v]:
-                    counts[u] = math.ceil(spans[u] * counts[v] / (1.298 * spans[v]))
-                    changed = True
-        _budget(sum(counts) * 32**2)
+        for i, length in enumerate(spans):
+            left = widths[i - 1][-1] if i else step
+            right = widths[i + 1][0] if i + 1 < len(spans) else step
+            if widths[i][0] < 1.299 * left and widths[i][-1] < 1.299 * right:
+                continue
+            n = len(widths[i])
+            while True:
+                _budget(n * 32**2)
+                growth = 1.27 ** np.arange(1, n + 1)
+                limit = np.minimum(step, np.minimum(left * growth, right * growth[::-1]))
+                if limit.sum() >= length:
+                    break
+                n += 1
+            widths[i] = limit * (length / limit.sum())
+            changed = True
+        _budget(sum(map(len, widths)) * 32**2)
         if not changed:
             break
     lines = [knots[0]]
-    for a, b, n in zip(knots, knots[1:], counts):
-        lines.extend(np.linspace(a, b, n + 1)[1:])
+    for a, b, cells in zip(knots, knots[1:], widths):
+        lines.extend(a + np.cumsum(cells)[:-1])
+        lines.append(b)
 
     def air(start, width, sign):
         out = []
         length = 0
         while len(out) < 8 or length < clearance:
-            width = min(step, width * 1.22)
+            width = min(step, width * 1.29)
             length += width
             out.append(start + sign * length)
             _budget(len(out) * 32**2)
@@ -94,13 +111,27 @@ def _gap(pair, z, metal):
     _check(a.area and b.area, "No post-drill RF contact")
     if z[first_layer] != z[second_layer]:
         common = a.intersection(b)
-        _check(common.area > 0, "No overlapping vertical feed lands")
-        x, y = common.representative_point().coords[0]
+        if not common.area:
+            # A named net can have disconnected islands. Launch only on the
+            # island with positive copper contact to this particular return.
+            connected = sh.union_all(
+                [
+                    island
+                    for island in sh.get_parts(metal[second_layer, q.net_id])
+                    if island.intersection(b).area
+                ]
+            )
+            common = a.intersection(connected)
+        _check(common.area > 0, "No overlapping vertical feed lands on connected return")
         low, high = sorted((z[first_layer], z[second_layer]))
-        _check(
-            not any(g.covers(sh.Point(x, y)) for (lid, _), g in metal.items() if low < z[lid] < high),
-            "Vertical feed obstructed by inner copper",
-        )
+        blockers = [g for (lid, _), g in metal.items() if low < z[lid] < high]
+        if blockers:
+            common = common.difference(sh.union_all(blockers))
+        _check(common.area > 0, "Vertical feed obstructed by inner copper")
+        center = sh.Point(p.center.x_nm, p.center.y_nm)
+        pt = center if common.contains(center) else common.representative_point()
+        _check(not any(g.covers(pt) for g in blockers), "Vertical feed obstructed by inner copper")
+        x, y = pt.coords[0]
         return 2, [x, y, low], [x, y, high]
     for d in (0, 1):
         left, right = sorted((a, b), key=lambda g: g.bounds[d])
@@ -158,6 +189,12 @@ def _shield_gap(groups, z, metal):
     return min(candidates)[1:]
 
 
+class _Launch(NamedTuple):
+    feed: tuple
+    reference: tuple
+    width: float
+
+
 class Scene(NamedTuple):
     crop: CropBoxNm
     mask: sh.Geometry
@@ -166,6 +203,8 @@ class Scene(NamedTuple):
     gaps: list
     dielectrics: list
     via_points: list
+    launches: list[_Launch | None]
+    track_lines: tuple
     maximum: float
     wave: float
 
@@ -220,6 +259,8 @@ def _scene(board, canonical, p, mode, allowed):
     # One lumped excitation per logical port. All shield pads and barrels
     # remain in the scene, including those off the excitation axis.
     gaps = []
+    projections = {}
+    launches = []
     for pair in pairs:
         candidates = contact_pairs(pair)
         for contacts in candidates:
@@ -231,45 +272,182 @@ def _scene(board, canonical, p, mode, allowed):
                 if len(pair[1]) == 1:
                     raise
                 gap = _shield_gap(pair, z, metal)
+            launch = None
+            if gap[0] == 2:
+                feed, ret = contacts
+                width = min(np.ptp(sh.get_coordinates(polygon(feed.polygon)), axis=0))
+                key = feed.layer_ids[0], feed.net_id
+                projections[key] = min(width, projections.get(key, width))
+                launch = _Launch(key, (ret.layer_ids[0], ret.net_id), width)
+            launches.append(launch)
             gaps.append(gap)
             break
     _check(dielectrics and all(layer.er_ppm for layer in dielectrics), "Missing RF dielectric")
     maximum = wave / (15 * math.sqrt(max(layer.er_ppm for layer in dielectrics) * 1e-6))
+    track_lines = _track_lines(board, projections, mask)
     via_points = []
     for via in canonical.solver_views.dc_view.via_barrels:
         ring = polygon(via.barrel_ring_polygon)
         if not ring.intersects(mask):
             continue
         _check(mask.covers(ring), "ROI cuts plated barrel")
-        # Put one vertical Yee edge in the wall. Use the bore centre row where
-        # possible so a via in the feed row does not add a near-coincident Y line.
-        x, y = via.center.x_nm, via.center.y_nm
-        wall = (x - (via.drill_diameter_nm - via.plating_thickness_nm) / 2, y)
-        via_points.append(wall if ring.contains(sh.Point(wall)) else ring.representative_point().coords[0])
+        via_points.append(_wall_point(via, ring, track_lines))
         for d, lo, hi in gaps:
             if d == 2:
                 _check(
                     not polygon(via.outer_disc_polygon).covers(sh.Point(lo[:2])), "Via obstructs local feed"
                 )
-    return Scene(crop, mask, metal, z, gaps, dielectrics, via_points, maximum, wave)
+    return Scene(crop, mask, metal, z, gaps, dielectrics, via_points, launches, track_lines, maximum, wave)
+
+
+def _wall_point(via, ring, tracks):
+    """Reuse a strip row/column if it crosses the plating, never the bore."""
+    x, y = via.center.x_nm, via.center.y_nm
+    radius = (via.drill_diameter_nm - via.plating_thickness_nm) / 2
+    candidates = []
+    for axis, center in enumerate((y, x)):
+        lines = tracks[1 - axis]
+        if lines:
+            nearest = min(lines, key=lambda v: (abs(v - center), v))
+            candidates.append((abs(nearest - center), axis, nearest))
+    endpoint = x in tracks[0] and y in tracks[1]
+    walls = []
+    rows = [(axis, row) for _, axis, row in sorted(candidates)]
+    if not endpoint:
+        rows.extend([(0, y), (1, x)])
+    for axis, row in rows:
+        for side in (-1, 1):
+            point = (x + side * radius, row) if axis == 0 else (row, y + side * radius)
+            if ring.contains(sh.Point(point)):
+                if not endpoint:
+                    return point
+                clearance = min(abs(point[axis] - t) for t in tracks[axis])
+                walls.append((clearance, point))
+    if walls:
+        return max(walls, key=lambda wall: wall[0])[1]  # Stable ties prefer axis 0.
+    return ring.representative_point().coords[0]
+
+
+def _track_lines(board, projections, mask):
+    # With two interior cells and 1/3 cell inside each boundary, w = 8d/3.
+    track_lines = (set(), set())
+    if not projections:
+        return track_lines
+    optional = (set(), set())
+    for trace in board.copper:
+        if trace.kind != "track" or (trace.layer_id, trace.net_id) not in projections or not trace.width_nm:
+            continue
+        if trace.start is None or trace.end is None:
+            continue
+        line = sh.LineString([(pt.x_nm, pt.y_nm) for pt in (trace.start, trace.end)])
+        for run in sh.get_parts(line.intersection(mask)):
+            if run.length == 0:
+                continue
+            a, b = run.coords[0], run.coords[-1]
+            spans = [abs(u - v) for u, v in zip(a, b)]
+            if min(spans) < trace.width_nm / 2:
+                d = spans.index(min(spans))
+                center = (a[d] + b[d]) / 2
+                pitch = 3 * trace.width_nm / 8
+                track_lines[d].update(center + k * pitch for k in (-2, -1, 0, 1, 2))
+                optional[1 - d].update((v, trace.width_nm) for v in (a[1 - d], b[1 - d]))
+            else:
+                count = math.ceil(max(spans) / (trace.width_nm * 0.4))
+                _budget(count * 32**2)
+                for i in (0, 1):
+                    optional[i].update((v, trace.width_nm) for v in np.linspace(a[i], b[i], count + 1))
+    # Clip projected end points and staircase lines against the actual strip
+    # pitch, even when the launching pad is wider than the routed track.
+    for lines, hints in zip(track_lines, optional):
+        for v, width in sorted(hints):
+            # Gerber endpoints and averaged straight runs can differ by a
+            # nanometre. Merge that rounding noise to the lower coordinate.
+            near = min(lines, key=lambda x: (abs(x - v), x), default=math.inf)
+            if abs(v - near) <= 1:
+                lines.remove(near)
+                lines.add(min(v, near))
+            elif abs(v - near) >= width * 0.35:
+                lines.add(v)
+    return track_lines
+
+
+def _artwork_lines(scene, axis):
+    """Orient each edge so the nearer Yee line falls on copper."""
+    layers = {}
+    for launch in scene.launches:
+        if launch:
+            for lid, _ in (launch.feed, launch.reference):
+                layers[lid] = min(launch.width, layers.get(lid, launch.width))
+    for (lid, _), geom in scene.metal.items():
+        if lid not in layers:
+            continue
+        width = layers[lid]
+        for part in sh.get_parts(geom):
+            if not part.area:
+                continue
+            for ring in (part.exterior, *part.interiors):
+                coords = list(ring.coords)
+                for a, b in zip(coords, coords[1:]):
+                    if a[axis] != b[axis] or abs(a[1 - axis] - b[1 - axis]) < width:
+                        continue
+                    edge = a[axis]
+                    mid = [(x + y) / 2 for x, y in zip(a, b)]
+                    mid[axis] += 1
+                    sign = 1 if part.contains(sh.Point(mid)) else -1
+                    pitch = 3 * width / 8
+                    # A wall already fixes one line through the strip. Fit an integral
+                    # number of cells between it and the first interior line.
+                    distances = (sign * (wall[axis] - edge) for wall in scene.via_points)
+                    distance = min((d for d in distances if d > 0), default=math.inf)
+                    if pitch < distance < 2 * pitch:
+                        pitch = distance / (round(distance / pitch - 1 / 3) + 1 / 3)
+                    yield edge + sign * pitch / 3, edge - sign * 2 * pitch / 3, pitch
+
+
+def _refine_copper(scene, axis, anchors):
+    # Reserve the strip cross-section before projecting more distant outlines.
+    anchors.update(scene.track_lines[axis])
+    for (_, lo, _), launch in zip(scene.gaps, scene.launches):
+        if not launch:
+            continue
+        # If the return ends inside a pad, the fixed port line may be the
+        # last copper line. Keep the next transverse E midpoint in air.
+        origin = sh.Point(lo[:2])
+        boundary = scene.metal[launch.reference].boundary
+        for side in (-1, 1):
+            point = lo[:2].copy()
+            point[axis] += side * launch.width / 2
+            hit = sh.LineString([lo[:2], point]).intersection(boundary)
+            if not hit.is_empty:
+                distance = origin.distance(hit)
+                if launch.width * 3 / 16 <= distance < launch.width / 4:
+                    target = lo[axis] + side * 2.1 * distance
+                    if all(abs(target - x) >= 3 * launch.width / 8 * 0.75 for x in anchors):
+                        anchors.add(target)
+    # Insert both sides together. A lone extra line can split an edge cell
+    # and put the transverse E midpoint inside the conductor.
+    for inside, outside, pitch in _artwork_lines(scene, axis):
+        if all(abs(v - x) >= pitch * 0.91 for x in anchors for v in (inside, outside)):
+            anchors.update((inside, outside))
 
 
 def _grid(scene, scale):
-    _, mask, metal, z, gaps, dielectrics, via_points, maximum, wave = scene
-    anchors = [set(mask.bounds[i::2]) for i in (0, 1)] + [set(z.values())]
-    for x, y in via_points:
+    mask, metal, gaps = scene.mask, scene.metal, scene.gaps
+    maximum, wave = scene.maximum, scene.wave
+    anchors = [set(mask.bounds[i::2]) for i in (0, 1)] + [set(scene.z.values())]
+    for x, y in scene.via_points:
         anchors[0].add(x)
         anchors[1].add(y)
-    for layer in dielectrics:
+    for layer in scene.dielectrics:
         anchors[2].update([layer.z_bottom_nm, layer.z_bottom_nm + layer.thickness_nm])
     axes = []
     for i in range(3):
         for _, lo, hi in gaps:
             anchors[i].update([lo[i], hi[i]])
         spans = [(lo[i], hi[i]) for d, lo, hi in gaps if d == i]
-        # Projected outlines are hints only. A remote trace edge cannot split a feed
-        # or force a sub-nanometre sliver next to a mandatory line.
-        if i < 2:
+        if i < 2 and any(scene.launches):
+            _refine_copper(scene, i, anchors[i])
+        elif i < 2:
             edges = {
                 v for g in metal.values() for part in sh.get_parts(g) if part.area for v in part.bounds[i::2]
             }
@@ -278,15 +456,34 @@ def _grid(scene, scale):
                     abs(v - x) >= 0.3 * maximum for x in anchors[i]
                 ):
                     anchors[i].add(v)
-        # Keep the effective feed cross-section unchanged during global refinement.
-        for d, lo, hi in gaps:
+        if i == 2:
+            subdivisions = {}
+            for (d, lo, hi), launch in zip(gaps, scene.launches):
+                if d != 2:
+                    continue
+                for layer in scene.dielectrics:
+                    start = layer.z_bottom_nm
+                    stop = start + layer.thickness_nm
+                    if lo[2] <= start and stop <= hi[2]:
+                        n = max(3, math.ceil((stop - start) / launch.width))
+                        _budget(n * 32**2)
+                        subdivisions[start, stop] = max(n, subdivisions.get((start, stop), 0))
+            for (start, stop), n in subdivisions.items():
+                anchors[2].update(np.linspace(start, stop, n + 1))
+        for (d, lo, hi), launch in zip(gaps, scene.launches):
             if d != i:
+                width = launch.width if launch else None
                 pitch = min(
                     maximum * 0.5,
-                    (hi[d] - lo[d]) / 2,
-                    min((abs(a - lo[i]) / 2 for a in anchors[i] if a != lo[i]), default=maximum),
+                    3 * width / 8 if width else (hi[d] - lo[d]) / 2,
+                    min(
+                        (abs(a - lo[i]) / (1 if width else 2) for a in anchors[i] if a != lo[i]),
+                        default=maximum,
+                    ),
                 )
-                anchors[i].update((lo[i] - pitch, lo[i] + pitch))
+                for v in (lo[i] - pitch, lo[i] + pitch):
+                    if all(abs(v - x) >= pitch * 0.75 for x in anchors[i]):
+                        anchors[i].add(v)
         step = max([maximum * scale] + [b - a for a, b in spans if b - a <= maximum])
         axis = _axis(anchors[i], step, wave / 4)
         widths = np.diff(axis)
@@ -336,7 +533,8 @@ def _dual_index(axis, start, end):
 
 
 def _write_xml(p, canonical, scene, axes, drive, far_frequency=None):
-    _, mask, metal, z, gaps, dielectrics, _, _, _ = scene
+    mask, metal, z = scene.mask, scene.metal, scene.z
+    gaps, dielectrics = scene.gaps, scene.dielectrics
     root = ET.Element("openEMS")
     sub = ET.SubElement
     fd = sub(root, "FDTD", NumberOfTimesteps=str(p.max_timesteps), endCriteria="1e-30", OverSampling="4")
@@ -428,7 +626,9 @@ def _run(folder, binary, xml, *args):
     _check(proc.returncode == 0, f"Failed solver in drive {folder.name}")
     if xml == "case.xml":
         steps = ET.parse(folder / xml).find("FDTD").get("NumberOfTimesteps")
-        _check(f"Time for {steps} iterations" in proc.stdout, f"Incomplete fixed-step run in drive {folder.name}")
+        _check(
+            f"Time for {steps} iterations" in proc.stdout, f"Incomplete fixed-step run in drive {folder.name}"
+        )
 
 
 def _probe_indices(path):
@@ -546,6 +746,21 @@ def _far(folder, binary, freq, incident, accepted):
     return 10 * math.log10(direct), 10 * math.log10(direct * power / incident)
 
 
+def _resonance_index(port, freqs, reflection):
+    _check(port.valid_eval_window(), "Invalid RF evaluation window")
+    if port.eval_freq_start_hz is None:
+        return int(np.argmin(abs(reflection)))
+    band = np.flatnonzero((freqs >= port.eval_freq_start_hz) & (freqs <= port.eval_freq_stop_hz))
+    _check(len(band) >= 3, "RF evaluation window lacks three samples")
+    magnitudes = abs(reflection[band])
+    k = int(np.argmin(magnitudes))
+    _check(
+        magnitudes[k] < min(magnitudes[0], magnitudes[-1]),
+        "S11 minimum at evaluation band edge, resonance not bracketed",
+    )
+    return int(band[k])
+
+
 def _extract(board, canonical, p, mode, openems, nf2ff):
     allowed = p.allow_dc_short_shunt or p.kind == "shunt_fed_antenna"
     mode = FidelityMode(mode)
@@ -584,7 +799,7 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
             s, _, (sv, rec) = _sweep(root / "fine", openems, p, canonical, scene, axes, f)
             shift = float(abs(s - coarse).max())
             _check(shift < 0.01, f"S matrix refinement shift {shift}")
-            k = int(np.argmin(abs(s[:, 0, 0])))
+            k = _resonance_index(p, f, s[:, 0, 0])
             direct = gain = None
             if antenna:
                 check, power, _ = _sweep(root / "pattern", openems, p, canonical, scene, axes, f, f[k])
@@ -614,6 +829,10 @@ def _extract(board, canonical, p, mode, openems, nf2ff):
         crop_box=scene.crop,
         freqs_hz=f.tolist(),
         s11_db=reflection,
+        s11_re=s[:, 0, 0].real.tolist(),
+        s11_im=s[:, 0, 0].imag.tolist(),
+        s21_re=[] if antenna else s[:, 1, 0].real.tolist(),
+        s21_im=[] if antenna else s[:, 1, 0].imag.tolist(),
         s21_db=[] if antenna else db(s[:, 1, 0]),
         f_res_ghz=f[k] * 1e-9,
         s11_min_db=reflection[k],
