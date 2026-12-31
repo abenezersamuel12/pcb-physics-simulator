@@ -18,6 +18,8 @@ NUMERIC_ONLY_NOTE: str = NUMERIC_ONLY
 def _executed_mode(extraction) -> FidelityMode:
     if extraction is None:
         return FidelityMode.TWO_D_ONLY
+    if isinstance(extraction, FieldModel):
+        return extraction.fidelity_mode
     return extraction.executed_fidelity_mode or extraction.fidelity_mode
 
 
@@ -78,7 +80,8 @@ def simulate_operating_point(
             require(skip_reason != SkipReason.NONE, f"{key}: missing skip reason", HypothesisId.H07)
             value = None
         elif value is None:
-            return
+            if result.verdict != Verdict.INCONCLUSIVE:
+                return
         else:
             require(result.error_bounds is not None, f"Missing error bounds for {key}", HypothesisId.H03)
         metrics.append(
@@ -90,7 +93,7 @@ def simulate_operating_point(
                 verdict=result.verdict,
                 skip_reason=skip_reason,
                 method=method,
-                error_bounds=result.error_bounds,
+                error_bounds=result.error_bounds if value is not None else None,
                 notes=result.notes,
                 fidelity_mode=extraction.fidelity_mode if extraction else field_model.fidelity_mode,
                 executed_fidelity_mode=_executed_mode(extraction),
@@ -98,17 +101,23 @@ def simulate_operating_point(
             )
         )
 
+    pdn = []
+    if field_model.pdn_ports or board.contract.pdn_ports:
+        pdn = evaluate_pdn_impedances(board, canonical, field_model, parts=parts)
+
     cases = []
+    ids = board.contract.spice_component_ids
+    selected = set(ids) if ids is not None else None
     owners = {}
     for component in board.components:
         part = (parts or {}).get(component.part_id)
         if part:
-            if part.spice_models:
+            if part.spice_models and (selected is None or component.component_id in selected):
                 owners[circuit_case_id(component)] = component
             for endpoint in part.ibis_endpoints:
                 owners[circuit_case_id(component, endpoint)] = component
-    if field_model.dc_rails or board.contract.dc_rails or owners:
-        cases = evaluate_operating_points(board, field_model, parts=parts)
+    if field_model.dc_rails or board.contract.dc_rails or owners or selected:
+        cases = evaluate_operating_points(board, field_model, parts=parts, contain_unrequested_errors=True)
     # Signed rail loads and IBIS test fixtures are not package heat sources.
     spice_powers = {
         owner.refdes: case.device_powers_w[owner.refdes]
@@ -119,6 +128,8 @@ def simulate_operating_point(
     }
     thermal = field_model.thermal_field
     devices, violations = [], []
+    unverified_refs = []
+    unrated = {}
     state = None
     if thermal or board.contract.thermal or prior_state:
         if thermal and thermal.verdict != Verdict.VERIFIED:
@@ -134,6 +145,7 @@ def simulate_operating_point(
                 max_iterations=max_iterations,
                 damping_alpha=damping_alpha,
                 tol_k=tol_k,
+                unrated_out=unrated,
             )
             if violations:
                 verdicts.append(Verdict.FAILED)
@@ -161,6 +173,32 @@ def simulate_operating_point(
                         notes=thermal.notes if thermal.temp_error_bounds else [*thermal.notes, NUMERIC_ONLY],
                     )
                 )
+            for cid, pad in unrated.items():
+                component = by_id[cid]
+                ref = component.refdes
+                if pad is None:
+                    unverified_refs.append(ref)
+                    verdict = Verdict.INCONCLUSIVE
+                else:
+                    verdict = Verdict.FAILED if pad > board_ceiling_k(board) else Verdict.VERIFIED
+                verdicts.append(verdict)
+                metrics.append(
+                    PhysicsMetric(
+                        key=f"thermal:{ref}:tj" if pad is None else f"thermal:{ref}:pad_temp",
+                        domain="thermal",
+                        value=pad,
+                        unit="K",
+                        verdict=verdict,
+                        skip_reason=SkipReason.MISSING_THERMAL_EVIDENCE if pad is None else SkipReason.NONE,
+                        method="JEDEC 2R Picard" if pad is None else "Pad surface ceiling",
+                        fidelity_mode=thermal.fidelity_mode,
+                        executed_fidelity_mode=_executed_mode(thermal),
+                        provenance_tier=provenance(component),
+                        error_bounds=bounds("K", pad, thermal.temp_error_bounds, hypothesis=HypothesisId.H11)
+                        if pad is not None else None,
+                        notes=[NUMERIC_ONLY] if pad is not None and thermal.temp_error_bounds is None else [],
+                    )
+                )
             for d in devices:
                 metric(
                     f"thermal:{d.refdes}:tj",
@@ -183,9 +221,7 @@ def simulate_operating_point(
                         extraction=thermal,
                         tier=provenance(by_id[d.component_id]),
                     )
-    pdn = []
-    if field_model.pdn_ports or board.contract.pdn_ports:
-        pdn = evaluate_pdn_impedances(board, canonical, field_model, parts=parts)
+    if pdn:
         for port, e in zip(pdn, field_model.pdn_ports, strict=True):
             metric(
                 port.observable_key,
@@ -206,18 +242,26 @@ def simulate_operating_point(
             tier = provenance(owner) if owner else board.stackup.provenance
             method = "IBIS DC load line" if ibis else "ngspice DC" if owner else "Signed DC rail"
             rail = rails.get(case.case_id)
-            reason = rail.skip_reason if rail else SkipReason.NONE
-            if case.verdict == Verdict.SKIPPED:
+            reason = rail.skip_reason if rail else case.skip_reason
+            if case.verdict == Verdict.SKIPPED or (
+                rail is None and case.verdict == Verdict.INCONCLUSIVE and not case.node_voltages_v
+            ):
+                if (
+                    rail is None
+                    and case.verdict == Verdict.SKIPPED
+                    and reason == SkipReason.NOT_APPLICABLE_UNSTIMULATED
+                ):
+                    continue
                 metric(
-                    rail.observable_key,
-                    "dc",
+                    rail.observable_key if rail else case.case_id,
+                    "si" if ibis else "dc",
                     None,
                     "V",
                     case,
                     method,
                     tier=tier,
                     skip_reason=reason,
-                    extraction=rail,
+                    extraction=rail or field_model,
                 )
                 continue
             for node, v in case.node_voltages_v.items():
@@ -237,6 +281,7 @@ def simulate_operating_point(
         board_ir_sha256=field_model.board_ir_sha256,
         metrics=metrics,
         device_thermals=devices,
+        unverified_thermal_refdes=unverified_refs,
         pdn_impedances=pdn,
         operating_points=cases,
         final_coupled_state=state,

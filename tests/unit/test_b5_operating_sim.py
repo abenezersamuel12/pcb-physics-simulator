@@ -1912,3 +1912,98 @@ def test_datasheet_case_sink_and_stackup_glass_transition():
     result = simulate_operating_point(b, c, f, parts=parts)
     assert result.device_thermals[0].t_junction_k == pytest.approx(310)
     assert result.thermal_runaway_detected and result.metrics[0].verdict == Verdict.FAILED
+
+
+def test_fixed_heat_without_junctions_preserves_picard_power_and_evidence():
+    data = fixture(
+        device(3, "L1", thermal_model_kind="junction_2r", r_theta_jb_mk_per_w=None),
+        device(2, "R1", thermal_model_kind="pad_surface_only"),
+        device(r_theta_jb_mk_per_w=None),
+    )
+    parts = bundle(datasheets=[sheet(document_kind="other", r_theta_jb_k_per_w=9)])
+    result = simulate_operating_point(*data, parts=parts)
+    state = result.final_coupled_state
+    assert state.converged and state.residual_k == 0 and state.temperature_field_k == {}
+    assert state.device_power_map_w == {"U1": 1, "R1": 1, "L1": 1}
+    assert not result.device_thermals and result.unverified_thermal_refdes == ["U1", "L1"]
+    assert result.overall_verdict == Verdict.INCONCLUSIVE
+    metrics = {m.key: m for m in result.metrics}
+    for ref in result.unverified_thermal_refdes:
+        hold = metrics[f"thermal:{ref}:tj"]
+        assert hold.value is hold.error_bounds is None and hold.verdict == Verdict.INCONCLUSIVE
+        assert hold.skip_reason == SkipReason.MISSING_THERMAL_EVIDENCE
+    pad = metrics["thermal:R1:pad_temp"]
+    assert pad.value == 310 and pad.verdict == OK and pad.error_bounds.e_total == pytest.approx(0.05)
+    assert simulate_operating_point(*data, prior_state=state).final_coupled_state.converged
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        evaluate_thermal_coupling(*data, prior_state=change(state, device_power_map_w={}))
+
+
+@pytest.mark.parametrize("mode", [None, "pad_surface_only"])
+def test_no_junction_ceiling_and_disallowed_paths(mode):
+    kw = dict(thermal_model_kind=mode, r_theta_jb_mk_per_w=None)
+    result = simulate_operating_point(*fixture(device(**kw), pad_temperatures_k={"U1": 600.0}))
+    assert result.overall_verdict == Verdict.FAILED and result.thermal_runaway_detected
+    assert not result.final_coupled_state.converged
+    if mode:
+        assert result.metrics[0].verdict == Verdict.FAILED
+    for extra in (dict(power_temp_coeff_ppm_per_k=1), dict(bottom=True)):
+        with pytest.raises(AssumptionViolation, match="H-11"):
+            evaluate_thermal_coupling(*fixture(device(**kw, **extra)))
+    with pytest.raises(AssumptionViolation, match="package escape"):
+        evaluate_thermal_coupling(*fixture(device(**kw), notes=["package.v1 [1,1,0,310,0]"]))
+    with pytest.raises(AssumptionViolation, match="H-11"):
+        evaluate_thermal_coupling(*fixture(device(**kw)), parts=bundle(overall_verdict=Verdict.FAILED))
+
+
+@pytest.mark.parametrize("nets", [(1, 3), (2, 3), (1, 1)])
+def test_unstimulated_before_closure_and_internal_reference(tmp_path, monkeypatch, nets):
+    path = tmp_path / "ref.lib"
+    path.write_text(".subckt divider hi ref lo\nR1 hi lo 100\n.ends divider\n")
+    ground = pb.SubcktPinBinding(subckt_terminal="ref", role="reference", reference_kind="spice_ground_ref")
+    parts = spice(
+        path,
+        subckt_terminals=["hi", "ref", "lo"],
+        pin_bindings=[binding("hi", "1"), ground, binding("lo", "2")],
+    )
+    data = fixture(device(nets=nets, thermal_model_kind="pad_surface_only"), dc=True)
+    b, c, f = data
+    # Leave net 3 floating by removing the negative supply and its extraction.
+    b.contract.dc_rails.pop()
+    f.dc_rails.pop()
+    explicit = change(b, contract=change(b.contract, spice_component_ids=[1]))
+    with pytest.raises(AssumptionViolation, match="Missing DC stimulus"):
+        simulate_operating_point(explicit, c, f, parts=parts)
+    monkeypatch.setattr("operating_sim.circuit_cosim._closure", lambda *_: pytest.fail("unexpected closure"))
+    result = simulate_operating_point(*data, parts=parts)
+    case = result.operating_points[-1]
+    assert case.verdict == Verdict.SKIPPED and case.skip_reason == SkipReason.NOT_APPLICABLE_UNSTIMULATED
+    assert result.overall_verdict == OK and not result.unverified_thermal_refdes
+    assert result.final_coupled_state.device_power_map_w == {"U1": 1}
+
+
+def test_stimulated_binding_containment_and_explicit_scope(tmp_path, monkeypatch):
+    path = tmp_path / "part.lib"
+    path.write_text(".subckt divider hi lo\nR1 hi lo 100\n.ends divider\n")
+    parts = spice(path, pin_binding_verified=False)
+    b, c, f = fixture(device(thermal_model_kind="pad_surface_only"), dc=True)
+    result = simulate_operating_point(b, c, f, parts=parts)
+    case = result.operating_points[-1]
+    assert result.overall_verdict == case.verdict == Verdict.INCONCLUSIVE
+    metric = next(m for m in result.metrics if m.key == "spice:U1")
+    assert metric.skip_reason == case.skip_reason == SkipReason.CIRCUIT_BINDING_UNAVAILABLE
+    assert metric.value is metric.error_bounds is None and metric.notes == case.notes
+    selected = change(b, contract=change(b.contract, spice_component_ids=[1]))
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        simulate_operating_point(selected, c, f, parts=parts)
+    with pytest.raises(AssumptionViolation, match="H-02"):
+        simulate_operating_point(selected, c, f)
+    parts = spice(path)
+    monkeypatch.setattr("operating_sim.circuit_cosim._solve", lambda *_: ([11.9, 0, 0.119, -0.119], []))
+    result = simulate_operating_point(selected, c, f, parts=parts)
+    assert result.final_coupled_state.device_power_map_w["U1"] == pytest.approx(11.9 * 0.119)
+    excluded = change(b, contract=change(b.contract, spice_component_ids=[]))
+    monkeypatch.setattr("operating_sim.circuit_cosim._solve", lambda *_: pytest.fail("unexpected SPICE"))
+    result = simulate_operating_point(excluded, c, f, parts=parts)
+    assert result.final_coupled_state.device_power_map_w == {"U1": 1}
+    assert [case.case_id for case in result.operating_points] == ["pos", "neg"]

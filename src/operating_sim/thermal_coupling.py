@@ -6,7 +6,12 @@ from collections import defaultdict
 
 from shapely import Polygon
 
-from common_primitives.pads import pad_shapely_nm, resolve_thermal_pads
+from common_primitives.pads import (
+    courtyard_fallback_ids,
+    has_trusted_package_body,
+    pad_shapely_nm,
+    resolve_thermal_pads,
+)
 from schemas.coupled_state import CoupledIterationState, DeviceThermalResult
 from schemas.errors import CandidateViolation, CandidateViolationCode, HypothesisId, Verdict
 from schemas.field_model import SpatialHeatCell
@@ -21,43 +26,56 @@ def _check(condition, message):
 
 
 def _ratings(c, part, heat_pads):
+    _check(part is None or verified(part, c.part_id), f"{c.refdes}: unverified thermal bundle")
     sheets = (
-        [s for s in part.datasheets if s.verdict == Verdict.VERIFIED] if verified(part, c.part_id) else []
+        [s for s in part.datasheets if s.verdict == Verdict.VERIFIED and s.document_kind == "datasheet"]
+        if part else []
     )
 
     def rating(name, explicit):
-        if explicit is not None:
-            return explicit / 1000
         values = {getattr(s, name) for s in sheets} - {None}
         _check(len(values) <= 1, f"{c.refdes}: conflicting {name}")
-        return next(iter(values), None)
+        catalog = next(iter(values), None)
+        if explicit is not None:
+            if catalog is not None:
+                _check(
+                    round(catalog * 1000) == explicit,
+                    f"{c.refdes}: explicit {name} conflicts with verified datasheet",
+                )
+            return explicit / 1000
+        return catalog
 
     bot = rating("r_theta_jc_bot_k_per_w", c.r_theta_jc_bot_mk_per_w)
-    if not heat_pads and bot is not None:
-        # A generic case rating alone does not establish an exposed pad.
-        pins = [*part.package_pin_map, *(p for s in sheets for p in s.pinout)] if sheets else []
-        expects_pad = any(
-            label.casefold().replace(" ", "_") in {"ep", "epad", "thermal_pad", "exposed_pad"}
-            for pin in pins
-            for label in (pin.role, pin.pin_name)
-        )
-        _check(
-            c.r_theta_jc_bot_mk_per_w is None and not expects_pad,
-            "Powered component declares R_theta_JC_bot without an attached thermal pad",
-        )
+    pins = [*part.package_pin_map, *(p for s in sheets for p in s.pinout)] if part else []
+    expects_pad = any(
+        label.casefold().replace(" ", "_") in {"ep", "epad", "thermal_pad", "exposed_pad"}
+        for pin in pins
+        for label in (pin.role, pin.pin_name)
+    )
+    _check(
+        heat_pads or (c.r_theta_jc_bot_mk_per_w is None and not expects_pad),
+        "Powered component declares R_theta_JC_bot or exposed pin without an attached thermal pad",
+    )
     top = rating("r_theta_jc_top_k_per_w", c.r_theta_jc_top_mk_per_w)
     jb = rating("r_theta_jb_k_per_w", c.r_theta_jb_mk_per_w)
     limit = rating("tj_max_k", c.tj_max_mk)
-    _check(jb and math.isfinite(jb) and jb > 0, f"{c.refdes}: verified JB required")
+    if jb is not None:
+        _check(0 < jb < math.inf, f"{c.refdes}: invalid JB")
     if heat_pads or bot is not None:
+        _check(
+            jb is not None and c.thermal_model_kind != "pad_surface_only",
+            f"{c.refdes}: verified JB required",
+        )
         _check(bot and math.isfinite(bot) and bot > 0, f"{c.refdes}: verified JC_bot required")
     return bot, jb, top, limit
 
 
 def _contact(canonical, component, pads):
-    """Require positive same-net copper area on the mounting face after drilling."""
+    """Require positive same-net copper area on an outer face per pad after drilling."""
     if not pads:
         return False
+    ordered = sorted(canonical.stackup.layers, key=lambda ly: (ly.z_bottom_nm, ly.layer_id))
+    outer_lids = {ly.layer_id for ly in (ordered[0], ordered[-1]) if ly.kind == "copper"}
     fab = canonical.exact_fab_view
     if not fab.post_drill_copper and not fab.pre_drill_copper:
         # Topology-only legacy fields have no polygon view. Use the per-pad
@@ -68,20 +86,18 @@ def _contact(canonical, component, pads):
             if island.total_area_nm2 > 0
             for pid in island.pad_ids
         }
-        return all(p.pad_id in copper for p in pads)
-    face = sorted(canonical.stackup.layers, key=lambda layer: layer.z_bottom_nm)[
-        -1 if component.side == "top" else 0
-    ].layer_id
+        return all(p.pad_id in copper and outer_lids.intersection(p.layer_ids) for p in pads)
 
     def ring(points):
         return [(v.x_nm, v.y_nm) for v in points]
 
     for pad in pads:
         footprint = pad_shapely_nm(pad)
-        if face not in pad.layer_ids or not any(
+        faces = outer_lids.intersection(pad.layer_ids)
+        if not any(
             footprint.intersection(Polygon(ring(poly.exterior), list(map(ring, poly.holes)))).area > 0
             for sheet in fab.post_drill_copper
-            if sheet.layer_id == face and sheet.net_id == pad.net_id
+            if sheet.layer_id in faces and sheet.net_id == pad.net_id
             for poly in sheet.polygons
         ):
             return False
@@ -172,6 +188,7 @@ def evaluate_thermal_coupling(
     max_iterations=12,
     damping_alpha=0.6,
     tol_k=1e-3,
+    unrated_out: dict[int, float | None] | None = None,
 ) -> tuple[list[DeviceThermalResult], CoupledIterationState, list[dict]]:
     field = field_model.thermal_field
     _check(field is not None and field.verdict == Verdict.VERIFIED, "Verified coupled thermal field required")
@@ -202,13 +219,13 @@ def evaluate_thermal_coupling(
             "Wrong board or exhausted Picard budget",
         )
         _check(
-            names <= prior_state.temperature_field_k.keys()
-            and names <= prior_state.device_power_map_w.keys(),
+            names <= prior_state.device_power_map_w.keys(),
             "Incomplete prior state",
         )
     terminals = {
         (t.component_id, t.terminal_group_id): t.logical_pin_group_id for t in board.contract.terminals
     }
+    courtyard_ids = courtyard_fallback_ids(board)
     partitions = _partitions(field)
     results, violations = [], []
     temps, powers = {}, {}
@@ -233,29 +250,40 @@ def evaluate_thermal_coupling(
         bot, jb, top, limit = _ratings(c, (parts or {}).get(c.part_id), heat_pads)
         pad = _sample(field.pad_temperatures_k, c, heat_pads)
         _check(pad is not None and 0 < pad < math.inf, f"{ref}: missing or invalid coupled pad temperature")
-        attached = _contact(canonical, c, heat_pads)
-        gb = 1 / jb + (1 / bot if attached else 0)
         sink = _case_sink(c, board.thermal_boundary, top)
-        gt = 1 / top if sink is not None else 0.0
+        split = partitions.pop(c.component_id, None)
+        b4_body = (
+            c.r_theta_jc_top_mk_per_w
+            and c.r_theta_jb_mk_per_w
+            and has_trusted_package_body(board, c, courtyard_ids=courtyard_ids)
+        )
         nominal = spice.get(ref, c.dissipation_uw / 1e6)
         _check(0 <= nominal < math.inf, f"{ref}: invalid nominal heat input")
         prev = prior_state.device_power_map_w[ref] if prior_state else nominal
+        _check(0 <= prev < math.inf, f"{ref}: invalid prior power")
+        surface = c.thermal_model_kind == "pad_surface_only"
+        if jb is None or surface:
+            _check(c.power_temp_coeff_ppm_per_k == 0, f"{ref}: feedback requires junction model")
+            _check(sink is None and not b4_body and split is None, f"{ref}: package escape requires junction")
+            if pad > ceiling:
+                reason = (
+                    "Pad surface ceiling exceeded"
+                    if surface else "Unrated component pad temperature ceiling exceeded"
+                )
+                runaway(reason, refdes=ref, pad_k=pad, limit_k=ceiling)
+            powers[ref] = prev
+            if unrated_out is not None:
+                # Only explicit surface models publish the pad sample as their measurement.
+                unrated_out[c.component_id] = pad if surface else None
+            continue
+        _check(not prior_state or ref in prior_state.temperature_field_k, f"{ref}: incomplete prior state")
         old = prior_state.temperature_field_k[ref] if prior_state else ambient
-        _check(0 <= prev < math.inf and 0 < old < math.inf, f"{ref}: invalid prior state")
+        _check(0 < old < math.inf, f"{ref}: invalid prior state")
+        attached = _contact(canonical, c, heat_pads)
+        gb = 1 / jb + (1 / bot if attached else 0)
+        gt = 1 / top if sink is not None else 0.0
         tj = pad + prev / gb if sink is None else pad + (prev + gt * (sink - pad)) / (gb + gt)
-        split = partitions.pop(c.component_id, None)
         if field.solver_backend == "thermal_2d_territories" and prev:
-            fallback = board.source_format == "easyeda" or any(
-                n.code == "COURTYARD_FALLBACK" and c.component_id in n.affected_ids
-                for n in board.preflight_audit
-            )
-            b4_body = (
-                c.r_theta_jc_top_mk_per_w
-                and c.r_theta_jb_mk_per_w
-                and not fallback
-                and c.height_nm
-                and len(c.body_outline) >= 3
-            )
             expected = sink is not None or b4_body
             _check(bool(expected) == (split is not None), f"{ref}: missing or unexpected package partition")
         elif field.solver_backend == "elmer_3d_conformal" and prev and sink is not None:
