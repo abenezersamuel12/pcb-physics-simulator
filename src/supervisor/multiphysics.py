@@ -381,7 +381,7 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
     if operating is None and (contract.thermal or contract.pdn_ports or models):
         import operating_sim.simulator as operating
     if operating is None and None not in states.values():
-        return None, None
+        return None, None, None
 
     if contract.thermal and board.thermal_boundary is None:
         # Materialize the stackup default for B4 solvers that otherwise create
@@ -399,7 +399,7 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
         ):
             raise InfraViolation(_BAD, "Field fidelity mode mismatch")
         if operating is None:
-            return fields, None
+            return fields, None, None
 
         thermal = fields.thermal_field
         if contract.thermal and thermal is None:
@@ -418,25 +418,29 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
                 notes=["B4 returned no thermal field"],
             )
             fields = fields.model_copy(update={"thermal_field": thermal})
-        physics = _operating_point(
-            operating,
-            board,
-            canonical,
-            fields,
-            parts=parts,
-            prior_state=prior,
-            max_iterations=limit,
-            damping_alpha=config.damping_alpha,
-            tol_k=tol,
-        )
+        try:
+            physics = _operating_point(
+                operating,
+                board,
+                canonical,
+                fields,
+                parts=parts,
+                prior_state=prior,
+                max_iterations=limit,
+                damping_alpha=config.damping_alpha,
+                tol_k=tol,
+            )
+        except AssumptionViolation as error:
+            # Retain this iteration's validated extraction, never a previous B5 result.
+            return fields, None, error
         _validate(physics, board, build)
         state = physics.final_coupled_state
         if state and state.board_id != board.board_id:
             raise InfraViolation(_BAD, "Coupled state board mismatch")
         if physics.thermal_runaway_detected or (state and state.thermal_runaway_detected):
-            return fields, _runaway(physics)
+            return fields, _runaway(physics), None
         if not contract.thermal or thermal.verdict != _OK or state is None:
-            return fields, physics
+            return fields, physics, None
 
         mean, peak = thermal.mean_board_temp_k, thermal.max_board_temp_k
         if mean is None or peak is None:
@@ -470,11 +474,12 @@ def solve_fields(board, canonical, build, states, config, extractor, operating, 
                     nominal = component.dissipation_uw * 1e-6
                     power_shift |= not math.isclose(updated, nominal, rel_tol=1e-12)
         if state.converged and delta <= tol and not power_shift:
-            return fields, physics
+            return fields, physics, None
         if step == limit:
             final = state.model_copy(update=dict(converged=False, residual_k=max(delta, state.residual_k)))
             verdict = _FAIL if physics.overall_verdict == _FAIL else Verdict.INCONCLUSIVE
-            return fields, physics.model_copy(update=dict(final_coupled_state=final, overall_verdict=verdict))
+            physics = physics.model_copy(update=dict(final_coupled_state=final, overall_verdict=verdict))
+            return fields, physics, None
         previous, prior = (mean, peak, temperatures), state
         # Keep junction keys out of the copper namespace. Older DC solvers
         # consume layer means, spatial solvers receive the full cell map.
@@ -540,7 +545,7 @@ def _assessment(row, qualified):
     return Verdict.INCONCLUSIVE if row.verdict == Verdict.INCONCLUSIVE else _INVALID
 
 
-def reconcile_results(board, fields, physics, states, events, config):
+def reconcile_results(board, fields, physics, states, events, config, *, operating_failed=False):
     def invalid(key):
         events.append(infra_event("multiphysics", f"Missing, duplicate or invalid result for {key}", _BAD))
         if key in states:
@@ -573,12 +578,28 @@ def reconcile_results(board, fields, physics, states, events, config):
         for name in sorted(by_id):
             invalid(f"{domain}:{name}")
 
+    study = board.contract.thermal
+    thermal = fields.thermal_field
     if physics is None:
+        # DC-only requests can complete in B4 without requesting an operating point.
+        needs_dc = operating_failed or study or board.contract.pdn_ports
+        dependent = ("thermal:", "pi:", "dc:") if needs_dc else ("thermal:", "pi:")
+        for key in states:
+            if key.startswith(dependent) and states[key] == _OK:
+                states[key] = Verdict.INCONCLUSIVE
         return
     for case in physics.operating_points:
         key = "dc:" + case.case_id
         if states.get(key) == _OK and case.verdict != _OK:
             states[key] = _FAIL if case.verdict == _FAIL else Verdict.INCONCLUSIVE
+    if (
+        study and study.couple_dc_joule_heat and thermal
+        and thermal.verdict == Verdict.SKIPPED
+        and thermal.skip_reason == SkipReason.COMPLEXITY_CAP_EXCEEDED
+    ):
+        for key in states:
+            if key.startswith("dc:") and states[key] == _OK:
+                states[key] = Verdict.INCONCLUSIVE
     expected = {p.port_id for p in board.contract.pdn_ports}
     ports = {p.port_id: p for p in physics.pdn_impedances}
     counts = Counter(p.port_id for p in physics.pdn_impedances)
@@ -597,10 +618,9 @@ def reconcile_results(board, fields, physics, states, events, config):
         elif states[key] == _OK or (status == _FAIL and states[key] != _INVALID):
             states[key] = status
 
-    study = board.contract.thermal
     if study:
         key = "thermal:" + study.study_id
-        peak = fields.thermal_field.max_board_temp_k
+        peak = thermal.max_board_temp_k if thermal else None
         devices = {r.verdict for r in physics.device_thermals}
         state = physics.final_coupled_state
         if (
@@ -609,8 +629,20 @@ def reconcile_results(board, fields, physics, states, events, config):
             or (peak is not None and peak > study.max_board_temp_mk / 1000)
         ):
             states[key] = _FAIL
-        elif states[key] == _OK and (devices - {_OK} or not state or not state.converged):
+        elif states[key] == _OK and (
+            devices - {_OK} or physics.unverified_thermal_refdes or not state or not state.converged
+        ):
             states[key] = Verdict.INCONCLUSIVE
+
+
+def _device_status(physics, status):
+    # A missing rating on another part does not invalidate a converged measurement.
+    state = physics.final_coupled_state
+    if status == Verdict.INCONCLUSIVE and state and state.converged and (
+        physics.unverified_thermal_refdes or any(d.verdict != _OK for d in physics.device_thermals)
+    ):
+        return _OK
+    return status
 
 
 def _physics_metrics(physics, states):
@@ -636,6 +668,12 @@ def _physics_metrics(physics, states):
         status = states[owners[name]]
         if not isinstance(status, Verdict):
             continue
+        if (
+            metric.domain == "thermal"
+            and metric.key != owners[name]
+            and metric.key.endswith((":tj", ":margin", ":pad_temp"))
+        ):
+            status = _device_status(physics, status)
         if metric.verdict == _OK and status != _OK:
             metric = metric.model_copy(update={"verdict": status})
         yield metric
@@ -735,7 +773,10 @@ def collect_metrics(fields, states, physics, board):
                                 domain="thermal",
                                 value=value,
                                 unit="K",
-                                verdict=states[key] if device.verdict == _OK else device.verdict,
+                                verdict=(
+                                    _device_status(physics, states[key])
+                                    if device.verdict == _OK else device.verdict
+                                ),
                                 error_bounds=device.error_bounds,
                                 fidelity_mode=thermal.fidelity_mode,
                                 executed_fidelity_mode=_executed(thermal),

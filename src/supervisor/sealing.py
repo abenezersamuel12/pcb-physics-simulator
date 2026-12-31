@@ -37,13 +37,16 @@ def seal_bundle(
     )
     verdicts = [x.overall_verdict for x in (build, fields, physics) if x is not None]
     if physics:
-        for results in (
-            physics.device_thermals,
-            physics.pdn_impedances,
-            physics.operating_points,
-            physics.metrics,
-        ):
-            verdicts.extend(r.verdict for r in results)
+        verdicts.extend(r.verdict for r in physics.device_thermals)
+        verdicts.extend(r.verdict for r in physics.pdn_impedances)
+        for results in (physics.operating_points, physics.metrics):
+            verdicts.extend(
+                r.verdict for r in results
+                if not (
+                    r.verdict == Verdict.SKIPPED
+                    and r.skip_reason == SkipReason.NOT_APPLICABLE_UNSTIMULATED
+                )
+            )
     if error or events or ledger.failed_ids or Verdict.FAILED in verdicts:
         verdict = Verdict.FAILED
     elif ledger.held_ids or any(v != Verdict.VERIFIED for v in verdicts):
